@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from test_wifi_disconnect_tx import procedure
+from test_wifi_disconnect_tx import procedure, tx_host_completion_source
 from test_wifi_tx_completion import PLATFORM as COMPLETION_PLATFORM
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -171,6 +171,7 @@ def test_tx_flush_callback_lifetime(tmp_path: Path, mode: str) -> None:
     tx = (FW / "tx_layer.nim").read_text()
     upper = (FW / "tx_upper.nim").read_text()
     bodies = procedure(upper, "txu_cntrl_cfm")
+    bodies += tx_host_completion_source(tx)
     for name in ["txl_frame_cfm", "txlFrameConfirmPending", "txl_frame_evt",
                  "txl_cfm_flush", "txl_cntrl_halt_ac", "txlDetachAc", "txl_cntrl_flush_ac",
                  "txl_cntrl_clear_ac"]:

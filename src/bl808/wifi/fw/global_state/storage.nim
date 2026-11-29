@@ -22,7 +22,7 @@ var
 
   # Task state array (per task)
   keTaskStates* {.wifiCtrl.}: array[TASK_MAX.int, uint16]
-  keTaskDescs* {.wifiCtrl.}: array[TASK_MAX.int, KeTaskDesc]
+  keTasksReady {.wifiCtrl.}: bool
 
   # Memory allocator function pointers (set by platform at init)
   keAllocFunc* {.wifiCtrl.}: proc(size: uint32): pointer {.cdecl.}
@@ -47,7 +47,7 @@ var
   #   offset 0x1C: word 7  (0x4E20 = 20000 = keep-alive interval in ticks)
   #   offset 0x20: word 8  (10 = keep-alive count limit)
   #   offset 0x34: word 13 (0xFA0 = 4000 = max AMPDU duration)
-  mm_env* {.exportc.}: array[17, uint32]  # 68 bytes = 17 words
+  mm_env* {.wifiCtrlExport.}: array[17, uint32]  # 68 bytes = 17 words
   mmBcnInitDone*: bool
   mmBcnStopping*: bool
   mmBcnGeneration: uint32
@@ -65,13 +65,13 @@ var
 
   # MM timer list (sorted CoList of mm_timer entries)
   # Each entry layout: [0]=next ptr, [4]=callback ptr, [8]=env ptr, [12]=time
-  mm_timer_list* {.exportc: "mm_timer_list".}: CoList
+  mm_timer_list* {.wifiCtrlExport.}: CoList
   mmTimerRevision {.wifiCtrl.}: uint32
   mmTimerMutationTop {.wifiCtrl.}: ptr MmTimerMutation
   mmTimerScheduling {.wifiCtrl.}: bool
 
   # TX buffer management
-  txBufferEnv*: TxBufferDesc
+  txBufferEnv* {.wifiFwBss.}: TxBufferDesc
 
   # TX control environment (92-byte struct from txl_cntrl_init memset)
   # Layout: per-AC struct (16 bytes each) x 5 ACs + global busy flag
@@ -81,7 +81,7 @@ var
   #   offset 12: uint16 - MAC HW descriptor address (half-word)
   #   offset 14: uint8 - busy flag
   #   offset 15: uint8 - padding
-  txl_cntrl_env* {.exportc.}: array[23, uint32]  # 92 bytes = 23 words
+  txl_cntrl_env* {.wifiCtrlExport.}: array[23, uint32]  # 92 bytes = 23 words
   txlSeqRetained* {.exportc: "txl_seq_retained".}: uint16
   txlCntrlBusy*: uint16  # Global TX busy flag (from blob)
   txlAcPending*: array[NUM_TX_QUEUES, uint32]
@@ -98,7 +98,7 @@ var
   txDmaRescan {.wifiCtrl.}: bool
 
   # TX confirm environment (40-byte struct = 5 CoLists)
-  txl_cfm_env* {.exportc.}: array[10, uint32]  # 40 bytes = 10 words (5 CoLists of 8 bytes)
+  txl_cfm_env* {.wifiCtrlExport.}: array[10, uint32]  # 40 bytes = 10 words (5 CoLists of 8 bytes)
   txlCfmList*: CoList
 
   # Per-AC event bit for TX confirm (matches blob txl_cfm_evt_bit anchor table)
@@ -107,12 +107,15 @@ var
   ]
 
   # RX environment
-  rxSwDescs*: array[RX_BUFFER_POOL_SIZE, RxSwDesc]
+  rxSwDescs* {.wifiFwBss.}: array[RX_BUFFER_POOL_SIZE, RxSwDesc]
   # Session identity for each DMA slot, outside the hardware descriptor layout.
-  rxStationIdentities: array[WifiRxRingSlots, RxStationIdentity]
-  rxUploadEpochs: array[WifiRxRingSlots, uint32]
+  rxStationIdentities {.wifiCtrl.}: array[WifiRxRingSlots, RxStationIdentity]
+  rxUploadEpochs {.wifiCtrl.}: array[WifiRxRingSlots, uint32]
+  # Only DMA-owned frames need key history. Queued management messages copy the peer identity.
+  rxHarvestKeyRevisions {.wifiCtrl.}: array[WifiRxRingSlots, uint64]
+  rxCapturedChannels {.wifiCtrl.}: array[WifiRxRingSlots, bool]
   rxVifEpochs {.wifiCtrl.}: array[MAX_VIFS, uint32]
-  rxMgtIdentities {.wifiCtrl.}: ptr RxMgtIdentityNode
+  rxMgtIdentities {.wifiCtrl.}: ptr KeMsgIdentity
   rxlControlActive {.wifiCtrl.}: bool
   rxInitializationEpoch {.wifiCtrl.}: uint32
   # Management receive state is separate from the eight data-TID counters.
@@ -121,12 +124,12 @@ var
   rxKeyRevision {.wifiCtrl.}: uint64 = 1
   rxKeyLastChanged {.wifiCtrl.}: array[STA_INFO_TAB_ENTRIES + MAX_VIFS * 6, uint64]
 
-  # Keep the DMA section placement, symbol names, and per-slot layouts.
+  # Keep the exported descriptor layouts. RX queue nodes are CPU-owned.
   rx_dma_hdrdesc* {.exportc, wifiRxDmaHd.}:
     array[WifiRxRingSlots * sizeof(RxHeaderHwDescView), uint8]
   rx_payload_desc* {.exportc, wifiRxDmaPd.}:
     array[WifiRxRingSlots * sizeof(RxPayloadHwDescView), uint8]
-  rx_swdesc_tab* {.exportc, wifiRxDmaSw.}:
+  rx_swdesc_tab* {.exportc, wifiRxQueue.}:
     array[WifiRxRingSlots * sizeof(RxSwTableDescView), uint8]
   rx_payload_desc_buffer* {.exportc, wifiRxDmaBuf.}:
     array[WifiRxRingSlots * sizeof(RxPayloadBufferView), uint8]
@@ -136,12 +139,12 @@ var
   # rxl_hwdesc_init, rxl_mpdu_free, and rxu_swdesc_upload_evt.
   rxl_hwdesc_env* {.exportc.}: array[7, uint32]  # 28 bytes = 7 words
   # rxl_cntrl_env: RX lower control environment (28 bytes)
-  rxl_cntrl_env* {.exportc.}: array[7, uint32]
+  rxl_cntrl_env* {.wifiCtrlExport.}: array[7, uint32]
 
   # Channel management environment (132-byte struct from chan_init memset).
   # Channel context storage is the separate 140-byte chan_ctxt_pool blob
   # COMMON symbol; chan_env itself holds lists, timers, callbacks, and state.
-  chan_env* {.exportc.}: array[33, uint32]  # 132 bytes = 33 words
+  chan_env* {.wifiCtrlExport.}: array[33, uint32]  # 132 bytes = 33 words
   mmRssiReportUs {.wifiCtrl.}: uint32  # Vendor mm.o:.bss.last_us, not part of chan_env.
   chanConflictCount*: uint32
   chanSlotConfigCycles: uint8  # Vendor config_lasting_cycle.1, separate from flags.
@@ -150,7 +153,7 @@ var
 
   # Scan lower-MAC environment (exported as "scan_env", 24 bytes)
   # offset 10 (0x0A): abort request flag byte
-  scan_env* {.exportc.}: ScanEnvObj
+  scan_env* {.wifiCtrlExport.}: ScanEnvObj
   scanDurationActive*: uint32
   scanDurationPassive*: uint32
   scanDurationJoinActive*: uint32
@@ -161,9 +164,9 @@ var
   scan_probe_req_ie* {.exportc.}: ScanProbeReqIeObj
 
   # Scan-upper environment (exported as "scanu_env")
-  scanu_env* {.exportc.}: ScanuEnvObj
-  scanuCachedSsids: array[SCANU_MAX_RESULT_ENTRIES, ScanuCachedSsid]
-  scanuCachedChannels: array[SCANU_MAX_RESULT_ENTRIES, ScanChannelEntry]
+  scanu_env* {.wifiCtrlExport.}: ScanuEnvObj
+  scanuCachedSsids {.wifiCtrl.}: array[SCANU_MAX_RESULT_ENTRIES, ScanuCachedSsid]
+  scanuCachedChannels {.wifiCtrl.}: array[SCANU_MAX_RESULT_ENTRIES, ScanChannelEntry]
   scanuJoinHandler*: pointer  # Function pointer stored during scanu_init
   scanuResults*: array[MAX_SCAN_RESULTS, pointer]
   scanuResultCount*: uint32
@@ -186,7 +189,7 @@ var
   #   ...
   #   offset 0x28: word 10 (ptr to ps_tx_null_timer_handle)
   #   ...up to offset 0x34 (word 13)
-  ps_env* {.exportc.}: array[14, uint32]
+  ps_env* {.wifiCtrlExport.}: array[14, uint32]
 
   # Platform PS params (ps.o): 5 uint32 entries.
   # Blob hex: 40420f00 409c0000 02000000 06000000 10270000
@@ -200,27 +203,28 @@ var
 
   # Time domain environment (per-VIF: 44 bytes each, 2 VIFs)
   # td_env is the base; td_reset uses stride=44 to index per-VIF.
-  td_env* {.exportc.}: array[22, uint32]  # 88 bytes = 22 words (2 * 44 bytes)
+  td_env* {.wifiCtrlExport.}: array[22, uint32]  # 88 bytes = 22 words (2 * 44 bytes)
   # td_cfm_set_timer armed the VIF's detector during its td_timer_end.
   tdCfmArmed {.wifiCtrl.}: array[MAX_VIFS, bool]
 
   cfgApiEntries {.wifiCtrl.}: array[13, CfgApiElementEntryView]
 
   # ME environment (136-byte struct from me_init memset)
-  me_env* {.exportc.}: array[34, uint32]  # 136 bytes = 34 words
+  me_env* {.wifiCtrlExport.}: array[34, uint32]  # 136 bytes = 34 words
 
-  # Rate control stats pool: MAX_STAS entries of RC_STATS_SIZE bytes each.
-  # Indexed by sta_info_tab[staIdx].info_idx. Pointed to from sta+324.
-  rcStaStatsPool* {.exportc: "rc_ss".}: array[MAX_STAS * RC_STATS_SIZE, uint8]
+  # rc.o's pool has one record per unicast peer. The broadcast slots do
+  # not run rate control. Station entries point into this table at +324.
+  sta_stats* {.wifiCtrlExport, align: 4.}:
+    array[STA_MGMT_FREE_STAS * RC_STATS_SIZE, uint8]
 
   # The pinned rc.o starts its independent rate-control stream at one.
   rcPrngState* {.exportc: "rc_prng".}: uint32 = 1'u32
   rcTrialSerial {.wifiCtrl.}: array[5, uint32]
   txRateTrialTag {.wifiCtrl.}: array[
     (when defined(bl808WifiSplitTxSlots): hostIpc.WifiTxDmaRecordCount else: 4), uint32]
-  # Keep the new feedback metadata in Wi-Fi WRAM with the rate stats pool.
-  rcRateSampleEpoch: array[5, uint16]
-  txRateSampleTag: typeof(txRateTrialTag)
+  # CPU-owned feedback metadata sits with the rate stats pool.
+  rcRateSampleEpoch {.wifiCtrl.}: array[5, uint16]
+  txRateSampleTag {.wifiCtrl.}: typeof(txRateTrialTag)
 
   # Private WEP IV seed from sta_mgmt.o's initialized `next` variable.
   staKeyPrngState: uint32 = 1
@@ -248,7 +252,7 @@ var
   #   offset 0x08 (u32): paramLen (payload size in bytes)
   #   offset 0x0C+:      payload
   # Total size is 0x24dc = 9436 bytes in blob.
-  ipcSharedEnv* {.exportc: "ipc_shared_env".}: array[2359, uint32]  # 9436 bytes
+  ipcSharedEnv* {.exportc: "ipc_shared_env", wifiMacDma.}: array[2359, uint32]  # 9436 bytes
 
   # Coexistence
   coexPtaAutoControl*: uint32 = high(uint32) # No previous state on first call
@@ -268,22 +272,18 @@ var
   #   offset 16: pointer to beacon buffer (used by apm_bcn_set)
   #   offset 90: APM task instance number (set by apm_start_cfm)
   # Sized at 96 bytes to cover all accessed offsets (incl. apm_start_cfm offset 90).
-  apm_env* {.exportc.}: array[176, uint8]
+  apm_env* {.wifiCtrlExport, align: 4.}: array[176, uint8]
   apmPendingAssociations: array[5, ApmPendingAssociation]
   apmPendingCancelMask: uint8
   apmStoppingVifs: uint8
   apmStartConfirmation: pointer
   apmStartBeaconMessage: pointer
   apmStartVifMessage: pointer
-  apmStartReplyPool: array[6, pointer]
-  apmStartReplyIndex: int
   apmStartRequest: pointer
   apmStartReply: pointer
   apmStartReplyId: uint16
   apmStartReplySource: uint8
   apmStartReplyPublished: bool
-  apmRollbackCommands: array[3, pointer]
-  apmRollbackReplies: array[3, pointer]
   apmStartSideEffects: bool
   apmRollbackActive: bool
   apmRollbackHaltPending: bool
@@ -297,7 +297,7 @@ var
   meControlExpectedId: uint16
   meControlFinalId: uint16
   meControlRequester: uint8
-  mmTimIdentities {.wifiCtrl.}: ptr MmTimIdentityNode
+  mmTimIdentities {.wifiCtrl.}: ptr KeMsgIdentity
   staDeleteEpochs: array[STA_MGMT_FREE_STAS, uint32]
   mmStaAddInProgress: array[MAX_VIFS, bool]
   mmStaAddVifEpoch: array[MAX_VIFS, uint32]
@@ -313,24 +313,24 @@ var
   #   offset 16: STA-mode VIF count
   #   offset 17: AP-mode VIF count
   #   offset 18: most-recent STA vifIdx
-  vif_mgmt_env* {.exportc.}: array[20, uint8]
+  vif_mgmt_env* {.wifiCtrlExport, align: 4.}: array[20, uint8]
 
   # Station info table (7 entries, STA_ENTRY_SIZE=368 bytes each)
   # Exported as C symbol "sta_info_tab" for blob ABI compatibility.
   # Blob sta_info_tab is 2576 bytes = 7 * 368. Entries 0..4 are the normal
   # free STA pool; entries 5 and 6 are the two broadcast STA slots.
-  sta_info_tab* {.exportc.}: array[STA_INFO_TAB_ENTRIES * STA_ENTRY_SIZE, uint8]
+  sta_info_tab* {.wifiCtrlExport, align: 4.}: array[STA_INFO_TAB_ENTRIES * STA_ENTRY_SIZE, uint8]
 
   # VIF info table (MAX_VIFS=2 entries, VIF_ENTRY_SIZE=1504 bytes each)
   # Exported as C symbol "vif_info_tab" for blob ABI compatibility.
-  vif_info_tab* {.exportc.}: array[MAX_VIFS * VIF_ENTRY_SIZE, uint8]
+  vif_info_tab* {.wifiCtrlExport, align: 4.}: array[MAX_VIFS * VIF_ENTRY_SIZE, uint8]
 
   # SM environment (connection manager state).
   # Byte-level layout (from disasm):
   #   offset 0:  pointer to current connect-info struct
   #   offset 44: uint8  connection state (2 = WPS mode)
   # Sized at 48 bytes to cover all accessed offsets.
-  sm_env* {.exportc.}: array[56, uint8]
+  sm_env* {.wifiCtrlExport, align: 4.}: array[56, uint8]
   assocSecIeStore* {.wifiCtrl.}: array[MAX_VIFS, array[255, uint8]]
 
   # WPS callback pointer.  Points to callback struct:
@@ -371,7 +371,7 @@ var
   # Interrupt controller handler table.
   # Indexed by IRQ source from MAC_PL_IRQ_HANDLER register.
   # Each entry is a function pointer (ISR callback).
-  intc_handler_tab* {.exportc.}: array[64, pointer]
+  intc_handler_tab* {.wifiCtrlExport.}: array[64, pointer]
 
   # BL60x firmware MPDU environment.
   # Layout (from disassembly of bl60x_firmwre_mpdu_free):
@@ -379,30 +379,29 @@ var
   #   offset 24: function pointer - post-free callback (rxl notification)
   bl60x_fw_env* {.exportc.}: array[8, uint32]  # 32 bytes = 8 words
   bl_env* {.exportc.}: array[2, uint32]  # 8 bytes (bl_env from blob)
-  bam_env* {.exportc.}: array[96, uint8]        # blob: 96 bytes
+  bam_env* {.wifiCtrlExport, align: 4.}: array[96, uint8]        # blob: 96 bytes
   mm_timer_env* {.exportc.}: array[8, uint8]    # blob: 8 bytes
-  rx_hwdesc_env* {.exportc.}: array[8, uint8]   # blob: 8 bytes (distinct from rxl_hwdesc_env)
+  rx_hwdesc_env* {.exportc, align: 4.}: array[8, uint8]   # blob: 8 bytes (distinct from rxl_hwdesc_env)
   # Blob C globals absent from earlier Nim — declared as exportc so that
   # code relocations to these symbols resolve to the right memory:
-  chan_ctxt_pool* {.exportc.}: array[140, uint8]  # 5 × 28-byte contexts
-  bcn_dwnld_desc* {.exportc.}: array[16, uint8]
+  chan_ctxt_pool* {.wifiCtrlExport, align: 4.}: array[140, uint8]  # 5 × 28-byte contexts
+  bcn_dwnld_desc* {.exportc, wifiMacDma.}: array[16, uint8]
   scanu_add_ie* {.exportc.}: array[216, uint8]
-  sta_stats* {.exportc.}: array[1000, uint8]      # 5 × 200-byte rc_sta_stats
   # Config TLV scratch storage is not DMA descriptor memory. Keep it out of the
   # uncached WiFi descriptor BSS so TX/RX descriptor anchors match the vendor path.
   cfg_start_req_u_tlv_t* {.wifiCtrlExport.}: array[12, uint8]
-  txl_frame_buf_ctrl* {.exportc.}: array[240, uint8]
-  txl_frame_hwdesc_cfms* {.exportc.}: array[80, uint8]
-  txl_frame_hwdesc_pool* {.exportc, align: 4.}: array[288, uint8]
-  txl_frame_pool* {.exportc.}: array[3440, uint8]
+  txl_frame_buf_ctrl* {.exportc, wifiMacDma.}: array[240, uint8]
+  txl_frame_hwdesc_cfms* {.exportc, wifiMacDma.}: array[80, uint8]
+  txl_frame_hwdesc_pool* {.exportc, wifiMacDma.}: array[288, uint8]
+  txl_frame_pool* {.exportc, wifiMacDma.}: array[3440, uint8]
   # Private txl_frame.o descriptor array (.LANCHOR0 in the vendor object):
   # 4 descriptors * 220 bytes. These list nodes are what txl_frame_env holds.
-  txl_frame_desc_storage: array[4 * 220, uint8]
+  txl_frame_desc_storage {.align: 4.}: array[4 * 220, uint8]
   txFrameIdentities {.wifiCtrl.}: array[4, TxFrameIdentity]
   txFrameGeneration {.wifiCtrl.}: uint32
   txActiveFrameCallback {.wifiCtrl.}: ptr TxFrameCallbackScope
-  txl_buffer_control_desc* {.exportc.}: array[300, uint8]
-  txl_buffer_env* {.exportc.}: array[220, uint8]
+  txl_buffer_control_desc* {.exportc, wifiMacDma.}: array[300, uint8]
+  txl_buffer_env* {.wifiCtrlExport, align: 4.}: array[220, uint8]
   fw_nap_chain* {.exportc.}: array[3, uint32]  # 12 bytes
   fw_nap_chain_ptr {.exportc: "fw_nap_chain_ptr".}: pointer  # BSS pointer to fw_nap_chain
 
@@ -415,36 +414,40 @@ var
 
   # Beacon TX descriptor pools (used by mm_bcn_init_vif and mm_bcn_transmit).
   # txl_bcn_pool: main beacon frame descriptor pool (passed to txl_frame_init_desc)
-  txl_bcn_pool* {.exportc.}: array[860, uint8]
+  txl_bcn_pool* {.exportc, wifiMacDma.}: array[860, uint8]
   # txl_bcn_hwdesc_pool: beacon HW descriptor pool
-  txl_bcn_hwdesc_pool* {.exportc.}: array[72, uint8]
+  txl_bcn_hwdesc_pool* {.exportc, wifiMacDma.}: array[72, uint8]
   # txl_bcn_hwdesc_cfms: beacon HW descriptor confirmation pool (20 bytes
   # per blob nm output, not a single pointer).
-  txl_bcn_hwdesc_cfms* {.exportc.}: array[20, uint8]
+  txl_bcn_hwdesc_cfms* {.exportc, wifiMacDma.}: array[20, uint8]
   # txl_bcn_buf_ctrl: beacon buffer control descriptor
-  txl_bcn_buf_ctrl* {.exportc.}: array[60, uint8]
+  txl_bcn_buf_ctrl* {.exportc, wifiMacDma.}: array[60, uint8]
   # txl_bcn_end_desc: beacon end descriptor (24+ bytes, used as linked list node)
-  txl_bcn_end_desc* {.exportc.}: array[20, uint8]
+  txl_bcn_end_desc* {.exportc, wifiMacDma.}: array[20, uint8]
   # txl_tim_desc: TIM update descriptor (20+ bytes)
-  txl_tim_desc* {.exportc.}: array[40, uint8]
+  txl_tim_desc* {.exportc, wifiMacDma.}: array[40, uint8]
   # txl_tim_ie_pool: TIM IE data pool (contains TIM IE bytes)
-  txl_tim_ie_pool* {.exportc.}: array[6, uint8]
+  txl_tim_ie_pool* {.exportc, wifiMacDma.}: array[6, uint8]
   # 251 bitmap bytes plus the vendor's padding byte for initialization.
-  txl_tim_bitmap_pool* {.exportc.}: array[252, uint8]
+  txl_tim_bitmap_pool* {.exportc, wifiMacDma.}: array[252, uint8]
   # txl_buffer_control_desc_bcmc: broadcast/multicast TX buffer control descriptor
-  txl_buffer_control_desc_bcmc* {.exportc.}: array[120, uint8]
+  txl_buffer_control_desc_bcmc* {.exportc, wifiMacDma.}: array[120, uint8]
   # txl_buffer_control_24G: 2.4GHz TX buffer control (60 bytes = 0x3C)
-  txl_buffer_control_24G* {.exportc.}: array[15, uint32]
+  txl_buffer_control_24G* {.exportc, wifiMacDma.}: array[15, uint32]
   # mm_bcn_env: beacon management environment struct
   # Layout: [0]=ptr(list head), [4]=pending count, [8]=flag, [9]=defer,
   #         [12]=CoList(tim update queue), ...
-  mm_bcn_env* {.exportc.}: array[20, uint8]  # blob: 20 bytes (not 32)
+  mm_bcn_env* {.wifiCtrlExport, align: 4.}: array[20, uint8]  # blob: 20 bytes (not 32)
   # txl_frame_env: TX frame descriptor environment
-  txl_frame_env* {.exportc.}: array[20, uint8]  # blob: 20 bytes
+  txl_frame_env* {.wifiCtrlExport, align: 4.}: array[20, uint8]  # blob: 20 bytes
   # sta_info_env: STA info free list (CoList)
   sta_info_env* {.exportc.}: CoList
   # ke_env: kernel event environment (first word = event bitmap, at offset 28 = bcn PS flags)
-  ke_env* {.exportc.}: array[36, uint8]  # blob: 36 bytes
+  ke_env* {.wifiCtrlExport, align: 4.}: array[36, uint8]  # blob: 36 bytes
   # TBTT aging countdown static variables (used by mm_tbtt_evt)
   mmTbttAgingCount0*: uint8 = 2   # .LANCHOR0: aging period counter
   mmTbttAgingCount1*: uint8 = 10  # .LANCHOR1: second aging counter
+
+# Keep the native Nim and C names for the same rate-control records.
+template rcStaStatsPool*: untyped = sta_stats
+{.emit: """asm(".globl rc_ss\n.set rc_ss, sta_stats");""".}

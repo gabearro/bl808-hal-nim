@@ -5,6 +5,8 @@
 ##   nim c -d:bl808d0 examples/d0_uart_hello.nim
 ##   nim c -d:bl808lp examples/lp_minimal.nim
 
+import std/os
+
 switch("os", "any")
 switch("d", "release")
 switch("opt", "size")
@@ -35,6 +37,28 @@ when not defined(qemu) and not defined(bl808kernel):
 # Use riscv64-unknown-elf-gcc for ALL targets (multilib supports rv32 and rv64)
 const riscvGcc = "riscv64-unknown-elf-gcc"
 
+template mbedTlsCryptoDma() =
+  switch("define", "bl808MbedTlsSharedSha")
+  switch("define", "bl808MbedTlsDmaAes")
+
+template wifiCryptoDma() =
+  mbedTlsCryptoDma()
+  switch("define", "bl808WifiMbedTlsSha1Hardware")
+
+template wifiFlashLayout(script: string; smallHeap: bool = true) =
+  switch("passL", "-T " & script)
+  when smallHeap and defined(bl808WifiNimFw):
+    switch("define", "bl808Wifi64KiBHeap")
+  when defined(bl808WifiNimFw) and not (defined(bl808MbedTlsSoftware) or
+      defined(bl808enclave) or defined(bl808WifiMbedTlsHotOcram) or
+      defined(bl808WifiMbedTlsSha1Lease)):
+    wifiCryptoDma()
+  when defined(bl808WifiNimFw) and not (defined(bl808WifiPreserveCallSites) or
+      defined(bl808WifiConnectTrace) or defined(bl808WifiConnectTraceRawRx)):
+    switch("define", "bl808WifiLto")
+    when not (defined(bl808enclave) or defined(qemu)):
+      switch("define", "bl808WifiSmallData")
+
 when defined(bl808m0) or defined(bl808d0) or defined(bl808lp):
   switch("cc", "gcc")
   switch("gcc.exe", riscvGcc)
@@ -45,17 +69,41 @@ when defined(bl808m0):
   switch("cpu", "riscv32")
   switch("riscv32.any.gcc.exe", riscvGcc)
   switch("riscv32.any.gcc.linkerexe", riscvGcc)
-  switch("passC", "-march=rv32imafc -mabi=ilp32f -mcmodel=medlow")
+  const m0Target =
+    when defined(bl808WifiNimFw) and not (defined(bl808WifiPreserveCallSites) or defined(qemu)):
+      # E907 address calculation, bit operations, multiply-accumulate and indexed memory.
+      "-march=rv32imafc_xtheadba_xtheadbb_xtheadmac_xtheadmemidx -mstrict-align"
+    else:
+      "-march=rv32imafc"
+  const m0TargetOptions = m0Target & " -mabi=ilp32f -mcmodel=medlow"
+  switch("passC", m0TargetOptions)
+  when defined(bl808WifiNimFw):
+    # Keep generated C filenames useful in diagnostics without embedding
+    # the checkout's absolute path in the flash image.
+    switch("passC", "-fmacro-prefix-map=" & currentSourcePath().parentDir & "/=")
+  when defined(bl808WifiNimFw) and not (defined(bl808WifiPreserveCallSites) or defined(qemu)):
+    # Share callee-save prologues and epilogues through the RISC-V libgcc routines.
+    switch("passC", "-msave-restore")
+    switch("passL", "-msave-restore")
   # The M0 BLE HCI path relies on normal call/return frames while crossing
   # Nim/C callbacks; GCC sibling-call optimization can corrupt that path.
-  switch("passC", "-ffunction-sections -fdata-sections -fno-builtin -fno-optimize-sibling-calls")
-  when defined(bl808AllcoreWasmHttp) and not defined(bl808WifiPreserveCallSites):
-    # Merge identical tails so the manager fits below the retained LP image.
+  switch("passC", "-ffunction-sections -fdata-sections -fno-optimize-sibling-calls")
+  if defined(bl808WifiNimFw):
+    # Let GCC fold standard libc calls in the native Wi-Fi image. Its libc
+    # shims implement the standard memory/string contracts; this saves code
+    # at call sites without changing their ABI or retaining extra buffers.
+    switch("passC", "-fbuiltin")
+  else:
+    switch("passC", "-fno-builtin")
+  when (defined(bl808WifiNimFw) or defined(bl808AllcoreWasmHttp)) and
+      not defined(bl808WifiPreserveCallSites):
+    # Merge identical tails in native Wi-Fi release builds. Keep separate
+    # call sites only when comparing assertion/message sites with the blob.
     switch("passC", "-fcrossjumping")
   else:
     # Keep distinct assert_err / ke_msg_send sites for blob comparisons.
     switch("passC", "-fno-crossjumping")
-  switch("passL", "-march=rv32imafc -mabi=ilp32f -mcmodel=medlow")
+  switch("passL", m0TargetOptions)
   switch("passL", "-nostdlib -nostartfiles -static")
   switch("passL", "-Wl,--gc-sections")
   when defined(bl808jtagram):
@@ -78,6 +126,14 @@ when defined(bl808m0):
   elif defined(bl808ZkBuild):
     switch("passL", "-T src/linker/bl808_m0_zkproof_flash.ld")
   elif defined(bl808AllcoreWasmHttp):
+    when defined(bl808WifiNimFw):
+      switch("define", "bl808Wifi64KiBHeap")
+    when defined(bl808WifiNimFw) and defined(bl808enclave) and defined(bl808EnclaveWram) and
+        not (defined(bl808MbedTlsSoftware) or defined(bl808WifiMbedTlsHotOcram) or
+             defined(bl808WifiMbedTlsSha1Lease)):
+      # The trusted M0 Wi-Fi service has a private WRAM permission window.
+      switch("define", "bl808MbedTlsProtectedDma")
+      wifiCryptoDma()
     when defined(bl808WifiMbedTlsCachedWram):
       when not defined(bl808WifiMbedTlsSha1Lease):
         quit("Cached Mbed TLS code requires the hardware lease")
@@ -85,16 +141,16 @@ when defined(bl808m0):
       switch("passL", "-T src/linker/bl808_m0_wifi_cached_hot.ld")
     switch("passL", "-T src/linker/bl808_m0_allcore_http.ld")
   elif defined(bl808WifiApp):
-    # A Wi-Fi application: 1 MB PSRAM heap, its own globals in PSRAM.
-    switch("passL", "-T src/linker/bl808_m0_wifi_app.ld")
+    # A Wi-Fi application: PSRAM heap defaults to 1 MB; apps may size it.
+    wifiFlashLayout("src/linker/bl808_m0_wifi_app.ld", smallHeap = false)
   elif defined(bl808WifiHttpServer):
-    switch("passL", "-T src/linker/bl808_m0_wifi_http.ld")
+    wifiFlashLayout("src/linker/bl808_m0_wifi_http.ld")
   elif defined(bl808WifiCachedBss):
     switch("passL", "-T src/linker/bl808_m0_wifi_cached.ld")
   elif defined(bl808CsiCapture):
     switch("passL", "-T src/linker/bl808_m0_wifi_csi.ld")
   elif defined(bl808WifiNimFw):
-    switch("passL", "-T src/linker/bl808_m0_wifi.ld")
+    wifiFlashLayout("src/linker/bl808_m0_wifi.ld")
   elif defined(bl808EnclaveWram):
     switch("passL", "-T src/linker/bl808_m0_enclave_wram.ld")
   elif defined(bl808enclave):
@@ -105,6 +161,9 @@ when defined(bl808m0):
     switch("passL", "-T src/linker/bl808_m0_model_smoke.ld")
   else:
     switch("passL", "-T src/linker/bl808_m0.ld")
+    when not defined(bl808MbedTlsSoftware):
+      mbedTlsCryptoDma()
+      switch("passC", "-DBL808_MBEDTLS_PLAIN_DMA")
   switch("passL", "-lgcc")  # GCC builtins (__clzsi2, __ctzsi2, etc.)
 
 elif defined(bl808d0):

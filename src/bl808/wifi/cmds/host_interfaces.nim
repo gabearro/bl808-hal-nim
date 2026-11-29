@@ -1,4 +1,5 @@
-var g_bl_ops_funcs {.importc.}: uint8
+type BlOpsFuncs {.importc: "bl_ops_funcs_t", header: "bl_os_adapter.h".} = object
+var g_bl_ops_funcs {.importc, header: "bl_os_adapter.h".}: BlOpsFuncs
 
 proc c_memcpy(dest, src: pointer; n: csize_t): pointer
   {.importc: "memcpy", header: "<string.h>", cdecl.}

@@ -85,7 +85,8 @@ proc staDeleteIsCurrent(index: uint8; epoch: uint32): bool =
 proc staInfoForIdx(index: uint8): ptr Sta =
   doAssert index < STA_MGMT_FREE_STAS
   addr stations[index]
-proc sta_mgmt_register(p: pointer; index: ptr uint8): uint8 =
+proc staMgmtRegisterParamView(p: pointer): pointer = p
+proc staRegisterSnapshot(p: pointer; index: ptr uint8; epoch: ptr uint32): uint8 =
   inc registrations
   if registerStatus != 0: return registerStatus
   let req = mmStaAddReqView(p)
@@ -94,6 +95,7 @@ proc sta_mgmt_register(p: pointer; index: ptr uint8): uint8 =
     if stations[i].valid == 0:
       stations[i] = Sta(valid: 1, instNbr: req.vifIdx, marker: 7)
       index[] = i.uint8
+      epoch[] = stationEpochs[i]
       fire("register")
       return 0
   1
@@ -158,6 +160,8 @@ proc wpsConnected(vif, station: uint8) {.cdecl.} =
   fire("wps")
 proc wpaCallbacks(): ptr WpaCallbacks = addr wpa
 proc wpsCallbacks(): ptr WpsCallbacks = addr wpsTable
+proc c_memcpy(dest, src: pointer; size: csize_t): pointer
+  {.importc: "memcpy", header: "<string.h>".}
 proc setup(mode: string; incomingIrq = true) =
   hook = nil
   irq = incomingIrq
@@ -221,6 +225,14 @@ proc invoke(): uint8 =
 """
 
 CHECKS = r"""
+for octet in 0 .. 255:
+  let ch = octet.char
+  let expected = if ch in {'0'..'9'}: octet - ord('0')
+    elif ch in {'A'..'F'}: octet - ord('A') + 10
+    elif ch in {'a'..'f'}: octet - ord('a') + 10
+    else: -1
+  doAssert mmKeyHexDigit(octet.uint8) == expected
+
 for mode in ["ap", "open", "wps", "wpa", "wep"]:
   for incomingIrq in [false, true]:
     setup(mode, incomingIrq)
@@ -290,6 +302,9 @@ for index in [2'u8, 255]:
 setup("wpa")
 wpa_cbs = nil
 doAssert invoke() != 0 and registrations == 0
+setup("wps")
+wps_cbs = nil
+doAssert invoke() == 0 and registrations == 1 and wpsCalls == 0
 setup("open")
 registerStatus = 7
 doAssert invoke() == 7 and addresses == 0
@@ -428,9 +443,10 @@ def test_sta_key_install(tmp_path: Path, mode: str, mutation: str | None) -> Non
     if nim is None:
         pytest.skip("Nim is required")
     source = (FW / "kernel_mac_channel.nim").read_text()
-    plan_type = re.search(r"(?ms)^type\n  MmStaKeyPlan = object.*?(?=^  MmStaDeletion = object)", source).group(0)
+    plan_type = re.search(r"(?ms)^type\n  MmStaKeyPayload\b.*?(?=^  MmStaDeletion = object)", source).group(0)
     parts = {name: procedure(source, name) for name in
-             ["mmKeyHexDigit", "mmPrepareStaKeys", "mmStaAddCurrent", "mm_sta_add"]}
+             ["mmKeyHexDigit", "mmCredentialLength", "mmPrepareStaKeys",
+              "mmStaAddCurrent", "mm_sta_add"]}
     if mutation == "ssid":
         parts["mmPrepareStaKeys"] = parts["mmPrepareStaKeys"].replace("if ssidLength > 32:", "if false:")
     elif mutation == "extent":
@@ -444,7 +460,7 @@ def test_sta_key_install(tmp_path: Path, mode: str, mutation: str | None) -> Non
     elif mutation == "reentry":
         parts["mm_sta_add"] = parts["mm_sta_add"].replace("if guarded and mmStaAddInProgress[instNbr] and mmStaAddVifEpoch[instNbr] == vifEpoch:", "if false:")
     elif mutation == "outputs":
-        parts["mm_sta_add"] = parts["mm_sta_add"].replace("  let stationEpoch = stationEpochs[staIdx.int]\n", "  staIdxOut[] = staIdx\n  let stationEpoch = stationEpochs[staIdx.int]\n")
+        parts["mm_sta_add"] = parts["mm_sta_add"].replace("  template current(): bool =\n", "  staIdxOut[] = staIdx\n  template current(): bool =\n")
     elif mutation == "address":
         parts["mm_sta_add"] = parts["mm_sta_add"].replace("if hwIdx == 0xFF:", "if false:")
     elif mutation == "address_cleanup":
@@ -453,15 +469,15 @@ def test_sta_key_install(tmp_path: Path, mode: str, mutation: str | None) -> Non
             "staMgmtFinishRemoval(removal)")
     elif mutation == "key_setup_result":
         parts["mm_sta_add"] = parts["mm_sta_add"].replace(
-            "if bl808WpaStaConnectResult(keys.callback, addr keys.wpa) != 0:\n      return abortOwned()",
-            "discard bl808WpaStaConnectResult(keys.callback, addr keys.wpa)")
+            "if bl808WpaStaConnectResult(keys.callback, addr keys.payload.wpa) != 0:\n      return abortOwned()",
+            "discard bl808WpaStaConnectResult(keys.callback, addr keys.payload.wpa)")
     layout = (FW / "layout_types.nim").read_text()
     types = ""
     for name in ["ConnectInfoView", "ConnectInfoCredentialOverlay", "VifSecurityOverlay",
                  "WpaKeyWriteParamView", "WepKeyWriteParamView", "MmStaAddReqPayload"]:
         types += re.search(rf"(?ms)^  {name}[^\n]*\n.*?(?=\n\n)", layout).group(0) + "\n"
     program = tmp_path / "keys.nim"
-    program.write_text("type\n" + types + plan_type + PLATFORM + "\n".join(parts.values()) + CHECKS)
+    program.write_text("{.pragma: wifiWordLayout, packed.}\ntype\n" + types + plan_type + PLATFORM + "\n".join(parts.values()) + CHECKS)
     flags = {"checked": [], "release": ["-d:release", "--assertions:on"],
              "asan": ["--cc:clang", "--passC:-fsanitize=address", "--passL:-fsanitize=address"]}
     result = subprocess.run([nim, "c", "-r", "--skipParentCfg:on", "--skipProjCfg:on", "--skipUserCfg:on",

@@ -359,7 +359,7 @@ def test_keepalive_timers_and_retry_boundaries(tmp_path: Path) -> None:
     )
     source = tmp_path / "keepalive.nim"
     layout = (base / "layout_types.nim").read_text()
-    types = "".join(re.search(rf"(?ms)^  {name}\b.*?(?=^  \w|\Z)", layout).group()
+    types = "".join(re.search(rf"(?m)^  {name} = object\n(?:    [^\n]*\n)+", layout).group()
                     for name in ("MmVifIdentity", "MmTimerMutation"))
     source.write_text("type\n" + types + PLATFORM + debug + procedures + CHECKS)
     result = subprocess.run(

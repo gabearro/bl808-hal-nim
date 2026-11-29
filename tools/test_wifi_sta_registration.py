@@ -29,7 +29,7 @@ var
   descriptors: array[5, uint32]
   sta_info_env: CoList
   rxVifEpochs: array[MAX_VIFS, uint32]
-  stationEpochs: array[5, uint32]
+  staDeleteEpochs: array[5, uint32]
   request: StaMgmtRegisterParamView
   output: uint8
   irq, logging: bool
@@ -54,7 +54,7 @@ proc vifPostponedStaList(vif: ptr Vif): ptr CoList = addr vif.stations
 proc staRxSequence(sta: ptr StaInfoView): ptr StaRxSequenceOverlay =
   cast[ptr StaRxSequenceOverlay](sta)
 proc txBufferControlDescAt(index: int): ptr uint32 = addr descriptors[index]
-proc staDeleteEpoch(index: uint8): uint32 = stationEpochs[index]
+proc staDeleteEpoch(index: uint8): uint32 = staDeleteEpochs[index]
 proc irqSave(): uint32 =
   result = if irq: 8'u32 else: 0'u32
   irq = false
@@ -116,7 +116,7 @@ proc setup(vif: uint8 = 0; flags: uint32 = 0; incomingIrq = true) =
   for i in 0 ..< 5:
     co_list_push_back(addr sta_info_env, addr stations[i].link)
   rxVifEpochs = [19'u32, 23]
-  stationEpochs = [1'u32, 2, 3, 4, 5]
+  staDeleteEpochs = [1'u32, 2, 3, 4, 5]
   request = StaMgmtRegisterParamView(vif: cast[pointer](0x1234'u),
     rateSet: 0x5678, macAddr: [2'u8, 3, 4, 5, 6, 7], phyBwMax: 12,
     instNbr: vif, extFlag: 0xD2, assocInfoWord0: 0x12345678,
@@ -223,7 +223,7 @@ for incomingIrq in [false, true]:
   # A slot recycled by the callback must not be adopted by the outer add,
   # whose caller captured the earlier station epochs.
   setup(incomingIrq = incomingIrq)
-  hook = proc() = inc stationEpochs[0]
+  hook = proc() = inc staDeleteEpochs[0]
   doAssert invoke() != 0 and output == 0xFF and pops == 0
   doAssert stations == logStations and irq == incomingIrq
   doAssert invoke() == 0 and output == 0
@@ -274,6 +274,17 @@ setup()
 sta_info_env.first = nil
 doAssert invoke() != 0 and output == 0xFF and logs == 0 and pops == 0
 
+setup(incomingIrq = false)
+logging = false
+sta_info_env = default(CoList)
+co_list_push_back(addr sta_info_env, addr stations[3].link)
+var epoch = 0xBAD'u32
+doAssert staRegisterSnapshot(addr request, addr output, addr epoch) == 0
+doAssert output == 3 and epoch == staDeleteEpochs[3] and not irq
+epoch = 0xBAD'u32
+doAssert staRegisterSnapshot(addr request, addr output, addr epoch) != 0
+doAssert output == 0xFF and epoch == 0xBAD'u32 and not irq
+
 for badHead in 0 .. 3:
   setup()
   logging = false
@@ -291,20 +302,26 @@ for badHead in 0 .. 3:
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
-@pytest.mark.parametrize("mutation", [None, "port", "request", "vif", "epoch", "active", "output", "callback", "flags"])
+@pytest.mark.parametrize("mutation", [None, "port", "request", "vif", "epoch", "epoch_output",
+                                      "active", "output", "callback", "flags"])
 def test_sta_registration(tmp_path: Path, mode: str, mutation: str | None) -> None:
     nim = shutil.which("nim")
     if nim is None:
         pytest.skip("Nim is required")
-    body = procedure((FW / "sta_management.nim").read_text(), "sta_mgmt_register")
+    source = (FW / "sta_management.nim").read_text()
+    body = procedure(source, "staRegisterSnapshot") + procedure(source, "sta_mgmt_register")
     if mutation == "port":
         body = body.replace("sta.controlPortState = 0", "sta.trafficFlags = 0")
     elif mutation == "request":
-        body = body.replace("let req = staMgmtRegisterParamView(param)[]", "let req = staMgmtRegisterParamView(param)")
+        body = body.replace("let request = staMgmtRegisterParamView(param)[]",
+                            "let request = staMgmtRegisterParamView(param)")
+        body = body.replace("staRegisterSnapshot(unsafeAddr request,", "staRegisterSnapshot(request,")
     elif mutation == "vif":
         body = body.replace("rxVifEpochs[instNbr] != vifEpoch", "false")
     elif mutation == "epoch":
-        body = body.replace("staDeleteEpoch(staIdx) != stationEpochs[staIdx]", "false")
+        body = body.replace("staDeleteEpoch(staIdx) != stationEpoch", "false")
+    elif mutation == "epoch_output":
+        body = body.replace("stationEpochOut[] = stationEpoch", "stationEpochOut[] = 0")
     elif mutation == "active":
         body = body.replace("sta.valid != 0 or sta.instNbr != 0xFF", "false")
     elif mutation == "output":
@@ -318,7 +335,7 @@ def test_sta_registration(tmp_path: Path, mode: str, mutation: str | None) -> No
     elif mutation == "flags":
         body = body.replace("if (keyPtrs.flags and 16) != 0", "if (vifFlags and 16) != 0")
     layout = (FW / "layout_types.nim").read_text()
-    types = "type\n  CoListHdr = object\n    next: ptr CoListHdr\n  CoList = object\n    first, last: ptr CoListHdr\n"
+    types = "{.pragma: wifiWordLayout, packed.}\ntype\n  CoListHdr = object\n    next: ptr CoListHdr\n  CoList = object\n    first, last: ptr CoListHdr\n"
     for name in ["StaInfoView", "StaRxSequenceOverlay", "StaMgmtRegisterParamView"]:
         types += re.search(rf"(?ms)^  {name}[^\n]*\n.*?(?=\n\n)", layout).group(0) + "\n"
     path = tmp_path / "registration.nim"

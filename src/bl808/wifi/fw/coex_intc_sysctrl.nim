@@ -3,7 +3,7 @@
 # ###########################################################################
 
 type CoexDumpLogFn = proc(level: uint32; tag, file: cstring; line: cint;
-                           format: cstring) {.cdecl, varargs.}
+                           format: cstring) {.cdecl, varargs, raises: [].}
 
 proc coexDumpHeader(line: cint; message: cstring) {.noinline.} =
   let logFn = cast[CoexDumpLogFn](blOpsFunc(204))
@@ -15,71 +15,90 @@ proc coexDumpRegister(line: cint; value: uint32) {.noinline.} =
   if logFn != nil:
     logFn(2, nil, "arch_main.c", line, "value is %08lx\r\n", value.culong)
 
-proc coexDumpField(line: cint; format: cstring; value: uint32) {.noinline.} =
-  let logFn = cast[CoexDumpLogFn](blOpsFunc(204))
-  if logFn != nil:
-    logFn(2, nil, "arch_main.c", line, format, value.cuint)
+type CoexField = tuple[format: cstring; shift, mask: uint8]
+
+proc coexDumpFields(fields: openArray[CoexField]; firstLine: cint;
+                    register: uint32) {.noinline, raises: [].} =
+  for index, field in fields:
+    let logFn = cast[CoexDumpLogFn](blOpsFunc(204))
+    if logFn != nil:
+      let value = (register shr field.shift) and field.mask.uint32
+      logFn(2, nil, "arch_main.c", firstLine + index.cint, field.format, value.cuint)
+
+const
+  PtaFields: array[14, CoexField] = [
+    (cstring("abortrxwhentx is %u\r\n"), 20'u8, 1'u8),
+    (cstring("swwlanrxabort is %u\r\n"), 19'u8, 1'u8),
+    (cstring("swwlantxabort is %u\r\n"), 18'u8, 1'u8),
+    (cstring("swbtrxabort is %u\r\n"), 17'u8, 1'u8),
+    (cstring("swbttxabort is %u\r\n"), 16'u8, 1'u8),
+    (cstring("chanmargin is %u\r\n"), 8'u8, 63'u8),
+    (cstring("wlanptimode is %u\r\n"), 7'u8, 1'u8),
+    (cstring("bteventmask is %u\r\n"), 6'u8, 1'u8),
+    (cstring("chanenable is %u\r\n"), 5'u8, 1'u8),
+    (cstring("ptienable is %u\r\n"), 4'u8, 1'u8),
+    (cstring("nosimrx is %u\r\n"), 3'u8, 1'u8),
+    (cstring("nosimtx is %u\r\n"), 2'u8, 1'u8),
+    (cstring("basicpriority is %u\r\n"), 1'u8, 1'u8),
+    (cstring("ptaenable is %u\r\n"), 0'u8, 1'u8)
+  ]
+  WlanControlFields: array[14, CoexField] = [
+    (cstring("coexforcewlanpti is %u\r\n"), 28'u8, 15'u8),
+    (cstring("coexforcewlanptitoggle is %u\r\n"), 27'u8, 1'u8),
+    (cstring("coexforcewlanchanbw is %u\r\n"), 26'u8, 1'u8),
+    (cstring("coexforcewlanrx is %u\r\n"), 25'u8, 1'u8),
+    (cstring("coexforcewlantx is %u\r\n"), 24'u8, 1'u8),
+    (cstring("coexwlanchanfreq is %u\r\n"), 16'u8, 127'u8),
+    (cstring("coexwlanchanoffset is %u\r\n"), 12'u8, 1'u8),
+    (cstring("coexautoptiadjincr is %u\r\n"), 6'u8, 3'u8),
+    (cstring("coexautoptiadjenable is %u\r\n"), 5'u8, 1'u8),
+    (cstring("coexforceenable is %u\r\n"), 4'u8, 1'u8),
+    (cstring("coexpostponetxenable is %u\r\n"), 3'u8, 1'u8),
+    (cstring("coexphyrxabortenable is %u\r\n"), 2'u8, 1'u8),
+    (cstring("coexphytxabortenable is %u\r\n"), 1'u8, 1'u8),
+    (cstring("coexenable is %u\r\n"), 0'u8, 1'u8)
+  ]
+  WlanPtiFields: array[8, CoexField] = [
+    (cstring("coexptibcndata is %u\r\n"), 28'u8, 15'u8),
+    (cstring("coexptibkdata is %u\r\n"), 24'u8, 15'u8),
+    (cstring("coexptibedata is %u\r\n"), 20'u8, 15'u8),
+    (cstring("coexptividata is %u\r\n"), 16'u8, 15'u8),
+    (cstring("coexptivodata is %u\r\n"), 12'u8, 15'u8),
+    (cstring("coexptimgt is %u\r\n"), 8'u8, 15'u8),
+    (cstring("coexpticntl is %u\r\n"), 4'u8, 15'u8),
+    (cstring("coexptiack is %u\r\n"), 0'u8, 15'u8)
+  ]
+  WlanStatusFields: array[7, CoexField] = [
+    (cstring("coexwlanptistate is %u\r\n"), 8'u8, 15'u8),
+    (cstring("coexwlanptitogglestate is %u\r\n"), 5'u8, 1'u8),
+    (cstring("coexwlanchanbwstate is %u\r\n"), 4'u8, 1'u8),
+    (cstring("coexwlanrxstate is %u\r\n"), 3'u8, 1'u8),
+    (cstring("coexwlantxstate is %u\r\n"), 2'u8, 1'u8),
+    (cstring("coexwlanrxabortstate is %u\r\n"), 1'u8, 1'u8),
+    (cstring("coexwlantxabortstate is %u\r\n"), 0'u8, 1'u8)
+  ]
 
 proc coex_dump_pta*() {.exportc, cdecl.} =
   coexDumpHeader(400, "=============    Coex PTA: enable==================\r\n")
   coexDumpRegister(363, ptaCoexControl())
   let reg = ptaCoexControl()
-  coexDumpField(382, "abortrxwhentx is %u\r\n", (reg shr 20) and 1)
-  coexDumpField(383, "swwlanrxabort is %u\r\n", (reg shr 19) and 1)
-  coexDumpField(384, "swwlantxabort is %u\r\n", (reg shr 18) and 1)
-  coexDumpField(385, "swbtrxabort is %u\r\n", (reg shr 17) and 1)
-  coexDumpField(386, "swbttxabort is %u\r\n", (reg shr 16) and 1)
-  coexDumpField(387, "chanmargin is %u\r\n", (reg shr 8) and 0x3F)
-  coexDumpField(388, "wlanptimode is %u\r\n", (reg shr 7) and 1)
-  coexDumpField(389, "bteventmask is %u\r\n", (reg shr 6) and 1)
-  coexDumpField(390, "chanenable is %u\r\n", (reg shr 5) and 1)
-  coexDumpField(391, "ptienable is %u\r\n", (reg shr 4) and 1)
-  coexDumpField(392, "nosimrx is %u\r\n", (reg shr 3) and 1)
-  coexDumpField(393, "nosimtx is %u\r\n", (reg shr 2) and 1)
-  coexDumpField(394, "basicpriority is %u\r\n", (reg shr 1) and 1)
-  coexDumpField(395, "ptaenable is %u\r\n", reg and 1)
+  coexDumpFields(PtaFields, 382, reg)
 
 proc coex_dump_wifi*() {.exportc, cdecl.} =
   coexDumpHeader(513, "=============    Coex WiFi: cntl==================\r\n")
   coexDumpRegister(421, wlanCoexControl())
   let control = wlanCoexControl()
-  coexDumpField(439, "coexforcewlanpti is %u\r\n", control shr 28)
-  coexDumpField(440, "coexforcewlanptitoggle is %u\r\n", (control shr 27) and 1)
-  coexDumpField(441, "coexforcewlanchanbw is %u\r\n", (control shr 26) and 1)
-  coexDumpField(442, "coexforcewlanrx is %u\r\n", (control shr 25) and 1)
-  coexDumpField(443, "coexforcewlantx is %u\r\n", (control shr 24) and 1)
-  coexDumpField(444, "coexwlanchanfreq is %u\r\n", (control shr 16) and 0x7F)
-  coexDumpField(445, "coexwlanchanoffset is %u\r\n", (control shr 12) and 1)
-  coexDumpField(446, "coexautoptiadjincr is %u\r\n", (control shr 6) and 3)
-  coexDumpField(447, "coexautoptiadjenable is %u\r\n", (control shr 5) and 1)
-  coexDumpField(448, "coexforceenable is %u\r\n", (control shr 4) and 1)
-  coexDumpField(449, "coexpostponetxenable is %u\r\n", (control shr 3) and 1)
-  coexDumpField(450, "coexphyrxabortenable is %u\r\n", (control shr 2) and 1)
-  coexDumpField(451, "coexphytxabortenable is %u\r\n", (control shr 1) and 1)
-  coexDumpField(452, "coexenable is %u\r\n", control and 1)
+  coexDumpFields(WlanControlFields, 439, control)
 
   coexDumpHeader(515, "=============    Coex WiFi: pti==================\r\n")
   coexDumpRegister(466, wlanCoexPti())
   let pti = wlanCoexPti()
-  coexDumpField(470, "coexptibcndata is %u\r\n", pti shr 28)
-  coexDumpField(471, "coexptibkdata is %u\r\n", (pti shr 24) and 0xF)
-  coexDumpField(472, "coexptibedata is %u\r\n", (pti shr 20) and 0xF)
-  coexDumpField(473, "coexptividata is %u\r\n", (pti shr 16) and 0xF)
-  coexDumpField(474, "coexptivodata is %u\r\n", (pti shr 12) and 0xF)
-  coexDumpField(475, "coexptimgt is %u\r\n", (pti shr 8) and 0xF)
-  coexDumpField(476, "coexpticntl is %u\r\n", (pti shr 4) and 0xF)
-  coexDumpField(477, "coexptiack is %u\r\n", pti and 0xF)
+  coexDumpFields(WlanPtiFields, 470, pti)
 
   coexDumpHeader(517, "=============    Coex WiFi: status==================\r\n")
   coexDumpRegister(490, wlanCoexStatus())
   let status = wlanCoexStatus()
-  coexDumpField(502, "coexwlanptistate is %u\r\n", (status shr 8) and 0xF)
-  coexDumpField(503, "coexwlanptitogglestate is %u\r\n", (status shr 5) and 1)
-  coexDumpField(504, "coexwlanchanbwstate is %u\r\n", (status shr 4) and 1)
-  coexDumpField(505, "coexwlanrxstate is %u\r\n", (status shr 3) and 1)
-  coexDumpField(506, "coexwlantxstate is %u\r\n", (status shr 2) and 1)
-  coexDumpField(507, "coexwlanrxabortstate is %u\r\n", (status shr 1) and 1)
-  coexDumpField(508, "coexwlantxabortstate is %u\r\n", status and 1)
+  coexDumpFields(WlanStatusFields, 502, status)
 
 proc coex_wifi_rf_forece_enable*(enable: bool) {.exportc, cdecl.} =
   ## Force enable/disable WiFi RF.
@@ -150,29 +169,17 @@ proc coex_pta_force_autocontrol_set*(mode: uint32): uint32 {.exportc, cdecl.} =
   ## Mode 0: Disable PTA - WiFi always on
   ## Mode 1: WiFi-priority PTA
   ## Mode 2: BT-priority PTA
-  let enableVal = mode
-
-  if enableVal == 1:
-    # Mode 1: WiFi-priority PTA
-    ptaCoexClear()
+  ptaCoexClear()
+  if mode == 1 or mode == 2:
+    # Priority modes program the same fields in the same order.
     ptaCoexUpdateControl(not 1'u32, 0'u32)
-    ptaCoexUpdateControl(0xFFF7FFFF'u32, 0'u32)
-    ptaCoexUpdateControl(0xFFFBFFFF'u32, 0'u32)
-    ptaCoexUpdateControl(0xFFFDFFFF'u32, 0x00020000'u32)
-    ptaCoexUpdateControl(0xFFFEFFFF'u32, 0x00010000'u32)
-
-  elif enableVal == 2:
-    # Mode 2: BT-priority PTA
-    ptaCoexClear()
-    ptaCoexUpdateControl(not 1'u32, 0'u32)
-    ptaCoexUpdateControl(0xFFF7FFFF'u32, 0x00080000'u32)
-    ptaCoexUpdateControl(0xFFFBFFFF'u32, 0x00040000'u32)
-    ptaCoexUpdateControl(0xFFFDFFFF'u32, 0'u32)
-    ptaCoexUpdateControl(0xFFFEFFFF'u32, 0'u32)
-
+    let bluetooth = mode == 2
+    for bit in [19'u8, 18, 17, 16]:
+      let mask = 1'u32 shl bit
+      let enabled = (bit >= 18) == bluetooth
+      ptaCoexUpdateControl(not mask, if enabled: mask else: 0'u32)
   else:
-    # Mode 0 (default): Disable PTA auto-control - WiFi always on
-    ptaCoexClear()
+    # Mode 0 (default): Disable PTA auto-control - WiFi always on.
     wlanCoexWriteControl(wlanCoexControl() and not 1'u32)
     ptaCoexUpdateControl(0xFFFDFFFF'u32, 0'u32)
     ptaCoexUpdateControl(0xFFFEFFFF'u32, 0'u32)
@@ -226,25 +233,11 @@ proc intc_init*() {.exportc, cdecl.} =
   ## From blob: calls intc_enable_irq for 19 IRQ numbers covering
   ## WiFi IPC, MAC gen/port/trigger, timer, misc, and other peripherals.
   intc_handlers_init()
-  intc_enable_irq(63)   # IPC TX
-  intc_enable_irq(62)   # IPC confirmation callback
-  intc_enable_irq(61)   # IPC message
-  intc_enable_irq(24)   # Spurious handler range
-  intc_enable_irq(25)
-  intc_enable_irq(26)
-  intc_enable_irq(27)
-  intc_enable_irq(28)
-  intc_enable_irq(29)
-  intc_enable_irq(30)
-  intc_enable_irq(31)
-  intc_enable_irq(32)
-  intc_enable_irq(55)   # Spurious handler
-  intc_enable_irq(53)   # TX transmit trigger
-  intc_enable_irq(50)   # RX timer
-  intc_enable_irq(52)   # RX timer
-  intc_enable_irq(54)   # MAC hardware general handler
-  intc_enable_irq(10)   # PHY modem ISR
-  intc_enable_irq(11)   # PHY RC ISR
+  # Keep the source enable sequence, including the separate bank writes.
+  for source in [63'u8, 62, 61, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+                 55, 53, 50, 52, 54, 10, 11]:
+    intc_enable_irq(source.uint32)
+
 
 proc intc_spurious*() {.exportc, cdecl.} =
   ## Handle spurious interrupt (7 instrs in blob).

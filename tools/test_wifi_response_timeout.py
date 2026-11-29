@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from test_wifi_disconnect_tx import FW, procedure, station_sm_source
+from test_wifi_disconnect_tx import FAKE_EVENT_DISPATCH, FW, procedure, station_sm_source
 from test_wifi_message_allocation import run_program
 
 
@@ -440,6 +440,7 @@ const
 var keEvtHandlers: array[KE_EVT_MAX, tuple[handler, param: pointer]]
 proc keEnvEventField(): ptr uint32 = addr events
 '''
+    code += FAKE_EVENT_DISPATCH
     for name in ("eventIndex32", "keDispatchEvent", "ke_evt_schedule"):
         code += procedure(kernel, name)
     run_program(tmp_path, mode, code + r'''

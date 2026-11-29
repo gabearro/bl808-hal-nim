@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from test_wifi_disconnect_tx import FW, procedure
-from test_wifi_message_allocation import run_program
+from test_wifi_message_allocation import WIFI_WORD_LAYOUT, run_program
 import test_wifi_rx_decapsulation as rx
 
 
@@ -70,7 +70,7 @@ proc resetRouting(state = 0'u16; mode = 0'u8) =
 
 def callback_types() -> str:
     layout = (FW / "layout_types.nim").read_text()
-    result = "type\n"
+    result = WIFI_WORD_LAYOUT + "type\n"
     for name in ["WpaCallbacksView", "WpsCallbacksView"]:
         result += "  " + name + layout.split("  " + name, 1)[1].split("\n\n  ", 1)[0] + "\n"
     return result

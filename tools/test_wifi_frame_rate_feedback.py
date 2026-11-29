@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from test_wifi_disconnect_tx import FW, procedure
+from test_wifi_disconnect_tx import FW, procedure, tx_completion_event_source
 from test_wifi_message_allocation import run_program
 from test_wifi_rate_confirmation import PLATFORM as RATE_PLATFORM
 
@@ -466,7 +466,7 @@ def test_native_frame_rate_feedback(tmp_path: Path, mode: str) -> None:
     feedback = "when defined(bl808m0):\n  type TxRateFeedback"
     bodies = consts + source.split(consts, 1)[1].split("proc txlPrepareBuffer", 1)[0]
     bodies += feedback + source.split(feedback, 1)[1].split("proc txlCfmPending", 1)[0]
-    bodies += procedure(source, "txlCfmPending") + procedure(source, "txl_cfm_evt")
+    bodies += tx_completion_event_source(source)
     invalidation = "when defined(bl808m0):\n  proc rcInvalidateTrialTag"
     bodies = invalidation + rates.split(invalidation, 1)[1].split("proc rcTryInitStation", 1)[0] + bodies
     epochs = "when defined(bl808m0):\n  proc rcInvalidateRateSamples"

@@ -11,6 +11,7 @@ from test_wifi_mm_timer_lifetime import source as timer_source
 
 
 PLATFORM = r'''
+const NimFwTraceEnabled = true
 const MACHW_BASE = 0x24B00000'u
 const MACHW_TIMLO_REG = MACHW_BASE + 0x120
 type Env = object

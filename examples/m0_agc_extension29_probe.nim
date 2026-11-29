@@ -1,5 +1,7 @@
 ## RAM-loaded selector-0x29 payload sweep against the RIU gain diagnostic.
 
+{.define: bl808WifiMutableAgc.}
+
 import bl808/startup, bl808/core
 import bl808/glb, bl808/gpio, bl808/uart
 import bl808/mmio

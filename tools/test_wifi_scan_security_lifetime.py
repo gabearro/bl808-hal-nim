@@ -6,7 +6,7 @@ them may run SM code that ends the attempt (smGo: a new SM operation), and a
 host prune may replace the cached result. After each such call the block
 re-checks frameOwnerCurrent: the result slot's generation, SCANU's request
 (scanuRequestCurrent) and, for a directed scan, SM's operation stamp taken
-before the block (opCurrent(smOwn.op, directedStamp)). These programs extract
+before the block. These programs extract
 the real templates and the real security section and WPS tail.
 """
 
@@ -17,25 +17,24 @@ import textwrap
 import pytest
 
 from test_wifi_disconnect_tx import FW, procedure
-from test_wifi_message_allocation import run_program
+from test_wifi_message_allocation import WIFI_WORD_LAYOUT, run_program
 from test_wifi_scan_credentials import PLATFORM, WRAPPER
+from test_wifi_scan_rx_admission import scanu_forward_frame, scanu_frame_owner_type
 
 
-def owner_templates(scan: str) -> str:
-    """The real ownsResult, frameOwnerCurrent and requireFrameOwner."""
-    body = procedure(scan, "scanu_frame_handler")
-    owns = "  template ownsResult(): bool =" + body.split(
-        "  template ownsResult(): bool =", 1)[1].split("\n\n", 1)[0]
-    checks = "  template frameOwnerCurrent(): bool =" + body.split(
-        "  template frameOwnerCurrent(): bool =", 1)[1].split("\n\n", 1)[0]
-    assert "requireFrameOwner" in checks and "opCurrent(smOwn.op, directedStamp)" in checks
-    return owns + "\n" + checks + "\n"
+def owner_check(scan: str, name: str) -> str:
+    body = procedure(scan, name)
+    start = body.index("  template requireFrameOwner() =")
+    end = start + len(body[start:].splitlines()[0]) + 1
+    while body[end:].startswith("    "):
+        end += len(body[end:].splitlines()[0]) + 1
+    return body[start:end]
 
 
 def base() -> str:
     layout = (FW / "layout_types.nim").read_text()
     scan = (FW / "scan_station_ap_me.nim").read_text()
-    types = "type\n"
+    types = WIFI_WORD_LAYOUT + "type\n"
     for name in ["ConnectInfoView", "ConnectInfoCredentialOverlay", "VifSecurityOverlay",
                  "ScanuCachedSsid",
                  "ScanuResultEntry", "ScanSsidSlotView", "WpsScanCallbackView",
@@ -118,29 +117,33 @@ proc snapshot(): auto =
 '''
     code += procedure((FW / "scan_machine.nim").read_text(), "scanuRequestCurrent")
     code += procedure(scan, "scanuConnectionKeyLength") + procedure(scan, "scanuApplyLegacyCredentialPolicy")
+    code += scanu_frame_owner_type(scan) + scanu_forward_frame(scan)
+    for name in ("scanuFrameOwnerCurrent", "scanuParseSecurityIe"):
+        code += procedure(scan, name)
     return code
 
 
-def context(scan: str, directed: str = "1'u8") -> str:
+def context(scan: str, name: str, check_sm: str = "true") -> str:
     return f'''
-  let scanParam = scanu_env.paramPtr
-  let scanEpoch = scanuOwn.op.serial
-  let cachedSsid = addr cached
-  let resultGeneration = cached.generation
-  let frame = cast[pointer](addr request)
-  let bfOn = {directed}
-  let directedStamp = smOwn.op.serial
-''' + owner_templates(scan)
+  let owner = ScanuFrameOwner(request: scanu_env.paramPtr, cached: addr cached,
+    epoch: scanuOwn.op.serial, generation: cached.generation,
+    checkSm: {check_sm}, smStamp: if {check_sm}: smOwn.op.serial else: 0'u32)
+''' + owner_check(scan, name)
 
 
 def security_source() -> str:
     scan = (FW / "scan_station_ap_me.nim").read_text()
-    body = procedure(scan, "scanu_frame_handler")
-    section = "      securityState.connected = connectInfo.authRetryGate\n" + body.split(
-        "      securityState.connected = connectInfo.authRetryGate\n", 1)[1].split("\n  # WPS callback", 1)[0]
+    body = procedure(scan, "scanuConfigureDirected")
+    section = body[body.index("    securityState.connected = connectInfo.authRetryGate\n"):]
+    section = section[:section.index("\n  true")]
     wrapper = WRAPPER.replace("  template requireFrameOwner() = discard\n", "")
-    wrapper = wrapper.replace("proc exercise() =\n", "proc exercise() =\n" + context(scan), 1)
-    return base() + wrapper + textwrap.indent(textwrap.dedent(section), "  ") + "\n"
+    wrapper = wrapper.replace("proc exercise() =\n", "proc configure(): bool =\n" +
+                              context(scan, "scanuConfigureDirected"), 1)
+    return base() + wrapper + textwrap.indent(textwrap.dedent(section), "  ") + r'''
+  true
+proc exercise() =
+  if not configure(): scanuForwardFrame(addr request)
+'''
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
@@ -208,16 +211,15 @@ for size in [6, 128, 129, 255, 256, 257]:
 
 def test_directed_owner_is_bound_before_use() -> None:
     scan = (FW / "scan_station_ap_me.nim").read_text()
-    body = procedure(scan, "scanu_frame_handler")
+    body = procedure(scan, "scanuConfigureDirected")
     assert body.index("directedConnection = smEnvView().connectInfo") < \
-        body.index("directedStamp = smOwn.op.serial") < \
-        body.index("let connectInfoPtr = directedConnection")
+        body.index("owner.smStamp = smOwn.op.serial") < \
+        body.index("owner.checkSm = true") < body.index("let connectInfoPtr = directedConnection")
     assert "connectInfoView(directedConnection).vifIdx != scanVifIdx" in body
-    assert "if bfOn == 0: 0'u32 else: directedStamp" in body
     publisher = procedure(scan, "scanuPublishFrameResult")
-    assert "smStamp == 0 or opCurrent(smOwn.op, smStamp)" in publisher
-    checks = owner_templates(scan)
-    assert "bfOn == 0 or opCurrent(smOwn.op, directedStamp)" in checks
+    assert "scanuFrameOwnerCurrent(owner)" in publisher
+    receiver = procedure(scan, "scanuReceiveFrame")
+    assert "if bfOn != 0:" in receiver and "not scanuConfigureDirected(owner," in receiver
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
@@ -245,25 +247,27 @@ for point in ["parse", "notify"]:
 
 def wps_source() -> str:
     scan = (FW / "scan_station_ap_me.nim").read_text()
-    body = procedure(scan, "scanu_frame_handler").split("  # WPS callback\n", 1)[1]
+    body = procedure(scan, "scanuReceiveFrame").split("  # WPS callback\n", 1)[1]
     support = r'''
 const WPS_OUI = [0'u8, 0x50, 0xF2, 4]
 proc mac_vsie_find(p: pointer; n: uint32; oui: pointer; size: uint32): pointer = addr informationElement[0]
 proc scanuPublishFrameResult(frame: pointer; frameLen: uint16; payloadLen: uint32;
     item: ptr ScanuResultEntry;
-    request: pointer; epoch, generation: uint32; count, bfOn: uint8;
-    smStamp = 0'u32) =
-  if bfOn != 0: doAssert smStamp != 0 and opCurrent(smOwn.op, smStamp)
-  else: doAssert smStamp == 0
+    owner {.byref.}: ScanuFrameOwner; count, bfOn: uint8) =
+  if bfOn != 0: doAssert owner.checkSm and opCurrent(smOwn.op, owner.smStamp)
+  else: doAssert not owner.checkSm and owner.smStamp == 0
   inc published
 proc exerciseWps(directed: bool) =
 '''
-    wrapper = context(scan, "directed.uint8") + r'''
-  let result = cast[pointer](addr entry)
+    wrapper = context(scan, "scanuReceiveFrame", "directed") + r'''
+  let frame = cast[pointer](addr request)
+  let bfOn = directed.uint8
   let scanResultEntry = addr entry
   var ssidScratch = ScanSsidSlotView(length: 4)
   let ieStart = cast[pointer](addr informationElement[0])
   let ieLen = informationElement.len.uint32
+  let wpaIePtr = if protocol == "wpa": ieStart else: nil
+  let rsnIePtr = if protocol == "rsn": ieStart else: nil
   let numSsids = 1'u8
   let totalLen = 36'u16
   let len = 68'u32
@@ -289,13 +293,16 @@ for directed in [false, true]:
 ''')
 
 
-SM_CHECK = "(bfOn == 0 or opCurrent(smOwn.op, directedStamp))"
+SM_CHECK = "(not owner.checkSm or opCurrent(smOwn.op, owner.smStamp))"
 MUTANTS = {
     # The directed scan no longer checks SM's operation after the callbacks.
     "sm_stamp": (SM_CHECK, "true"),
     # Nor SCANU's request or the result slot.
-    "owns_result": ("  template frameOwnerCurrent(): bool =\n    ownsResult() and",
-                    "  template frameOwnerCurrent(): bool =\n    true and"),
+    "owns_result": (
+        "scanuRequestCurrent(owner.request, owner.epoch) and owner.cached != nil and\n"
+        "    owner.cached.generation == owner.generation and",
+        "true and",
+    ),
 }
 
 

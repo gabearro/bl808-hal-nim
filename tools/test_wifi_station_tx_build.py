@@ -737,7 +737,8 @@ for stage in [1, 3, 4, 5]:
 
 def program_source() -> str:
     sm = (FW / "scan_station_ap_me.nim").read_text()
-    functions = procedure(sm, "sm_auth_send") + procedure(sm, "sm_assoc_req_send")
+    functions = "".join(procedure(sm, name) for name in ("copyTxMacHeaderAddresses",
+        "smReportFrameBuildFailure", "sm_auth_send", "sm_assoc_req_send"))
     timeout = procedure((FW / "task_handlers.nim").read_text(), "sm_rsp_timeout_ind_handler")
     code = layouts("AuthFixedBodyView", "AuthBodyTraceView", "AssocReqFixedBodyView", "MacIeView", "MacAddrView",
                    "SmConnectIndPayload")

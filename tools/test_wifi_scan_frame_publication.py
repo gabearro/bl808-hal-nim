@@ -1,13 +1,13 @@
 """Exercise cached scan-frame ownership across free/allocation callbacks."""
 
 from pathlib import Path
-import textwrap
 
 import pytest
 
 from test_wifi_auth_frames import layouts
 from test_wifi_disconnect_tx import FW, procedure, scanu_request_current
 from test_wifi_message_allocation import run_program
+from test_wifi_scan_rx_admission import scanu_forward_frame, scanu_frame_owner_type
 
 
 PLATFORM = r'''
@@ -114,19 +114,17 @@ def source() -> str:
     code = layouts("ScanuResultEntry", "ScanuCachedSsid", "RxuMgtIndView")
     code += (FW / "op.nim").read_text() + PLATFORM
     code += scanu_request_current()
-    if "proc scanuPublishFrameResult(" in scan:
-        code += procedure(scan, "scanuPublishFrameResult").split("\n{.emit:", 1)[0]
-    else:
-        tail = procedure(scan, "scanu_frame_handler").split("  # Update result count and mark valid\n", 1)[1]
-        code += r'''
-proc scanuPublishFrameResult(frame: pointer; scanResultEntry: ptr ScanuResultEntry;
-    request: pointer; epoch, generation: uint32; numSsids, bfOn: uint8) =
-  let totalLen = rxuMgtIndAt(frame).frameLen
-''' + textwrap.indent(textwrap.dedent(tail), "  ")
+    code += scanu_frame_owner_type(scan) + scanu_forward_frame(scan)
+    for name in ("scanuFrameOwnerCurrent", "scanuSameResult",
+                 "scanuPublishFrameResult"):
+        code += procedure(scan, name)
     return code + r'''
+proc currentOwner(stamp = 0'u32): ScanuFrameOwner =
+  ScanuFrameOwner(request: addr request, cached: scanuCachedSsidFor(addr scanu_env.entries[0]),
+    epoch: 7, generation: 9, checkSm: stamp != 0, smStamp: stamp)
 proc publish(bfOn = 0'u8; numSsids = 1'u8) =
   scanuPublishFrameResult(addr incoming[0], 60, 92, addr scanu_env.entries[0],
-    addr request, 7, 9, numSsids, bfOn)
+    currentOwner(), numSsids, bfOn)
 '''
 
 
@@ -223,7 +221,7 @@ for point in ["free", "alloc"]:
       fired = true
       discard opGo(smOwn.op)  # SM moved on
   scanuPublishFrameResult(addr incoming[0], 60, 92, addr scanu_env.entries[0],
-    addr request, 7, 9, 1, 0, stamp)
+    currentOwner(stamp), 1, 0)
   doAssert fired and not copyLive and forwarded == 1
   doAssert scanu_env.entries[0].cachedRxuMgtInd == nil
 ''')
@@ -247,15 +245,15 @@ for point in ["free", "alloc"]:
 for frameLength in [35'u16, 61, 65535]:
   setup()
   scanuPublishFrameResult(addr incoming[0], frameLength, 92,
-    addr scanu_env.entries[0], addr request, 7, 9, 1, 0)
+    addr scanu_env.entries[0], currentOwner(), 1, 0)
   doAssert forwarded == 1 and allocations == 0 and oldFrees == 0
   doAssert scanu_env.entries[0].cachedRxuMgtInd == addr oldFrame[0]
 setup()
 scanuPublishFrameResult(addr incoming[0], 60, 31,
-  addr scanu_env.entries[0], addr request, 7, 9, 1, 0)
+  addr scanu_env.entries[0], currentOwner(), 1, 0)
 doAssert forwarded == 1 and allocations == 0 and oldFrees == 0
 setup()
 scanuPublishFrameResult(nil, 60, 92,
-  addr scanu_env.entries[0], addr request, 7, 9, 1, 0)
+  addr scanu_env.entries[0], currentOwner(), 1, 0)
 doAssert forwarded == 0 and allocations == 0 and oldFrees == 0
 ''')

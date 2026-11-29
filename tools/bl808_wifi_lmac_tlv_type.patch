@@ -1,0 +1,15 @@
+diff --git a/components/network/wifi_manager/bl60x_wifi_driver/lmac_msg.h b/components/network/wifi_manager/bl60x_wifi_driver/lmac_msg.h
+--- a/components/network/wifi_manager/bl60x_wifi_driver/lmac_msg.h
++++ b/components/network/wifi_manager/bl60x_wifi_driver/lmac_msg.h
+@@ -1182,4 +1182,4 @@
+ };
+
+-struct
++struct cfg_start_req_u_tlv_t
+ {
+@@ -1193,4 +1193,4 @@
+     uint32_t buf[];
+-} cfg_start_req_u_tlv_t;
++};
+
+ struct cfg_start_req

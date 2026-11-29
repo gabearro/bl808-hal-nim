@@ -6,7 +6,7 @@ import pytest
 
 from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
-from test_wifi_rf_power_replay import RF, object_type
+from test_wifi_rf_power_replay import RF, object_type, register_program_source
 
 
 def native_source() -> str:
@@ -15,7 +15,7 @@ def native_source() -> str:
     constants = ("RfMeasureTriggerClearMask", "RfMeasureModeKeepMask",
                  "RfMeasureRoscalMode", "RfMeasureStartMask", "RfMeasureReadyMask",
                  "RfRoscalCapabilityMask", "RfRoscalModeMask", "RfRoscalStartMode",
-                 "RfRoscalDoneMode", "RfRoscalCodeMask", "RfRoscalWaitLimit")
+                 "RfRoscalDoneMode", "RfRoscalCodeMask", "RfMeasureWaitLimit")
     code += "const\n" + "".join(
         next(line for line in core.splitlines() if line.startswith(f"  {name} = ")) + "\n"
         for name in constants
@@ -23,9 +23,11 @@ def native_source() -> str:
     code += MOCK
     code += procedure((RF.parents[3] / "radio_phy.nim").read_text(), "updateReg32")
     for name in ("programRfPriModeRegisters", "startRfPriTxDfeForCal",
-                 "signedRfAverageMeasurement", "waitRfRoscalMeasurementReady"):
-        code += procedure(core, name)
+                 "signedRfAverageMeasurement", "waitRfMeasurementReady", "waitRfRoscalMeasurementReady"):
+        code += procedure(core, name).split("\ntype\n", 1)[0]
     code += core[core.index("type\n  RfRoscalSample ="):core.index("proc chooseRfRoscalCode(")]
+    code += procedure(core, "storeRfRoscalCode")
+    code += register_program_source()
     # Use the actual native 27-register snapshot, without unrelated TXCAL stages.
     code += RF.with_name("rf_bl808_calibration_snapshot.nim").read_text()
     return code + RF.with_name("rf_bl808_roscal.nim").read_text()

@@ -2,18 +2,17 @@
 #                  STA Management (sta_mgmt_*)
 # ###########################################################################
 
-proc staDeleteEpoch(staIdx: uint8): uint32 =
+proc staDeleteEpoch(staIdx: uint8): uint32 {.raises: [].} =
   if staIdx < STA_MGMT_FREE_STAS.uint8: staDeleteEpochs[staIdx] else: 0
 
-proc staDeleteIsCurrent(staIdx: uint8, epoch: uint32): bool =
+proc staDeleteIsCurrent(staIdx: uint8, epoch: uint32): bool {.raises: [].} =
   staIdx < STA_MGMT_FREE_STAS.uint8 and staDeleteEpochs[staIdx] == epoch and
     staInfoForIdx(staIdx).valid != 0
 
 proc staDeleteCancelQueued(staIdx: uint8) =
   if staIdx >= STA_MGMT_FREE_STAS.uint8:
     return
-  let saved = irqSave()
-  defer: irqRestore(saved)
+  # The caller holds the IRQ guard while invalidating the station.
   for queue in [addr keMsgQueueSent, addr keMsgQueueSaved]:
     var node = queue.first
     while node != nil:
@@ -52,47 +51,26 @@ proc sta_mgmt_init*() {.exportc, cdecl.} =
     co_list_push_back(addr sta_info_env, cast[ptr CoListHdr](sta))
     inc freeStaIndex
 
-  # Initialize broadcast STA entry for VIF 0.
-  let bcStaVif0 = staInfoForIdx(STA_MGMT_FREE_STAS.uint8)
-  if not staMgmtResetEntry(staPostponedOwner(cast[pointer](bcStaVif0)), false):
-    return
-  bcStaVif0.instNbr = 0
-  bcStaVif0.controlPortState = 0
-  bcStaVif0.txPolicy = cast[pointer](txBufferControlBcmcDescAt(0))
-  let keysVif0 = vifKeyPointers(vifChannelForIdx(0))
-  bcStaVif0.keyMat = cast[pointer](keysVif0)
-  # Log
-  let logFn = getLogFunc(204)
-  if logFn != nil:
-    cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](logFn)(
-      2, nil, "sta_mgmt.c", 157, "------ set default key %p, key ptr %p\r\n",
-      cast[pointer](keysVif0), cast[pointer](keysVif0.defaultKeyPtr.uint))
+  # The broadcast station entries supply each VIF's multicast policy and keys.
+  for vifIdx in 0'u8 ..< MAX_VIFS.uint8:
+    let sta = staInfoForIdx(STA_MGMT_FREE_STAS.uint8 + vifIdx)
+    if not staMgmtResetEntry(staPostponedOwner(cast[pointer](sta)), false):
+      return
+    sta.instNbr = vifIdx
+    sta.controlPortState = 0
+    sta.txPolicy = cast[pointer](txBufferControlBcmcDescAt(vifIdx.int))
+    let keys = vifKeyPointers(vifChannelForIdx(vifIdx))
+    sta.keyMat = cast[pointer](keys)
+    let logFn = getLogFunc(204)
+    if logFn != nil:
+      cast[proc(level: uint32; tag, file: cstring; line: cint;
+                format: cstring) {.cdecl, varargs, raises: [].}](logFn)(
+        2, nil, "sta_mgmt.c", 157, "------ set default key %p, key ptr %p\r\n",
+        cast[pointer](keys), cast[pointer](keys.defaultKeyPtr.uint))
 
-  # Initialize broadcast STA entry for VIF 1.
-  let bcStaVif1 = staInfoForIdx(STA_MGMT_FREE_STAS.uint8 + 1'u8)
-  if not staMgmtResetEntry(staPostponedOwner(cast[pointer](bcStaVif1)), false):
-    return
-  bcStaVif1.instNbr = 1
-  bcStaVif1.controlPortState = 0
-  bcStaVif1.txPolicy = cast[pointer](txBufferControlBcmcDescAt(1))
-  let keysVif1 = vifKeyPointers(vifChannelForIdx(1))
-  bcStaVif1.keyMat = cast[pointer](keysVif1)
-  # Final log via g_bl_ops_funcs
-  let logFn2 = getLogFunc(204)
-  if logFn2 != nil:
-    cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](logFn2)(
-      2, nil, "sta_mgmt.c", 157, "------ set default key %p, key ptr %p\r\n",
-      cast[pointer](keysVif1), cast[pointer](keysVif1.defaultKeyPtr.uint))
-
-proc sta_mgmt_register*(param: pointer, staIdxOut: ptr uint8): uint8 {.exportc, cdecl.} =
-  ## Configure a free station before publishing it to the VIF's active list.
-  if param == nil or staIdxOut == nil:
-    return 1
-  let saved = irqSave()
-  defer: irqRestore(saved)
-  let req = staMgmtRegisterParamView(param)[]
+proc staRegisterSnapshot(req: ptr StaMgmtRegisterParamView; staIdxOut: ptr uint8;
+                         stationEpochOut: ptr uint32): uint8 =
+  ## The caller owns the request snapshot and holds the IRQ guard.
   staIdxOut[] = 0xFF
   let instNbr = req.instNbr
   if instNbr >= MAX_VIFS.uint8 or sta_info_env.first == nil:
@@ -104,9 +82,7 @@ proc sta_mgmt_register*(param: pointer, staIdxOut: ptr uint8): uint8 {.exportc, 
   let vifEpoch = rxVifEpochs[instNbr]
   let keyPtrs = vifKeyPointers(vif)
   let vifFlags = keyPtrs.flags
-  var stationEpochs: array[STA_MGMT_FREE_STAS, uint32]
-  for index in 0'u8 ..< STA_MGMT_FREE_STAS.uint8:
-    stationEpochs[index] = staDeleteEpoch(index)
+  let stationEpochs = staDeleteEpochs
 
   # No station is reserved while the diagnostic callback can reenter.
   let logFn = getLogFunc(204)
@@ -130,7 +106,7 @@ proc sta_mgmt_register*(param: pointer, staIdxOut: ptr uint8): uint8 {.exportc, 
           key = candidate.keyHolder
           break
     cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](logFn)(
+              format: cstring) {.cdecl, varargs, raises: [].}](logFn)(
       2, nil, "sta_mgmt.c", line, format, line, holder, key)
   if rxVifEpochs[instNbr] != vifEpoch or sta_info_env.first == nil:
     return 1
@@ -141,8 +117,9 @@ proc sta_mgmt_register*(param: pointer, staIdxOut: ptr uint8): uint8 {.exportc, 
     inc staIdx
   if staIdx >= STA_MGMT_FREE_STAS.uint8:
     return 1
+  let stationEpoch = stationEpochs[staIdx]
   if sta.valid != 0 or sta.instNbr != 0xFF or
-      staDeleteEpoch(staIdx) != stationEpochs[staIdx]:
+      staDeleteEpoch(staIdx) != stationEpoch:
     return 1
 
   let freeStaInfoListNode = co_list_pop_front(addr sta_info_env)
@@ -186,7 +163,17 @@ proc sta_mgmt_register*(param: pointer, staIdxOut: ptr uint8): uint8 {.exportc, 
   # Mark station as active
   sta.valid = 1
   staIdxOut[] = staIdx
+  if stationEpochOut != nil: stationEpochOut[] = stationEpoch
   return 0
+
+proc sta_mgmt_register*(param: pointer, staIdxOut: ptr uint8): uint8 {.exportc, cdecl.} =
+  ## Direct ABI callers still take an IRQ-protected snapshot before any callout.
+  if param == nil or staIdxOut == nil:
+    return 1
+  let saved = irqSave()
+  defer: irqRestore(saved)
+  let request = staMgmtRegisterParamView(param)[]
+  staRegisterSnapshot(unsafeAddr request, staIdxOut, nil)
 
 proc staRemovalCurrent(owner: StaQueueIdentity): bool =
   staPostponedOwnerCurrent(owner) and staInfoAt(owner.entry).valid == 0
@@ -351,28 +338,32 @@ proc sta_mgmt_send_postponed_frame*(vifEntry: pointer, staEntry: pointer, maxCou
       continue
     if not txOk:
       break
-    # Check PS state for this frame
-    let psOk = apm_tx_int_ps_check(cast[pointer](head))
-    if not staPostponedOwnerCurrent(identity):
-      return postponedFramesSent
-    if sta.postponedList.first != head or
-        not txlFrameLeaseMatches(hostTxDescAt(cast[pointer](head)), generation):
-      continue
-    if not psOk:
-      break
-    # Get postpone info
-    var postponeFlag: uint32 = 0
-    let desc = apm_tx_int_ps_get_postpone(vifEntry, staEntry, addr postponeFlag)
-    if not staPostponedOwnerCurrent(identity):
-      return postponedFramesSent
-    if postponeFlag != 0:
-      break
     var frameDesc: pointer
-    if desc != nil:
-      frameDesc = desc
-    else:
-      # Pop from the list
+    when defined(bl808WifiStationOnly):
+      # Station VIFs cannot use AP power-save queues. No callback can change
+      # the validated head between the TX check above and this dequeue.
       frameDesc = cast[pointer](co_list_pop_front(addr sta.postponedList))
+    else:
+      # Check PS state for this frame.
+      let psOk = apm_tx_int_ps_check(cast[pointer](head))
+      if not staPostponedOwnerCurrent(identity):
+        return postponedFramesSent
+      if sta.postponedList.first != head or
+          not txlFrameLeaseMatches(hostTxDescAt(cast[pointer](head)), generation):
+        continue
+      if not psOk:
+        break
+      # Get postpone info.
+      var postponeFlag: uint32 = 0
+      let desc = apm_tx_int_ps_get_postpone(vifEntry, staEntry, addr postponeFlag)
+      if not staPostponedOwnerCurrent(identity):
+        return postponedFramesSent
+      if postponeFlag != 0:
+        break
+      if desc != nil:
+        frameDesc = desc
+      else:
+        frameDesc = cast[pointer](co_list_pop_front(addr sta.postponedList))
     if frameDesc == nil:
       break
     # Process the frame
@@ -429,7 +420,7 @@ proc sta_mgmt_entry_init*(staEntry: pointer) {.exportc, cdecl.} =
   irqRestore(saved)
   discard staMgmtResetEntry(owner, false)
 
-proc staPostponedOwner(staEntry: pointer): StaQueueIdentity =
+proc staPostponedOwner(staEntry: pointer): StaQueueIdentity {.raises: [].} =
   result.entry = staEntry
   if staEntry == nil:
     return
@@ -444,13 +435,13 @@ proc staPostponedOwner(staEntry: pointer): StaQueueIdentity =
       result.stationEpoch = staDeleteEpoch(index)
       break
 
-proc staPostponedOwnerCurrent(identity: StaQueueIdentity): bool =
+proc staPostponedOwnerCurrent(identity {.byref.}: StaQueueIdentity): bool {.raises: [].} =
   identity.entry != nil and staInfoAt(identity.entry).instNbr == identity.vif and
     (not identity.stationTracked or
      staDeleteEpoch(identity.station) == identity.stationEpoch) and
     (not identity.vifTracked or rxVifEpochs[identity.vif] == identity.vifEpoch)
 
-proc staPostponedListValid(queue: ptr CoList): bool =
+proc staPostponedListValid(queue: ptr CoList): bool {.raises: [].} =
   # The vendor pop operation leaves last stale when first becomes nil.
   if queue.first == nil:
     return true

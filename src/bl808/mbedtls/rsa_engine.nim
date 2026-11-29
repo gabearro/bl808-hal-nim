@@ -3,8 +3,7 @@
 ## Included by rsa_alt.nim and by tools/test_tls_rsa_alt.py. The includer
 ## provides the PKA driver (the bflb_pka_* calls of pka.nim with the
 ## PkaRegSize* codes and pkaTimeoutCount, and the device as `rsaPka`),
-## pkaAvailable, the shared `pkaClaimed` flag,
-## secIrqSave, secIrqRestore and softwareExpMod. Numbers are big-endian byte
+## claimTlsPka and releaseTlsPka. Numbers are big-endian byte
 ## strings as long as the PKA register they go into: 64, 96, 128, 192 or 256
 ## bytes (512- to 2048-bit moduli).
 ##
@@ -19,17 +18,15 @@
 ## ladder is not constant-time. That is every RSA signature check of a TLS
 ## handshake and of a certificate chain.
 ##
-## The PKA is a single, non-reentrant resource: an exponentiation is attempted
-## only when the block is free or owned by this CPU group and no other
-## provider is using it. The first use of each register size compares the
-## result with software, and every result is checked to be below the modulus.
-## A command the PKA does not finish in time (pkaTimeoutCount moves) is a
-## failure like a wrong result: software computes, and the size is retired.
+## The first use of each register size runs a known-answer test. Every
+## result is checked to be below the modulus. A timeout or incorrect result
+## retires the failing register size.
 
 const
   RsaMaxBytes = 256                 # the largest register the program fits in
   RsaMaxWords = RsaMaxBytes div 4
   RsaMaxExponentBits = 23
+  RsaHardwareFailed = -0x0070.cint # MBEDTLS_ERR_PLATFORM_HW_ACCEL_FAILED
   # Registers, in units of the modulus size (as bignum_alt.c numbers them).
   RsaRegModulus = 0'u8
   RsaRegPrime = 1'u8
@@ -39,12 +36,10 @@ const
 
 type
   RsaWords = array[RsaMaxWords, uint32]   # aligned for the PKA
-  RsaResult = enum
-    rsaFault, rsaDeferred, rsaDone
 
 var
-  ## [0] state of the size last used: 0 unchecked, 1 probing, 2 usable,
-  ## 3 unavailable; [1] hardware results; [2] software results;
+  ## [0] state of the size last used: 0 unchecked, 2 usable,
+  ## 3 unavailable; [1] hardware results; [2] reserved;
   ## [3] hardware failures.
   rsaBackend {.exportc: "nim_mbedtls_rsa_backend".}: array[4, uint32]
   rsaSizeState: array[5, uint8]     # per register size, the values of [0]
@@ -111,15 +106,7 @@ proc rsaBelow(a, b: ptr UncheckedArray[uint8]; bytes: int): bool =
     if a[i] != b[i]: return a[i] < b[i]
   false
 
-proc claimPkaForRsa(): bool =
-  let saved = secIrqSave()
-  defer: secIrqRestore(saved)
-  if pkaClaimed or not pkaAvailable(): return false
-  pkaClaimed = true
-  true
-
-proc rsaHardwareExpMod(n, a: ptr uint8; e: uint32; x: ptr uint8; bytes: int): RsaResult =
-  if not claimPkaForRsa(): return rsaDeferred
+proc rsaHardwareExpMod(n, a: ptr uint8; e: uint32; x: ptr uint8; bytes: int): bool =
   let words = bytes div 4
   let size = rsaRegSize(bytes)
   let nBytes = cast[ptr UncheckedArray[uint8]](n)
@@ -162,50 +149,45 @@ proc rsaHardwareExpMod(n, a: ptr uint8; e: uint32; x: ptr uint8; bytes: int): Rs
                 RsaRegModulus, size, 1)
   bflb_pka_read(rsaPka, RsaRegResult, size, addr work[0], words.uint16)
   bflb_pka_deinit(rsaPka)
-  pkaClaimed = false
 
   # A command that timed out left no result to read. Whatever else went
   # wrong inside the PKA, a residue is below the modulus.
   if pkaTimeoutCount() == timeouts and rsaBelow(rsaBytes(work), nBytes, bytes):
     copyMem(x, addr work, bytes)
-    result = rsaDone
+    result = true
+
+proc probeRsaSize(bytes: int): bool =
+  # With n = 2^(8*bytes) - 159, base 2 and exponent 8*bytes + 17,
+  # the residue is 159 * 2^17 = 0x013e0000 at every supported size.
+  var modulus, blockData: array[RsaMaxBytes, uint8]
+  for i in 0 ..< bytes - 1: modulus[i] = 0xff
+  modulus[bytes - 1] = 0x61
+  blockData[bytes - 1] = 2
+  if not rsaHardwareExpMod(addr modulus[0], addr blockData[0], uint32(8 * bytes + 17),
+                          addr blockData[0], bytes):
+    return false
+  for i in 0 ..< bytes - 4:
+    if blockData[i] != 0: return false
+  blockData[bytes - 4] == 1 and blockData[bytes - 3] == 0x3e and
+    blockData[bytes - 2] == 0 and blockData[bytes - 1] == 0
 
 proc rsaExpMod(n, a: ptr uint8; e: uint32; x: ptr uint8; length: csize_t): cint =
-  ## 0 when `x` holds a^e mod n, 1 when the caller must compute it.
+  ## 0 on success, 1 for an unsupported parameter, negative on failure.
   let bytes = length.int
   let index = rsaSizeIndex(bytes)
   if index < 0 or e < 3 or (e shr RsaMaxExponentBits) != 0: return 1
   rsaBackend[0] = rsaSizeState[index]
-  if rsaSizeState[index] == 0:
-    # First use of this register size: both ways, with the caller's numbers.
-    if pkaClaimed or not pkaAvailable(): return 1   # contention is not a failed check
-    var expected: array[RsaMaxBytes, uint8]
-    rsaSizeState[index] = 1
-    rsaBackend[0] = 1
-    if softwareExpMod(n, a, e, addr expected[0], length) != 0:
-      rsaSizeState[index] = 0
-      rsaBackend[0] = 0
-      return 1
-    case rsaHardwareExpMod(n, a, e, x, bytes)
-    of rsaDeferred: rsaSizeState[index] = 0
-    of rsaFault:
-      inc rsaBackend[3]
-      rsaSizeState[index] = 3
-    of rsaDone:
-      rsaSizeState[index] = if equalMem(x, addr expected[0], bytes): 2 else: 3
-    rsaBackend[0] = rsaSizeState[index]
-    copyMem(x, addr expected[0], bytes)     # this one is software's answer
-    inc rsaBackend[2]
-    return 0
-  if rsaSizeState[index] == 2:
-    case rsaHardwareExpMod(n, a, e, x, bytes)
-    of rsaDone:
-      inc rsaBackend[1]
-      return 0
-    of rsaDeferred: discard
-    of rsaFault:
-      inc rsaBackend[3]
-      rsaSizeState[index] = 3
-      rsaBackend[0] = 3
-  inc rsaBackend[2]
-  1
+  if rsaSizeState[index] == 3: return RsaHardwareFailed
+  var releaseGroup: bool
+  if not claimTlsPka(releaseGroup): return RsaHardwareFailed
+  defer: releaseTlsPka(releaseGroup)
+  if (rsaSizeState[index] == 0 and not probeRsaSize(bytes)) or
+      not rsaHardwareExpMod(n, a, e, x, bytes):
+    inc rsaBackend[3]
+    rsaSizeState[index] = 3
+    rsaBackend[0] = 3
+    return RsaHardwareFailed
+  rsaSizeState[index] = 2
+  rsaBackend[0] = 2
+  inc rsaBackend[1]
+  0

@@ -292,7 +292,7 @@ def test_wmm_beacon_profile_and_channel_ownership(tmp_path: Path, mode: str) -> 
     code += scan[scan.index("type StaWmmParameters"):scan.index("proc isWmmParameterIe")]
     for name in ["isWmmParameterIe", "decodeStaWmmParameters", "updateStaWmmFromBeacon"]:
         code += procedure(scan, name)
-    for name in ["mmEdcaForget", "mmEdcaOwner", "mmEdcaWord", "mmProgramEdca", "mmReplayEdca", "mmEdcaRefreshCurrent",
+    for name in ["mmEdcaForget", "mmEdcaOwner", "mmProgramEdca", "mmReplayEdca", "mmEdcaRefreshCurrent",
                  "mmRequestStaEdcaRefresh"]:
         code += procedure(kernel, name)
     handler = procedure(tasks, "mm_hw_config_handler")

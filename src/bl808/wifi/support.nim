@@ -4,9 +4,12 @@
 ## OS-adapter function table, minimal lwIP/pbuf shims, WiFi manager facade, and
 ## host/firmware polling loop used by the hardware validation tests.
 
+include size_options
+
 when defined(bl808m0) and defined(bl808WifiNimFw):
   import sdk_headers
   from ../sec import secOk, trngReadAll
+  from ../kernel/jtaglog import hwValidationLogByte
   import ../wifi_fw
 
   include support/defs

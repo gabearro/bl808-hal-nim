@@ -13,6 +13,8 @@ const
   # The cooperative adapter treats a wait tick as 1 ms. A timed-out command
   # still owned by the mailbox survives until ACK.
   WifiCmdWaitTicks {.intdefine.} = 200'u32
+  # Protected AP startup includes 4096 rounds of PBKDF2 with checked DMA.
+  ProtectedApStartWaitTicks = max(WifiCmdWaitTicks, 400'u32)
 
   Eintr = 4'i32
   Eio = 5'i32
@@ -39,6 +41,7 @@ const
   MgrPrintOff = 40'u
   MgrDrainOff = 44'u
 
+  CmdIdOff = 8'u
   CmdReqidOff = 10'u
   CmdA2eMsgOff = 12'u
   CmdE2aMsgOff = 16'u

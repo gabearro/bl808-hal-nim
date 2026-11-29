@@ -8,7 +8,7 @@ import pytest
 from test_wifi_message_allocation import run_program
 from test_wifi_rf_channel_entry import rf_procedure
 from test_wifi_rf_core_entry import wl_types
-from test_wifi_rf_power_replay import RF, object_type
+from test_wifi_rf_power_replay import RF, object_type, register_program_source
 
 
 def rf_text() -> str:
@@ -226,6 +226,7 @@ var
   calls: seq[string]
   mutationAt: int
   randomState = 0x9E3779B9'u32
+template WifiAgcPrefix: untyped = agcmem
 proc randomWord(): uint32 =
   randomState = randomState xor (randomState shl 13)
   randomState = randomState xor (randomState shr 17)
@@ -290,6 +291,8 @@ proc setup() =
   wlCfgGlobal = addr cfgStorage
   envStorage.lowPowerActiveLatch = 0xFF
 '''
+    code += "const WifiModemBase = 0x24C00000'u\nconst BbaAgcBase = 0x24C0B000'u\n"
+    code += register_program_source()
     for name in ("wlLpXtalIndex", "wlLpDefaultInit", "wlLpProgramEarlyPhyRegs", "wlLpApiModeActive",
                  "wlLpProgramApiModePhyBranchStart", "wlLpProgramApiModeTuneAndAgcPrep",
                  "wlLpCopyAgcMemoryAndReleaseGate", "bl808PhyProgramAgcCoreRegs",

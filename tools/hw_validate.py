@@ -2124,6 +2124,8 @@ def build_firmware(
             item.get("defines", {}),
             parse_cli_nim_defines(args.nim_define),
         )
+        if core == "bl808m0" and args.jtag_memory_log:
+            defines.setdefault("HwValidationLogCapacity", "8192")
         if "lp_flash_offset" in test:
             # The same manifest value drives the image remap and flash placement.
             defines["LpRuntimeFlashOffset"] = str(lp_flash_offset_for_test(test))

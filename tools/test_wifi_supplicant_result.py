@@ -310,6 +310,7 @@ def test_supplicant_queue_failure(tmp_path: Path) -> None:
     source = (FW / "scan_station_ap_me.nim").read_text()
     callback = "\nproc sm_supplicant_deauth_cfm(p: pointer; status: uint32) {.cdecl.} = discard\n"
     run_nim(tmp_path, SUPPLICANT_PLATFORM + DEAUTH_WAIT + EXTENSION + callback
+            + procedure(source, "copyTxMacHeaderAddresses")
             + procedure(source, "me_build_deauthenticate")
             + established_path(source)
             + procedure(source, "sm_handle_supplicant_result") + FAILURE_CHECK)
@@ -331,6 +332,7 @@ def test_supplicant_reason_and_completion(tmp_path: Path) -> None:
     platform = (FW / "platform_bl.nim").read_text()
     run_nim(tmp_path, SUPPLICANT_PLATFORM + DEAUTH_WAIT + EXTENSION
             + procedure(tasks, "sm_supplicant_deauth_cfm")
+            + procedure(source, "copyTxMacHeaderAddresses")
             + procedure(source, "me_build_deauthenticate")
             + established_path(source)
             + procedure(source, "sm_handle_supplicant_result")

@@ -91,6 +91,7 @@ proc checkCfm(id: uint16; channel: uint32; src, dest: uint8) =
 '''
     return (
         types + platform
+        + procedure(tasks, "mmMonitorRequest")
         + procedure(tasks, "mm_monitor_enable_req_handler")
         + procedure(tasks, "mm_monitor_channel_req_handler")
     )

@@ -10,7 +10,7 @@ type
     conversion: char
   VendorFormatOutput = object
     buffer: ptr UncheckedArray[char]
-    capacity, count: uint64
+    capacity, count: uint
     console, failed: bool
 
 proc vendorFormatSigned(cursor: pointer; kind: cuint): int64
@@ -22,20 +22,21 @@ proc vendorFormatString(cursor: pointer): cstring
 proc vendorFormatPointer(cursor: pointer): uint
   {.importc: "bl808_nim_vendor_arg_pointer", cdecl, nodecl.}
 
-const VendorFormatCountLimit = high(cint).uint64
+# Output counts fit the C return type, and buffer capacity follows size_t.
+const VendorFormatCountLimit = high(cint).uint
 
-proc vendorFormatRepeat(output: var VendorFormatOutput; value: char; amount: uint64) =
+proc vendorFormatRepeat(output: var VendorFormatOutput; value: char; amount: uint) =
   if output.failed:
     return
   if amount > VendorFormatCountLimit - output.count:
     output.failed = true
     return
   if output.console:
-    for index in 0'u64 ..< amount:
+    for index in 0'u ..< amount:
       vendorPrintChar(value)
   elif output.capacity > 0 and output.count < output.capacity - 1:
     let stored = min(amount, output.capacity - 1 - output.count)
-    for index in 0'u64 ..< stored:
+    for index in 0'u ..< stored:
       output.buffer[(output.count + index).uint] = value
   output.count += amount
 
@@ -59,7 +60,8 @@ proc vendorFormatInteger(output: var VendorFormatOutput; value: uint64;
     of 'x', 'X', 'p': 16'u64
     else: 10'u64
   let upper = spec.conversion == 'X'
-  var digits {.noinit.}: array[64, char]
+  # Octal is the longest supported base: ceil(64 / 3) = 22 digits.
+  var digits {.noinit.}: array[22, char]
   var digitCount = 0
   var remaining = value
   if remaining == 0 and (spec.precision != 0 or spec.conversion == 'p'):
@@ -71,10 +73,10 @@ proc vendorFormatInteger(output: var VendorFormatOutput; value: uint64;
       elif upper: ord('A') + digit - 10 else: ord('a') + digit - 10)
     inc digitCount
     remaining = remaining div radix
-  var minimumDigits = max(spec.precision, 0).uint64
+  var minimumDigits = max(spec.precision, 0).uint
   if spec.conversion == 'o' and vfAlternate in spec.flags:
     if digitCount == 0 or digits[digitCount - 1] != '0':
-      minimumDigits = max(minimumDigits, digitCount.uint64 + 1)
+      minimumDigits = max(minimumDigits, digitCount.uint + 1)
   var sign = '\0'
   if spec.conversion in {'d', 'i'}:
     if negative: sign = '-'
@@ -82,9 +84,9 @@ proc vendorFormatInteger(output: var VendorFormatOutput; value: uint64;
     elif vfSpace in spec.flags: sign = ' '
   let prefix = spec.conversion == 'p' or
     (spec.conversion in {'x', 'X'} and vfAlternate in spec.flags and value != 0)
-  let contentSize = max(minimumDigits, digitCount.uint64) +
-    (if sign != '\0': 1'u64 else: 0'u64) + (if prefix: 2'u64 else: 0'u64)
-  let padding = if spec.width.uint64 > contentSize: spec.width.uint64 - contentSize else: 0'u64
+  let contentSize = max(minimumDigits, digitCount.uint) +
+    (if sign != '\0': 1'u else: 0'u) + (if prefix: 2'u else: 0'u)
+  let padding = if spec.width.uint > contentSize: spec.width.uint - contentSize else: 0'u
   let zeroPadding = vfZero in spec.flags and vfLeft notin spec.flags and spec.precision < 0
   if vfLeft notin spec.flags and not zeroPadding:
     vendorFormatRepeat(output, ' ', padding)
@@ -93,8 +95,8 @@ proc vendorFormatInteger(output: var VendorFormatOutput; value: uint64;
     vendorFormatChar(output, '0')
     vendorFormatChar(output, if upper: 'X' else: 'x')
   if zeroPadding: vendorFormatRepeat(output, '0', padding)
-  if minimumDigits > digitCount.uint64:
-    vendorFormatRepeat(output, '0', minimumDigits - digitCount.uint64)
+  if minimumDigits > digitCount.uint:
+    vendorFormatRepeat(output, '0', minimumDigits - digitCount.uint)
   for index in countdown(digitCount - 1, 0):
     vendorFormatChar(output, digits[index])
   if vfLeft in spec.flags: vendorFormatRepeat(output, ' ', padding)
@@ -105,7 +107,7 @@ proc nimVendorFormat(buffer: pointer; capacity: csize_t; format: cstring;
   ## Integer/string printf subset used by WiFi. Unsupported conversions fail
   ## before consuming their argument; all rendering is allocation-free.
   var output = VendorFormatOutput(buffer: cast[ptr UncheckedArray[char]](buffer),
-    capacity: capacity.uint64, console: console != 0)
+    capacity: capacity.uint, console: console != 0)
   if not output.console and capacity != 0 and buffer == nil:
     return -1
   var position = 0
@@ -131,7 +133,7 @@ proc nimVendorFormat(buffer: pointer; capacity: csize_t; format: cstring;
     if format[position] == '*':
       let width = vendorFormatSigned(cursor, 0)
       let magnitude = if width < 0: 0'u64 - cast[uint64](width) else: width.uint64
-      if magnitude > VendorFormatCountLimit:
+      if magnitude > VendorFormatCountLimit.uint64:
         output.failed = true
         break
       spec.width = magnitude.uint32
@@ -193,20 +195,20 @@ proc nimVendorFormat(buffer: pointer; capacity: csize_t; format: cstring;
       else:
         var text: cstring
         var character: char
-        var length = 1'u64
+        var length = 1'u
         if spec.conversion == 's':
           text = vendorFormatString(cursor)
           if text == nil: text = cstring("(null)")
           length = 0
-          while (spec.precision < 0 or length < spec.precision.uint64) and text[length.uint] != '\0':
+          while (spec.precision < 0 or length < spec.precision.uint) and text[length.uint] != '\0':
             inc length
         else:
           character = cast[uint8](vendorFormatSigned(cursor, 0)).char
-        let padding = if spec.width.uint64 > length: spec.width.uint64 - length else: 0'u64
+        let padding = if spec.width.uint > length: spec.width.uint - length else: 0'u
         if vfLeft notin spec.flags: vendorFormatRepeat(output, ' ', padding)
         if spec.conversion == 'c': vendorFormatChar(output, character)
         else:
-          for index in 0'u64 ..< length: vendorFormatChar(output, text[index.uint])
+          for index in 0'u ..< length: vendorFormatChar(output, text[index.uint])
         if vfLeft in spec.flags: vendorFormatRepeat(output, ' ', padding)
     else:
       output.failed = true

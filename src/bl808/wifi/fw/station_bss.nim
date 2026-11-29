@@ -12,17 +12,6 @@
 # it (smStaVifRetired). The batch does not watch the AP station; nor does
 # the blob.
 
-const
-  SmBssRequests = [ME_SET_PS_DISABLE_REQ, MM_SET_BSSID_REQ, MM_SET_BASIC_RATES_REQ,
-    MM_SET_BEACON_INT_REQ, MM_SET_EDCA_REQ, MM_SET_EDCA_REQ, MM_SET_EDCA_REQ,
-    MM_SET_EDCA_REQ, ME_SET_ACTIVE_REQ]
-  SmBssTasks = [TASK_ME, TASK_MM, TASK_MM, TASK_MM, TASK_MM, TASK_MM,
-    TASK_MM, TASK_MM, TASK_ME]
-  SmBssLengths = [MeSetPsDisableReqPayloadSize, MmSetBssidReqPayloadSize,
-    MmSetBasicRatesReqPayloadSize, MmSetBeaconIntReqPayloadSize,
-    MmSetEdcaReqPayloadSize, MmSetEdcaReqPayloadSize, MmSetEdcaReqPayloadSize,
-    MmSetEdcaReqPayloadSize, MeSetActiveReqPayloadSize]
-
 proc smBssCancel() =
   ## Free the requests the batch has not sent.
   let pending = addr smEnvView().pendingBssParams
@@ -52,14 +41,10 @@ proc smBssBegin() =
   if vif.basicRates[0] == 0 or vif.basicRates[0].int >= vif.basicRates.len:
     smBssFail()
     return
-  var requests: array[SmBssRequests.len, pointer]
-  for index, id in SmBssRequests:
-    requests[index] = ke_msg_try_alloc(id, SmBssTasks[index], TASK_SM, SmBssLengths[index])
-    if requests[index] == nil:
-      for request in requests:
-        if request != nil: ke_msg_free(keMsgHdrFromPayload(request))
-      smBssFail()
-      return
+  var requests: array[9, pointer]
+  if not bssAllocateRequests(requests, TASK_SM):
+    smBssFail()
+    return
   let band = if vif.operChan == nil: 0'u8
              else: cast[ptr ScanChannelEntry](vif.operChan).band
   let uapsd = psEnvView().uapsdPeriod != 0 and vifEdcaPsGate(vif) < 0

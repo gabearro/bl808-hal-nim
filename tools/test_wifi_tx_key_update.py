@@ -6,7 +6,7 @@ import pytest
 
 from test_wifi_aes_cmac import procedure
 from test_wifi_message_allocation import run_program
-from test_wifi_station_keys import FW, WRITE_PLATFORM, harness, proc_body
+from test_wifi_station_keys import FW, WRITE_PLATFORM, harness, key_transaction_source, proc_body
 from test_wifi_tx_counter_limit import SETUP
 from test_wifi_tx_security import program_source
 
@@ -66,7 +66,7 @@ for incoming in [false, true]:
           else:
             doAssert (result != 0xFF) == (failure == 0)
 '''
-        body = proc_body(mm, "mm_sec_machwkey_wr")
+        body = key_transaction_source(mm, "mm_sec_machwkey_wr")
     else:
         from test_wifi_security_transactions import PLATFORM
 
@@ -78,7 +78,7 @@ for incoming in [false, true]:
         guard = guard.replace('event("quiesce", pointerAddrU32(key))', 'event("quiesce")')
         guard = guard.replace('event("end", pointerAddrU32(key))', 'event("end")')
         body = proc_body((FW / "sta_management.nim").read_text(), "sta_mgmt_del_key")
-        body += proc_body(mm, "mmDeleteSecurityKey")
+        body += key_transaction_source(mm, "mmDeleteSecurityKey")
         checks = r'''
 for incoming in [false, true]:
   for key in 0'u8 .. 18:

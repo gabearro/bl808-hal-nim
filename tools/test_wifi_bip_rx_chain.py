@@ -40,6 +40,8 @@ proc rxUploadGeneration(p: pointer): uint32 = currentGeneration
 proc rxUploadCurrent(p: pointer; g: uint32): bool =
   p == (addr descriptor) and g == currentGeneration
 proc rxStationCurrent(p: pointer): bool = p == addr descriptor
+proc rxCurrentMpdu(p: pointer; generation: uint32): ptr RxSwDescView =
+  if rxUploadCurrent(p, generation) and rxStationCurrent(p): rxMpduHeader(p) else: nil
 proc rxKeyCurrent(p, key: pointer): bool =
   inc keyCalls
   if keyCalls == replaceAt: inc currentGeneration

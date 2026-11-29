@@ -1,4 +1,4 @@
-/* Ox64 M0 WiFi application profile: bl808_m0_wifi_http.ld with a 1 MB PSRAM
+/* Ox64 M0 WiFi application profile: bl808_m0_wifi_http.ld with a PSRAM
  * heap and the application's zero-initialised globals in PSRAM, which leaves
  * the 64 KB of cached on-chip RAM to the HAL, WiFi, lwIP and the stack.
  *
@@ -20,13 +20,14 @@
  * a non-zero initialiser (.data) and everything in the HAL stay on-chip.
  * `.psrambss.*` sections land in the same window, as in the HTTP profile.
  *
- * 1 MB is the largest heap kernel/tlsf.c can manage. The stack is 8 KB at
+ * The heap defaults to 1 MB, the largest kernel/tlsf.c can manage; an app
+ * can select a smaller size with __bl808_app_heap_bytes. The stack is 8 KB at
  * the top of OCRAM plus whatever .bss leaves below it (at least 4 KB);
  * -Wl,--defsym=__bl808_app_stack_bytes=<n> changes the 8 KB.
  *
  * The D0 SDH bounce window and the SD DMA scratch keep their HTTP-profile
  * addresses. A D0 image that uses PSRAM itself must stay clear of
- * 0x50100000..0x5021ffff.
+ * the selected PSRAM_BSS and HEAP_RAM windows.
  */
 
 ENTRY(_start)
@@ -39,7 +40,8 @@ MEMORY
     D0_SDH_DMA  (rw)  : ORIGIN = 0x2204CC00, LENGTH = 8K
     SD_DMA      (rw)  : ORIGIN = 0x2204EC00, LENGTH = 5K
     PSRAM_BSS   (rw)  : ORIGIN = 0x50100000, LENGTH = 128K
-    HEAP_RAM    (rw)  : ORIGIN = 0x50120000, LENGTH = 1M
+    HEAP_RAM    (rw)  : ORIGIN = 0x50120000,
+                       LENGTH = DEFINED(__bl808_app_heap_bytes) ? __bl808_app_heap_bytes : 1M
 }
 
 PROVIDE(__bl808_app_stack_bytes = 8K);
@@ -140,9 +142,11 @@ SECTIONS
     .bss (NOLOAD) : ALIGN(4)
     {
         _sbss = .;
+        /* Keep small globals together for gp-relative linker relaxation. */
+        PROVIDE(__global_pointer$ = _sbss + 0x800);
+        *(.sbss .sbss.*)
         *(.ram_wifi_ctrl*)
         *(.bss .bss.*)
-        *(.sbss .sbss.*)
         *(COMMON)
         . = ALIGN(4);
         _ebss = .;

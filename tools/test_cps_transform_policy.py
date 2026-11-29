@@ -193,14 +193,14 @@ def test_wifi_driver_hostname_clear_uses_semantic_byte_index_name():
     )[0]
 
     for expected in [
-        "for hostnameByteIndex in 0 ..< wifiMgmr.hostname.len:",
-        "wifiMgmr.hostname[hostnameByteIndex] = 0.cchar",
+        "for hostnameByteIndex in 0 ..< wifiHostname.len:",
+        "wifiHostname[hostnameByteIndex] = 0.cchar",
     ]:
         assert expected in body
 
     for forbidden in [
-        "for i in 0 ..< wifiMgmr.hostname.len:",
-        "wifiMgmr.hostname[i] = 0.cchar",
+        "for i in 0 ..< wifiHostname.len:",
+        "wifiHostname[i] = 0.cchar",
     ]:
         assert forbidden not in body
 
@@ -353,32 +353,35 @@ def test_wifi_support_scan_diag_and_queue_slots_are_semantic():
 
     for expected in [
         "let scanDiagRingSlot = (scanItemCount mod VendorScanDiagMax.uint32).int",
-        "scanDiag[scanDiagRingSlot].used = 1",
+        "let entry = addr scanDiag[scanDiagRingSlot]",
         "let ssidLength = loadI32(ind, WifiBeaconSsidLenOff)",
-        "scanDiag[scanDiagRingSlot].ssidLen = ssidLength.uint8",
-        "scanDiag[scanDiagRingSlot].channel = loadU8(ind, WifiBeaconChannelOff)",
+        "entry.ssidLen = ssidLength.uint8",
+        "entry.channel = loadU8(ind, WifiBeaconChannelOff)",
     ]:
         assert expected in store_body
 
     for expected in [
         "let requestedScanDiagSlot = ((start + index) mod VendorScanDiagMax.uint32).int",
-        "scanDiag[requestedScanDiagSlot].used",
-        "scanDiag[requestedScanDiagSlot].ssidLen",
-        "scanDiag[requestedScanDiagSlot].bssid",
+        "if index >= bl808_wifi_backend_scan_diag_count(): return -1",
+        "let entry = addr scanDiag[requestedScanDiagSlot]",
+        "entry.ssidLen",
+        "entry.bssid",
     ]:
         assert expected in get_body
 
     for expected in [
-        "let queueWriteStorageSlot =",
-        "queueState.writeIdx mod queueState.depth",
-        "copyMem(queueWriteStorageSlot, item, queueState.itemSize.uint)",
+        "queueState.writeIdx.uint * queueState.itemSize.uint",
+        "if queueState.writeIdx == queueState.depth - 1:",
+        "queueState.writeIdx = 0",
+        "copyMem(slot, item, queueState.itemSize.uint)",
     ]:
         assert expected in send_body
 
     for expected in [
-        "let queueReadStorageSlot =",
-        "queueState.readIdx mod queueState.depth",
-        "copyMem(item, queueReadStorageSlot, queueState.itemSize.uint)",
+        "queueState.readIdx.uint * queueState.itemSize.uint",
+        "if queueState.readIdx == queueState.depth - 1:",
+        "queueState.readIdx = 0",
+        "copyMem(item, slot, queueState.itemSize.uint)",
     ]:
         assert expected in recv_body
 
@@ -386,9 +389,8 @@ def test_wifi_support_scan_diag_and_queue_slots_are_semantic():
         "let slot = (scanItemCount mod VendorScanDiagMax.uint32).int",
         "scanDiag[slot]",
         "let slot = ((start + index) mod VendorScanDiagMax.uint32).int",
-        "let slot = ptrAt(queue",
-        "copyMem(slot, item",
-        "copyMem(item, slot",
+        "queueState.writeIdx mod queueState.depth",
+        "queueState.readIdx mod queueState.depth",
         "scanDiag[scanDiagRingSlot].ssidLen = len.uint8",
     ]:
         assert forbidden not in store_body
@@ -623,9 +625,7 @@ def test_wifi_async_lifecycle_uses_event_futures_not_poll_loops():
         "proc wifi_main*(param: pointer) {.exportc, cdecl.} =", 1
     )[1]
     assert "discard wifiMainServiceBlockingIdle()" in wifi_main_body
-    sleep_body = wifi_fw.split("proc bl_sleep_schedule*() {.exportc, cdecl.} =", 1)[
-        1
-    ].split("proc bl_nap_calculate*", 1)[0]
+    sleep_body = nim_procedure(wifi_fw, "bl_sleep_schedule")
     nap_body = wifi_fw.split("proc bl_nap_calculate*", 1)[1].split(
         "proc bl_nap_call*", 1
     )[0]
@@ -901,7 +901,7 @@ def test_wifi_firmware_hardware_waits_are_bounded_for_cps_runtime():
     )[1].split("proc machwSecurityWriteControl", 1)[0]
     pta_coex_layout = wifi_fw.split(
         "PtaCoexRegsView {.packed.} = object", 1
-    )[1].split("RcRateEntryView {.packed.} = object", 1)[0]
+    )[1].split("RcRateEntryView {.wifiWordLayout.} = object", 1)[0]
 
     assert hal_body.count("waitMacSoftResetClear()") >= 2
     assert "waitRegLowNibbleClear(MACHW_STATE_CNTRL_REG)" in hal_body
@@ -1371,13 +1371,8 @@ def test_wifi_apm_sta_add_confirm_does_not_trap_scheduler():
 
 def test_wifi_assert_err_requests_reset_without_blocking_scheduler():
     wifi_fw = wifi_fw_policy_source()
-
-    assert_body = wifi_fw.split(
-        "proc assert_err*(cond: cstring, file: cstring, line: cint) {.exportc, cdecl.} =",
-        1,
-    )[1].split(
-        "proc assert_rec*", 1
-    )[0]
+    mac_debug = ROOT / "src/bl808/wifi/fw/mac_config_debug.nim"
+    assert_body = nim_procedure(mac_debug.read_text(), "assert_err")
 
     assert "nimfw_dbg_assert_err_count" in wifi_fw
     assert "nimfw_dbg_assert_err_last_line" in wifi_fw
@@ -1393,18 +1388,14 @@ def test_wifi_assert_err_requests_reset_without_blocking_scheduler():
 def test_wifi_scan_result_prefers_valid_ds_channel_over_stale_rx_frequency():
     wifi_fw = wifi_fw_policy_source()
 
-    scan_body = wifi_fw.split(
-        "# Channel from DS IE. Some RX indications carry a stale frequency",
-        1,
-    )[1].split(
-        "var directedConnection:", 1
-    )[0]
+    scan_body = nim_procedure(wifi_fw, "scanuPrepareFrameResult")
 
-    assert "let dsFreq = dsParamFreq(rx.band, ds)" in scan_body
-    assert "if dsFreq != 0xFFFF'u16: dsFreq else: rx.freq" in scan_body
-    assert "scanuCacheChannel(scanResultEntry, rx.band, selectedFreq)" in scan_body
+    assert "let ds = dsParamSetIeAt(ies.dsParam)" in scan_body
+    assert scan_body.index("dsFreq = dsParamFreq(rx.band, ds)") < scan_body.index(
+        "if dsFreq == 0xFFFF'u16:") < scan_body.index("selectedFreq = dsFreq")
+    assert "configuredScanChannelEntryForFreq(selectedFreq)" in scan_body
     assert scan_body.index("# SSID filter loop") < scan_body.index(
-        "scanuCacheChannel(scanResultEntry, rx.band, selectedFreq)"
+        "scanuCacheChannel(scanResultEntry, configured)"
     )
 
 
@@ -1539,7 +1530,7 @@ def test_wifi_tx_control_uses_typed_vif_overlay_for_tx_check():
     assert "chanEnvForDiag.flags" in push_body
     assert "chanEnvForDiag.ctxtCount" in push_body
     for expected in [
-        "ChanEnvView {.packed.} = object",
+        "ChanEnvView {.wifiWordLayout.} = object",
         "contextPointerPadding*: uint32",
         "tbttCallbackPadding*: array[8, uint8]",
         "cdeTimestampPadding*: array[4, uint8]",
@@ -1704,8 +1695,8 @@ def test_wifi_tx_frame_private_pools_use_typed_slot_tables():
     wifi_fw = wifi_fw_policy_source()
 
     host_tx_desc_layout = wifi_fw.split(
-        "HostTxDescView {.packed.} = object", 1
-    )[1].split("HostTxHwDescView {.packed.} = object", 1)[0]
+        "HostTxDescView {.wifiWordLayout.} = object", 1
+    )[1].split("HostTxHwDescView {.wifiWordLayout.} = object", 1)[0]
     frame_init = wifi_fw.split(
         "proc txl_frame_init*(preservePostponed: uint32) {.exportc, cdecl.} =",
         1,
@@ -1719,7 +1710,7 @@ def test_wifi_tx_frame_private_pools_use_typed_slot_tables():
     )[0]
 
     for expected in [
-        "TxlFrameDescSlotView {.packed.} = object",
+        "TxlFrameDescSlotView {.wifiWordLayout.} = object",
         "TxlFrameLinkSlotView {.packed.} = object",
         "linkDescriptorBytes*: array[860, uint8]",
         "TxlFrameHwDescSlotView {.packed.} = object",
@@ -1742,16 +1733,18 @@ def test_wifi_tx_frame_private_pools_use_typed_slot_tables():
         "staIdsToBuffersPadding*: array[2, uint8]",
         "policyToLengthsPadding*: array[4, uint8]",
         "securityLengthsToDmaPadding*: array[3, uint8]",
-        "aggPtrToRetryCountersPadding*: array[52, uint8]",
-        "txFlagsToAggStoragePadding*: array[4, uint8]",
+        "aggPtrToOptionalLengthsPadding*: array[40, uint8]",
+        "optionalLengths*: array[3, uint32]",
+        "mediumTimeUsed*: uint32",
         "doAssert offsetof(HostTxDescView, seqPassthroughToConfirmPadding) == 14",
         "doAssert offsetof(HostTxDescView, pnScratchToSeqAssignedPadding) == 40",
         "doAssert offsetof(HostTxDescView, seqAssignedToStaIdsPadding) == 44",
         "doAssert offsetof(HostTxDescView, staIdsToBuffersPadding) == 50",
         "doAssert offsetof(HostTxDescView, policyToLengthsPadding) == 92",
         "doAssert offsetof(HostTxDescView, securityLengthsToDmaPadding) == 101",
-        "doAssert offsetof(HostTxDescView, aggPtrToRetryCountersPadding) == 120",
-        "doAssert offsetof(HostTxDescView, txFlagsToAggStoragePadding) == 184",
+        "doAssert offsetof(HostTxDescView, aggPtrToOptionalLengthsPadding) == 120",
+        "doAssert offsetof(HostTxDescView, optionalLengths) == 160",
+        "doAssert offsetof(HostTxDescView, mediumTimeUsed) == 184",
         "template txlFrameDescAt(frameDescIndex: uint32): ptr HostTxDescView",
         "template txlFrameLinkDescAt(frameDescIndex: uint32): ptr HostTxLinkDescView",
         "template txlFrameHwDescAt(frameDescIndex: uint32): ptr HostTxHwDescView",
@@ -2061,7 +2054,7 @@ def test_wifi_apm_tx_ps_check_uses_descriptor_and_sta_overlays():
     )[0]
     tx_ps_layout = wifi_fw.split(
         "ApmTxDescPsView {.packed.} = object", 1
-    )[1].split("HostTxDescView {.packed.} = object", 1)[0]
+    )[1].split("HostTxDescView {.wifiWordLayout.} = object", 1)[0]
 
     assert "descBaseToPbufPadding*: array[4, uint8]" in wifi_fw
     assert "pbufAddr*: uint32" in tx_ps_layout
@@ -2111,8 +2104,8 @@ def test_wifi_tx_trigger_drains_until_vendor_exit_condition():
     wifi_fw = wifi_fw_policy_source()
 
     tx_control_env_layout = wifi_fw.split(
-        "TxControlEnvView {.packed.} = object", 1
-    )[1].split("TxCfmEnvView {.packed.} = object", 1)[0]
+        "TxControlEnvView {.wifiWordLayout.} = object", 1
+    )[1].split("TxCfmEnvView {.wifiWordLayout.} = object", 1)[0]
     trigger_body = wifi_fw.split(
         "proc txl_transmit_trigger*() {.exportc, cdecl.} =",
         1,
@@ -2488,8 +2481,8 @@ def test_wifi_rx_control_event_uses_explicit_frame_batch_limit():
     wifi_fw = wifi_fw_policy_source()
 
     rxl_env_layout = wifi_fw.split(
-        "RxlCntrlEnvView {.packed.} = object", 1
-    )[1].split("RxHwDescEnvView {.packed.} = object", 1)[0]
+        "RxlCntrlEnvView {.wifiWordLayout.} = object", 1
+    )[1].split("RxHwDescEnvView {.wifiWordLayout.} = object", 1)[0]
     rx_body = wifi_fw.split(
         "proc rxl_cntrl_evt*() {.exportc, cdecl.} =",
         1,
@@ -2497,6 +2490,9 @@ def test_wifi_rx_control_event_uses_explicit_frame_batch_limit():
         "proc rxl_timer_int_handler*",
         1,
     )[0]
+
+    peer_body = nim_procedure(wifi_fw, "rxlControlPeerAction")
+    beacon_body = nim_procedure(wifi_fw, "rxlProcessStaBeacon")
 
     assert "var loopCount: int = 5" in rx_body
     assert "while loopCount > 0:" in rx_body
@@ -2512,43 +2508,40 @@ def test_wifi_rx_control_event_uses_explicit_frame_batch_limit():
         "if cntrlEnv.processingFlag != 0 or queuedRxMpduDesc == nil:"
     )
     assert "if cntrlEnv.processingFlag != 0 or queuedRxMpduDesc == nil:" in rx_body
-    assert "let admission = rxAdmitMpdu(queuedRxMpduDesc, sw)" in rx_body
+    assert "let admission = rxAdmitMpdu(queuedRxMpduDesc, frameGeneration, frameIdentity)" in rx_body
     assert "if admission == rxFrameCorrupt:" in rx_body
     assert "if admission == rxFrameDrop:" in rx_body
-    assert "let swDesc = cast[pointer](sw)" in rx_body
+    assert "let swDesc = frameIdentity.header" in rx_body
     assert rx_body.index("let admission = rxAdmitMpdu") < rx_body.index("co_list_pop_front")
-    assert "let hwStaIdx = (hwFlags shr 15) and 0x3FF'u32" in rx_body
-    assert "if (hwStaIdx and 0x3F8'u32) == 0:" in rx_body
-    assert 'assert_rec("rxl_cntrl.c", "rxl_cntrl.c", 495)' in rx_body
-    assert "staIdx = (hwStaIdx - 8).uint8" in rx_body
+    assert "let hwStaIdx = (hwFlags shr 15) and 0x3FF'u32" in peer_body
+    assert "if (hwStaIdx and 0x3F8'u32) == 0:" in peer_body
+    assert 'assert_rec("rxl_cntrl.c", "rxl_cntrl.c", 495)' in peer_body
+    assert "staIdx = (hwStaIdx - 8).uint8" in peer_body
     assert "template staConnectionStartWord(sta: ptr StaInfoView): ptr uint32" in wifi_fw
     assert (
         "cast[ptr uint32](cast[uint](sta) + offsetof(StaInfoView, connectionStart).uint)"
         in wifi_fw
     )
-    assert "staConnectionStartWord(sta)[] =" in rx_body
-    assert "cast[proc(): uint32 {.cdecl.}](blOpsFunc(200))()" in rx_body
-    assert rx_body.index("if sta.valid == 0:") < rx_body.index(
+    assert "cast[proc(): uint32 {.cdecl, raises: [].}](blOpsFunc(200))()" in peer_body
+    assert peer_body.index("if sta.valid == 0:") < peer_body.index(
         "staConnectionStartWord(sta)[] ="
-    ) < rx_body.index("let vifIdx = sta.instNbr")
+    ) < peer_body.index("let vifIdx = sta.instNbr")
     assert "proc mm_check_beacon*(param, vifEntry, staEntry: pointer;" in wifi_fw
     assert "timIeAddrOut: ptr uint32): uint32" in wifi_fw
     assert "result = if vif.beaconCrc != prevBcnTime: 1'u32 else: 0'u32" in wifi_fw
-    assert "if pendingCrypto != 0:" in rx_body
-    assert "let pBuf = swDesc" in rx_body
-    assert "let beaconChanged = mm_check_beacon(pBuf, pVif, pSta, pResult)" in rx_body
-    assert "if beaconChanged == 0:" in rx_body
-    assert "dispatchFrame = false" in rx_body
-    assert "elif (frameCtrl and 4) == 0:" in rx_body
-    assert "ps_check_frame(cast[pointer](rxHdrPtr), hwFlags, postVifEntry)" in rx_body
-    assert "rxlHandleApPowerSave(vifChannelForIdx(vifHwIdx), sta, staIdx, rxHdrPtr)" in rx_body
-    assert "var dispatchFrame = true" in rx_body
-    rxu_tail = rx_body.rindex("rxu_cntrl_frame_handle(queuedRxMpduDesc)")
-    assert rx_body.index("let postVif = vifChannelForIdx(sta.instNbr)") < rxu_tail
-    assert rx_body.index("let beaconChanged = mm_check_beacon(pBuf, pVif, pSta, pResult)") < rxu_tail
-    assert rx_body.index("rxlHandleApPowerSave(") < rxu_tail
-    assert rxu_tail < rx_body.index("# L52: Free RX descriptor")
-    assert "rxu_cntrl_frame_handle(queuedRxMpduDesc)" in rx_body
+    assert "if pendingCrypto != 0:" in peer_body
+    assert "beaconRxDescView(frameIdentity.header).frameLen" in beacon_body
+    assert "mmCheckBeaconFrame(frameIdentity, pVif, pSta, view.data, tim)" in beacon_body
+    assert "beaconChanged != 0" in beacon_body
+    assert "elif (frameCtrl and 4) == 0:" in peer_body
+    assert "ps_check_frame(cast[pointer](rxHdrPtr), hwFlags, postVifEntry)" in peer_body
+    assert "rxlHandleApPowerSave(vifChannelForIdx(vifHwIdx), sta, staIdx, rxHdrPtr)" in peer_body
+    dispatch = "rxuDispatchMpdu(queuedRxMpduDesc, frameGeneration, sw)"
+    assert rx_body.count(dispatch) == 1
+    rxu_tail = rx_body.index(dispatch)
+    assert rx_body.index("case rxlControlPeerAction(frameIdentity, hwFlags, peer)") < rxu_tail
+    assert rx_body.index("rxlProcessStaBeacon(frameIdentity, peer.vif, peer.sta,") < rxu_tail
+    assert rx_body.index("if releaseFrame:\n        rxReleaseControlFrame(") < rxu_tail
     assert "rxReleaseUpload(queuedRxMpduDesc, frameGeneration)" in rx_body
     assert "processingFlagTailPadding*: array[3, uint8]" in rxl_env_layout
     assert "doAssert offsetof(RxlCntrlEnvView, processingFlagTailPadding) == 25" in wifi_fw
@@ -2571,7 +2564,7 @@ def test_wifi_scheduler_scan_and_bam_alignment_fields_are_semantic():
 
     tbtt_layout = wifi_fw.split(
         "ChanTbttNodeView {.packed.} = object", 1
-    )[1].split("VifChannelView {.packed.} = object", 1)[0]
+    )[1].split("VifChannelView {.wifiWordLayout.} = object", 1)[0]
     traffic_layout = wifi_fw.split(
         "MmTrafficReqIndPayload {.packed.} = object", 1
     )[1].split("IpcEmbMsgDescView {.packed.} = object", 1)[0]
@@ -2605,24 +2598,23 @@ def test_wifi_rx_control_event_uses_typed_vif_overlays():
         "proc rxl_cntrl_evt*", 1
     )[0]
 
-    rx_body = wifi_fw.split(
-        "proc rxl_cntrl_evt*() {.exportc, cdecl.} =",
-        1,
-    )[1].split(
-        "proc rxl_timer_int_handler*",
-        1,
-    )[0]
+    peer_body = nim_procedure(wifi_fw, "rxlControlPeerAction")
+    beacon_body = nim_procedure(wifi_fw, "rxlProcessStaBeacon")
 
     for expected in [
         "let vif = vifChannelForIdx(vifIdx)",
         "let postVif = vifChannelForIdx(sta.instNbr)",
         "let postVifEntry = cast[pointer](postVif)",
         "td_pck_ind(postVif.vifIdx, staIdx, 1)",
-        "let pVif = postVifEntry",
-        "if postVif.chanCtxt != nil:",
-        "chan_tbtt_switch_update(pVif, postVif.tbttTimer.expiry)",
     ]:
-        assert expected in rx_body
+        assert expected in peer_body
+
+    for expected in [
+        "let pVif = cast[pointer](vif)",
+        "if vif.chanCtxt != nil:",
+        "chan_tbtt_switch_update(pVif, vif.tbttTimer.expiry)",
+    ]:
+        assert expected in beacon_body
 
     for expected in [
         "if vif.vifType != VIF_TYPE_AP:",
@@ -2633,8 +2625,8 @@ def test_wifi_rx_control_event_uses_typed_vif_overlays():
         "countVif.psBaCounter = countVif.psBaCounter + 1",
         "let ac = mac_tid2ac[tid]",
         "mac_ac2uapsd[ac] and sta.psState",
-        "let sent = sta_mgmt_send_postponed_frame(vifEntry, staEntry, packetBudget.uint32)",
-        "sent >= packetBudget.uint32",
+        "let sent = sta_mgmt_send_postponed_frame(vifEntry, staEntry, remaining.uint32)",
+        "sent >= remaining.uint32",
         "tid.uint16 or 0x10'u16",
     ]:
         assert expected in ap_body
@@ -2647,7 +2639,7 @@ def test_wifi_rx_control_event_uses_typed_vif_overlays():
         "vifChannelAt(postVif2)",
         "cast[pointer](vifEntryU)",
     ]:
-        assert forbidden not in rx_body
+        assert forbidden not in peer_body and forbidden not in beacon_body
 
 
 def test_wifi_rx_mpdu_free_uses_explicit_descriptor_chain_condition():
@@ -2920,9 +2912,9 @@ def test_wifi_rx_hwdesc_init_uses_typed_descriptor_overlays():
         "proc machwRxSetPdSubmittedHead(value: uint32)",
         "let enterFn = cast[proc(): uint32 {.cdecl.}](blOpsFunc(20))",
         "let leaveFn = cast[proc(level: uint32) {.cdecl.}](blOpsFunc(24))",
-        "RxHeaderHwDescView {.packed.} = object",
+        "RxHeaderHwDescView {.wifiWordLayout.} = object",
         "rxHeaderTailPadding*: array[28, uint8]",
-        "RxSwTableDescView {.packed.} = object",
+        "RxSwTableDescView {.wifiWordLayout.} = object",
         "tableEntryPadding*: uint32",
         "tableEntryTailPadding*: array[16, uint8]",
         "mpduLengthPadding*: array[2, uint8]",
@@ -3489,7 +3481,7 @@ def test_wifi_saved_messages_reschedule_in_bounded_batches():
     assert "nimfw_dbg_saved_msg_yield" in wifi_fw
     assert "nimfw_dbg_saved_msg_yield_task" in wifi_fw
     assert "proc ke_saved_queue_count_dest" in wifi_fw
-    assert "KeMsgHandlerEntry* {.packed.} = object" in wifi_fw
+    assert "KeMsgHandlerEntry* {.wifiWordLayout.} = object" in wifi_fw
     assert "handlerCountTailPadding*: uint16" in wifi_fw
     assert "doAssert offsetof(KeMsgHandlerDesc, handlerCountTailPadding) == 6" in wifi_fw
     assert (
@@ -4177,7 +4169,7 @@ def test_wifi_list_and_postpone_helpers_use_explicit_loop_conditions():
     )[0]
     sta_register_param_layout = wifi_fw.split(
         "StaMgmtRegisterParamView {.packed.} = object", 1
-    )[1].split("ChanEnvView {.packed.} = object", 1)[0]
+    )[1].split("ChanEnvView {.wifiWordLayout.} = object", 1)[0]
 
     assert "while currentNode.next != nil:" in extract_body
     assert "var nextNode = currentNode.next" in extract_body
@@ -4393,7 +4385,7 @@ def test_wifi_ke_env_ps_flags_use_typed_overlay():
 
     ps_flags_layout = wifi_fw.split(
         "KeEnvPsFlagsView {.packed.} = object", 1
-    )[1].split("TxControlAcView {.packed.} = object", 1)[0]
+    )[1].split("TxControlAcView {.wifiWordLayout.} = object", 1)[0]
     bl_event_body = wifi_fw.rsplit("proc bl_event_handle*", 1)[1].split(
         "proc bl_fw_statistic_dump*", 1
     )[0]
@@ -4603,7 +4595,7 @@ def test_wifi_beacon_probe_builders_use_vif_overlay_directly():
     )[1].split("MeBeaconSequenceOverlay {.packed.} = object", 1)[0]
     me_beacon_seq_layout = wifi_fw.split(
         "MeBeaconSequenceOverlay {.packed.} = object", 1
-    )[1].split("MmEnvView {.packed.} = object", 1)[0]
+    )[1].split("MmEnvView {.wifiWordLayout.} = object", 1)[0]
 
     for expected in [
         "let frame = beaconFrameFixedView(buf)",
@@ -9122,9 +9114,9 @@ def test_wifi_rf_bringup_dependency_is_explicit_and_objdump_recoverable():
     restore_cal_state_body = wifi_fw.split(
         "proc restoreRfPriCalState(state: RfPriCalState) =",
         1,
-    )[1].split("proc rfPriConfigChannelForCal", 1)[0]
+    )[1].split("proc rf_pri_save_state_before_cal", 1)[0]
     save_cal_state_body = wifi_fw.split(
-        "proc saveRfPriCalState(): RfPriCalState =",
+        "proc saveRfPriCalState(): RfPriCalState {.noinit.} =",
         1,
     )[1].split("proc restoreRfPriCalState", 1)[0]
     vendor_save_cal_state_body = wifi_fw.split(
@@ -9322,7 +9314,7 @@ def test_wifi_rf_bringup_dependency_is_explicit_and_objdump_recoverable():
     rf_pri_init_calib_mem_body = wifi_fw.split(
         "proc rf_pri_init_calib_mem() {.exportc, cdecl.} =",
         1,
-    )[1].split("type\n    RfPriCalState", 1)[0]
+    )[1].split("template rfCalibrationOffset", 1)[0]
     modem_init_mode_body = wifi_fw.split(
         "proc modemInitCoreMode(xtalfreqHz, restoreExistingCalibration: uint32;",
         1,
@@ -9447,7 +9439,7 @@ def test_wifi_rf_bringup_dependency_is_explicit_and_objdump_recoverable():
     for expected in [
         "lp_phy_init+0x364..0x3a6",
         "for wordIndex in 0 ..< 240:",
-        "volatileStore(addr dst.memoryWords[wordIndex], agcmem[wordIndex])",
+        "volatileStore(addr dst.memoryWords[wordIndex], image[wordIndex])",
         "addr crm.rfClockMux10",
         "0xDFFFFFFF'u32",
         "addr bba.pdGain390",
@@ -9456,10 +9448,10 @@ def test_wifi_rf_bringup_dependency_is_explicit_and_objdump_recoverable():
         assert expected in wl_lp_agc_copy_body
     for expected in [
         "lp_phy_init+0x3a6..0x774",
-        "0x0000A300'u32",
-        "0x01800000'u32",
-        "0x00000800'u32",
-        "addr bba.pdCompRampC840, 0x7FFFFFFF'u32, 0'u32",
+            "agcBbaField(pdSlope3c0, 0xFFFF00FF'u32, 0xA300'u32)",
+            "agcBbaField(macActiveB38c, 0xFC0FFFFF'u32, 0x1800000'u32)",
+            "agcBbaField(macActiveB38c, 0xFFFFE3FF'u32, 0x800'u32)",
+            "agcBbaField(pdCompRampC840, 0x7FFFFFFF'u32, 0'u32)",
     ]:
         assert expected in wl_lp_agc_core_body
     for expected in [
@@ -9674,10 +9666,10 @@ def test_wifi_rf_bringup_dependency_is_explicit_and_objdump_recoverable():
         (rfc_sg_start_body, [
             "rfc_sg_start+0x0..0x146",
             "let rf = rfRegs()",
-            "let magnitudeHz",
+            "let frequencyCode",
             "let frequencyControl",
-            "float64(float32(magnitudeHz) * 1024.0'f32)",
-            "80_000_000.0",
+            "if frequencyHz == low(int32): -(0x8000_0000'u32 div 78_125).int32",
+            "(abs(frequencyHz).float32.uint32 div 78_125).int32",
             "let amplitudeCode",
             "if amplitude > 1023'u32: 1023'u32 else: amplitude",
             "let highPathPhase",
@@ -9707,7 +9699,7 @@ def test_wifi_rf_bringup_dependency_is_explicit_and_objdump_recoverable():
             "addr rf.baseCtrl1",
             "mode == 15'u32",
             "(mode shl 8) and 0x700'u32",
-            "waitRfUs(20)",
+            "waitRfRfcUs(20)",
             "0x800'u32",
         ]),
     ]:
@@ -9882,7 +9874,7 @@ def test_wifi_rf_bringup_dependency_is_explicit_and_objdump_recoverable():
     assert rfc_init_body.index("wlInitModemAndPublish(true)") < rfc_init_body.index("phy_init(nil)")
     assert "rf_init(xtalfreqHz)" not in rfc_init_body
     assert "modem_init_core(" not in rfc_init_body
-    assert "RfPriCalState = object" in wifi_fw
+    assert "RfPriCalState = Bl808RfCalibrationSnapshot" in wifi_fw
     assert "RfPriCalSavedRegAddrs:" not in wifi_fw
     assert "RfPriCalSavedRegs:" not in wifi_fw
     assert "RfPriGainInit:" not in wifi_fw
@@ -9919,55 +9911,18 @@ def test_wifi_rf_bringup_dependency_is_explicit_and_objdump_recoverable():
         assert expected in wifi_fw
     assert "proc writeRfTxPowerCompTable(" not in wifi_fw
     assert "RfPriTxPowerRegisterBase" not in wifi_fw
-    for expected in [
-        "let rf = rfRegs()",
-        "let dfe = rfDfeInitRegs()",
-        "result.synthCtrl2c = volatileLoad(addr rf.synthCtrl2c)",
-        "result.hbnCtrl30 = volatileLoad(addr dfe.hbnCtrl30)",
-        "result.calDfeState240 = volatileLoad(addr rf.calDfeState240)",
-        "result.calDfeState244 = volatileLoad(addr rf.calDfeState244)",
-        "result.calMixerStateF0 = volatileLoad(addr rf.calMixerStateF0)",
-        "result.calPathCtrl90 = volatileLoad(addr rf.calPathCtrl90)",
-        "nimFwDbgRfCalSaveRf2c = result.synthCtrl2c",
-        "nimFwDbgRfCalSaveRf88 = result.txcalDfe88",
-    ]:
-        assert expected in save_cal_state_body
-    for expected in [
-        "volatileStore(addr rf.synthCtrl2c, state.synthCtrl2c)",
-        "volatileStore(addr dfe.hbnCtrl30, state.hbnCtrl30)",
-        "volatileStore(addr rf.calDfeState240, state.calDfeState240)",
-        "volatileStore(addr rf.calDfeState244, state.calDfeState244)",
-        "volatileStore(addr rf.calMixerStateF0, state.calMixerStateF0)",
-        "volatileStore(addr rf.calPathCtrl90, state.calPathCtrl90)",
-        "nimFwDbgRfCalRestoreRf2c = state.synthCtrl2c",
-        "nimFwDbgRfCalRestoreRf88 = state.txcalDfe88",
-    ]:
-        assert expected in restore_cal_state_body
-    assert "RfPriVendorCalState = object" in wifi_fw
-    for expected in [
-        "bl808RfPriVendorCalState: RfPriVendorCalState",
-        "calPathCtrl90: uint32",
-        "rf_pri_save_state_before_cal+0x0..0x13a",
-        "let rf = rfRegs()",
-        "let dfe = rfDfeInitRegs()",
-        "bl808RfPriVendorCalState.synthCtrl2c = volatileLoad(addr rf.synthCtrl2c)",
-        "bl808RfPriVendorCalState.hbnCtrl30 = volatileLoad(addr dfe.hbnCtrl30)",
-        "bl808RfPriVendorCalState.calPathCtrl90 = volatileLoad(addr rf.calPathCtrl90)",
-        "bl808RfPriVendorCalState.rxMode220 = volatileLoad(addr rf.rxMode220)",
-    ]:
-        assert expected in wifi_fw if expected.startswith("bl808RfPriVendorCalState:") or expected == "calPathCtrl90: uint32" else expected in vendor_save_cal_state_body
-    for expected in [
-        "rf_pri_restore_state_after_cal+0x0..0x13a",
-        "let rf = rfRegs()",
-        "let dfe = rfDfeInitRegs()",
-        "volatileStore(addr rf.synthCtrl2c, bl808RfPriVendorCalState.synthCtrl2c)",
-        "volatileStore(addr dfe.hbnCtrl30, bl808RfPriVendorCalState.hbnCtrl30)",
-        "volatileStore(addr rf.calPathCtrl90, bl808RfPriVendorCalState.calPathCtrl90)",
-        "volatileStore(addr rf.rxMode220, bl808RfPriVendorCalState.rxMode220)",
-    ]:
-        assert expected in vendor_restore_cal_state_body
-    assert "addr rf.calPathConfig8c" not in vendor_save_cal_state_body
-    assert "volatileStore(addr rf.calPathConfig8c" not in vendor_restore_cal_state_body
+    legacy_snapshot = wifi_fw.split("  LegacyCalibrationRegisters = [", 1)[1].split(
+        "  Bl808CalibrationRegisters", 1
+    )[0]
+    for field in ("synthCtrl2c", "calPathCtrl90", "calDfeState240", "calDfeState244", "calMixerStateF0"):
+        assert f"rfCalibrationOffset({field})" in legacy_snapshot
+    assert "CalibrationDfeBank or offsetof(RfDfeInitBlock, hbnCtrl30)" in legacy_snapshot
+    assert "calPathConfig8c" not in legacy_snapshot
+    assert "bl808RfPriVendorCalState: RfPriCalState" in wifi_fw
+    assert "saveLegacyRfCalibration(result)" in save_cal_state_body
+    assert "restoreCalibrationRegisters(LegacyCalibrationRegisters, state)" in restore_cal_state_body
+    assert "saveLegacyRfCalibration(bl808RfPriVendorCalState)" in vendor_save_cal_state_body
+    assert "restoreRfPriCalState(bl808RfPriVendorCalState)" in vendor_restore_cal_state_body
     for expected in [
         "rf_pri_cw_stop+0x0..0x1a",
         "let rf = rfRegs()",
@@ -10403,27 +10358,27 @@ def test_wifi_rf_bringup_dependency_is_explicit_and_objdump_recoverable():
     assert "writeRadioRegMaskInit(RfcModemLateInit)" not in wifi_fw
     assert "programRfcModemLateInit()" in modem_init_mode_body
     for expected in [
-        "let rf = rfRegs()",
-        "let bba = bbaAgcRegs()",
-        "let phy = phyRegs()",
-        "let aux = rfAuxCtrlRegs()",
-        "addr rf.baseCtrl1",
-        "addr rf.channelTuneCtrl26c",
-        "addr rf.channelTuneStrobe268",
-        "addr rf.synthCtrl2c",
-        "addr rf.synthDfePathControl63c",
-        "addr rf.rfcSequencerBias400",
-        "addr aux.rfcAuxPathSelect540",
-        "addr aux.rfcAuxPathGate544",
-        "addr phy.rfcSettlingTimerA8",
-        "addr rf.rxMode220",
-        "addr rf.bandwidthCtrl94",
-        "addr rf.rbbRccalCtrl80",
-        "addr rf.channelSequencer260",
-        "addr rf.channelSequencer2c4",
-        "addr bba.macActiveC01c",
-        "addr bba.macActiveC020",
-        "addr bba.macActiveC02c",
+        "cast[uint](rfRegs())",
+        "cast[uint](bbaAgcRegs())",
+        "cast[uint](phyRegs())",
+        "cast[uint](rfAuxCtrlRegs())",
+        "RfRegBlock, baseCtrl1,",
+        "RfRegBlock, channelTuneCtrl26c,",
+        "RfRegBlock, channelTuneStrobe268,",
+        "RfRegBlock, synthCtrl2c,",
+        "programRfcSynthDefaults()",
+        "RfRegBlock, rfcSequencerBias400,",
+        "RfAuxCtrlBlock, rfcAuxPathSelect540,",
+        "RfAuxCtrlBlock, rfcAuxPathGate544,",
+        "PhyAgcBlock, rfcSettlingTimerA8,",
+        "RfRegBlock, rxMode220,",
+        "RfRegBlock, bandwidthCtrl94,",
+        "RfRegBlock, rbbRccalCtrl80,",
+        "RfRegBlock, channelSequencer260,",
+        "RfRegBlock, channelSequencer2c4,",
+        "BbaAgcBlock, macActiveC01c,",
+        "BbaAgcBlock, macActiveC020,",
+        "BbaAgcBlock, macActiveC02c,",
     ]:
         assert expected in rfc_modem_late_body
     for forbidden in [
@@ -10830,7 +10785,7 @@ def test_wifi_rf_bringup_dependency_is_explicit_and_objdump_recoverable():
         "nimFwDbgPhyAgcDestLast =",
     ]:
         assert expected in wifi_fw
-    copy_phy_init_body = wifi_fw.split("proc copyPhyInitCfg(cfg: pointer) =", 1)[
+    copy_phy_init_body = wifi_fw.split("proc copyPhyInitCfg(cfg: pointer; native = false) =", 1)[
         1
     ].split("proc copyAgcMemory() =", 1)[0]
     copy_agc_body = wifi_fw.split("proc copyAgcMemory() =", 1)[1].split(
@@ -10847,8 +10802,12 @@ def test_wifi_rf_bringup_dependency_is_explicit_and_objdump_recoverable():
         assert expected in copy_phy_init_body
     for expected in [
         "for agcMemoryWordIndex in 0 ..< WifiAgcMemoryWords:",
-        "volatileStore(addr dst.memoryWords[agcMemoryWordIndex],",
-        "src[agcMemoryWordIndex])",
+        "volatileStore(addr dst.memoryWords[agcMemoryWordIndex], src[agcMemoryWordIndex])",
+        "for index, word in WifiAgcPrefix:",
+        "volatileStore(addr dst.memoryWords[index], word)",
+        "for index in WifiAgcPrefix.len ..< WifiAgcMemoryWords - 1:",
+        "volatileStore(addr dst.memoryWords[index], 0'u32)",
+        "volatileStore(addr dst.memoryWords[WifiAgcMemoryWords - 1], WifiAgcImage[^1])",
     ]:
         assert expected in copy_agc_body
     for forbidden in [
@@ -11280,7 +11239,7 @@ def test_wifi_rf_bringup_dependency_is_explicit_and_objdump_recoverable():
         assert expected in phy_get_antenna_body
     assert "proc phy_get_antenna_set*(): uint8 {.exportc, cdecl.} =\n    1'u8" not in wifi_fw
     copy_phy_cfg_body = wifi_fw.split(
-        "proc copyPhyInitCfg(cfg: pointer) =",
+        "proc copyPhyInitCfg(cfg: pointer; native = false) =",
         1,
     )[1].split("proc copyAgcMemory()", 1)[0]
     for expected in [
@@ -11396,17 +11355,17 @@ def test_wifi_rf_bringup_dependency_is_explicit_and_objdump_recoverable():
         assert forbidden not in wifi_fw
     for expected in [
         "let bba = bbaAgcRegs()",
-        "addr bba.agcCoreWindow3a4",
-        "addr bba.agcCoreDetect394",
-        "addr bba.agcCoreDetect398",
-        "addr bba.agcCoreProfile364",
-        "addr bba.agcCoreProfile370",
-        "addr bba.agcCoreStage0B380",
-        "addr bba.agcCoreStage2B388",
-        "addr bba.pdCompRampC838",
-        "addr bba.pdCompRampC83c",
-        "addr bba.pdCompRampC840",
-        "addr bba.agcCoreEnable004",
+        "agcBbaField(agcCoreWindow3a4,",
+        "agcBbaField(agcCoreDetect394,",
+        "agcBbaField(agcCoreDetect398,",
+        "agcBbaField(agcCoreProfile364,",
+        "agcBbaField(agcCoreProfile370,",
+        "agcBbaField(agcCoreStage0B380,",
+        "agcBbaField(agcCoreStage2B388,",
+        "agcBbaField(pdCompRampC838,",
+        "agcBbaField(pdCompRampC83c,",
+        "agcBbaField(pdCompRampC840,",
+        "agcBbaField(agcCoreEnable004, 0x00000000'u32, 0x1'u32)",
         "addr bba.agcCoreTimeout414",
     ]:
         assert expected in agc_core_body
@@ -11531,8 +11490,8 @@ def test_wifi_state_environment_padding_names_are_semantic():
     wifi_fw = wifi_fw_policy_source()
 
     vif_mgmt_layout = wifi_fw.split(
-        "VifMgmtEnvView {.packed.} = object", 1
-    )[1].split("VifMgmtHostapdOpsEnvView {.packed.} = object", 1)[0]
+        "VifMgmtEnvView {.wifiWordLayout.} = object", 1
+    )[1].split("VifMgmtHostapdOpsEnvView {.wifiWordLayout.} = object", 1)[0]
     ps_env_layout = wifi_fw.split(
         "PsEnvView {.packed.} = object", 1
     )[1].split("BlDozeEnvView {.packed.} = object", 1)[0]
@@ -12246,6 +12205,9 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         "proc storeRfPriBzTxcalRecord(bzTxcalRecordIndex: int;",
         1,
     )[1].split("proc configureRfPriTxcalGain", 1)[0]
+    apply_txcal_fields_body = wifi_fw.split(
+        "proc rfPriApplyTxcalFields(", 1
+    )[1].split("proc rfPriApplyTxcalRecordToTable(", 1)[0]
     apply_txcal_record_body = wifi_fw.split(
         "proc rfPriApplyTxcalRecordToTable(txPowerTableWords: var array[43, uint32],",
         1,
@@ -12270,7 +12232,7 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         1,
     )[1].split("proc runRfPriRoscal()", 1)[0]
     apply_roscal_body = wifi_fw.split(
-        "proc applyRfRoscalCode(iBranch: bool; code: uint32) =",
+        "proc storeRfRoscalCode(iBranch: bool; code: uint32; nativeWlan: bool) {.noinline.} =",
         1,
     )[1].split("proc prepareRfPriRoscal()", 1)[0]
     run_roscal_body = wifi_fw.split(
@@ -12284,11 +12246,15 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
     wait_roscal_measure_body = wifi_fw.split(
         "proc waitRfRoscalMeasurementReady(): bool =",
         1,
-    )[1].split("proc writeRfRoscalCandidate", 1)[0]
-    write_roscal_candidate_body = wifi_fw.split(
-        "proc writeRfRoscalCandidate(iBranch: bool, code: uint32) =",
-        1,
     )[1].split("type\n  RfRoscalSample", 1)[0]
+    search_roscal_body = wifi_fw.split(
+        "proc searchRfRoscalCode(",
+        1,
+    )[1].split("proc chooseRfRoscalCode", 1)[0]
+    choose_roscal_body = wifi_fw.split(
+        "proc chooseRfRoscalCode(iBranch: bool): uint8 =",
+        1,
+    )[1].split("proc storeRfRoscalCode", 1)[0]
     sample_roscal_measure_body = wifi_fw.split(
         "proc sampleRfRoscalMeasurement(iBranch: bool): RfRoscalSample =",
         1,
@@ -12322,13 +12288,21 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         1,
     )[1].split("proc publishRfRccalResults", 1)[0]
     publish_rccal_body = wifi_fw.split(
-        "proc publishRfRccalResults() =",
+        "proc storeRfRccalLanes(",
+        1,
+    )[1].split("proc prepareRfPriRccal", 1)[0]
+    write_rccal_search_body = wifi_fw.split(
+        "proc writeRfRccalSearchCode(lanes: ptr uint32; code: uint32) {.inline.} =",
+        1,
+    )[1].split("proc searchRfRccalLanes", 1)[0]
+    search_rccal_body = wifi_fw.split(
+        "proc searchRfRccalLanes(",
+        1,
+    )[1].split("proc chooseRfRccalCode", 1)[0]
+    clear_rccal_log_body = wifi_fw.split(
+        "proc clearRfRccalSearchLog() {.inline.} =",
         1,
     )[1].split("proc writeRfRccalSearchCode", 1)[0]
-    write_rccal_search_body = wifi_fw.split(
-        "proc writeRfRccalSearchCode(code: uint32) =",
-        1,
-    )[1].split("proc prepareRfPriRccal()", 1)[0]
     choose_rccal_body = wifi_fw.split(
         "proc chooseRfRccalCode(): tuple[ok: bool, code: uint32] =",
         1,
@@ -12401,6 +12375,21 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         "proc prepareRfPriRxcal() =",
         1,
     )[1].split("proc runRfPriRxcal()", 1)[0]
+
+    # Compare the command literals independently of whether the compiler
+    # emits inline MMIO instructions or the compact register program.
+    def direct_rf_operations(body):
+        body = re.sub(r"rfRmwStep\((\w+),", r"updateReg32(addr rf.\1,", body)
+        return re.sub(r"rfStoreStep\((\w+),", r"volatileStore(addr rf.\1,", body)
+
+    prepare_lo_fcal_body = direct_rf_operations(prepare_lo_fcal_body)
+    prepare_txcal_body = direct_rf_operations(prepare_txcal_body)
+    prepare_bz_txcal_body = direct_rf_operations(prepare_bz_txcal_body)
+    prepare_roscal_body = direct_rf_operations(prepare_roscal_body)
+    prepare_rccal_body = direct_rf_operations(prepare_rccal_body)
+    prepare_rccal_tone_body = direct_rf_operations(prepare_rccal_tone_body)
+    txcal_search_stage_body = direct_rf_operations(txcal_search_stage_body)
+    prepare_rxcal_body = direct_rf_operations(prepare_rxcal_body)
     run_rxcal_body = wifi_fw.split(
         "proc runRfPriRxcal() =",
         1,
@@ -12537,7 +12526,7 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         "configureRfPriTxcalGain(txcalSearchRecordIndex,",
         "RfPriTxcalParams[txcalSearchRecordIndex]",
         "nim_wifi_rf_txcal_amp_log[txcalSearchRecordIndex] = amp",
-        "storeRfTxcalRecord(\n      txcalSearchRecordIndex,",
+        "storeRfTxcalRecord(txcalSearchRecordIndex, row.values[0], row.values[1],",
     ]:
         assert expected in run_txcal_body
     for forbidden in [
@@ -12551,9 +12540,8 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         "for bzTxcalSearchRecordIndex in 0 ..< RfPriBzTxcalSearchRecords:",
         "RfPriBzTxPowerTableDefault[bzTxcalSearchRecordIndex]",
         "RfPriBzTxcalParams[bzTxcalSearchRecordIndex]",
-        "nim_wifi_rf_bz_txcal_ok_mask_log[bzTxcalSearchRecordIndex] = okMask",
+        "nim_wifi_rf_bz_txcal_ok_mask_log[bzTxcalSearchRecordIndex] = row.okMask",
         "nim_wifi_rf_bz_txcal_power_log[bzTxcalSearchRecordIndex] =",
-        "storeRfPriBzTxcalRecord(\n      bzTxcalSearchRecordIndex,",
         "storeRfPriBzTxcalRecord(bzTxcalSearchRecordIndex,",
     ]:
         assert expected in run_bz_txcal_body
@@ -12579,14 +12567,19 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         assert forbidden not in run_rxcal_body
     for expected in [
         "Zero-valued records still own all calibration fields",
+        "let txcalParam0 = word0 and 0x3F'u32",
+        "let txcalParam1 = (word0 shr 8) and 0x3F'u32",
+        "let txcalParam2 = (word0 shr 16) and 0x7FF'u32",
+        "let txcalParam3 = word1 and 0x3FF'u32",
+        "words[index]",
+        "words[index + 1]",
+    ]:
+        assert expected in apply_txcal_fields_body
+    for expected in [
         "txPowerTableWordIndex,",
         "txcalRecordIndex: int",
         "RfCalibTxcalRecordBaseWord + txcalRecordIndex * 2",
-        "let txcalParam0 = txcalRecordWord0 and 0x3F'u32",
-        "let txcalParam1 = (txcalRecordWord0 shr 8) and 0x3F'u32",
-        "let txcalParam2 = (txcalRecordWord0 shr 16) and 0x7FF'u32",
-        "let txcalParam3 = txcalRecordWord1 and 0x3FF'u32",
-        "txPowerTableWords[txPowerTableWordIndex]",
+        "rfPriApplyTxcalFields(txPowerTableWords, txPowerTableWordIndex, word0, word1)",
     ]:
         assert expected in apply_txcal_record_body
     for forbidden in [
@@ -12596,16 +12589,11 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
     ]:
         assert forbidden not in apply_txcal_record_body
     for expected in [
-        "Zero-valued records still own all calibration fields",
         "txPowerTableStartWordIndex,",
         "bzTxcalRecordIndex: int",
-        "let bzTxcalRecordWord0 = rfCalibBzTxcalRecordWord0(bzTxcalRecordIndex)",
-        "let bzTxcalRecordWord1 = rfCalibBzTxcalRecordWord1(bzTxcalRecordIndex)",
-        "let txcalParam0 = bzTxcalRecordWord0 and 0x3F'u32",
-        "let txcalParam1 = (bzTxcalRecordWord0 shr 8) and 0x3F'u32",
-        "let txcalParam2 = (bzTxcalRecordWord0 shr 16) and 0x07FF'u32",
-        "let txcalParam3 = bzTxcalRecordWord1 and 0x03FF'u32",
-        "txPowerTableWords[txPowerTableStartWordIndex]",
+        "let word0 = rfCalibBzTxcalRecordWord0(bzTxcalRecordIndex)",
+        "let word1 = rfCalibBzTxcalRecordWord1(bzTxcalRecordIndex)",
+        "rfPriApplyTxcalFields(txPowerTableWords, txPowerTableStartWordIndex, word0, word1)",
     ]:
         assert expected in apply_bz_txcal_record_body
     for forbidden in [
@@ -12630,8 +12618,9 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         assert expected in wifi_fw
     for expected in [
         "if rfCalibDataGlobal == nil:",
-        "for selectedRecord in bl808RfTxPowerTableIndex:",
-        "selectedRecord.int >= bl808RfTxPowerTable.len",
+        "for slot in 0 ..< RfPriTxPowerTableIndexDefault.len:",
+        "let selectedRecord = rfPriTxPowerIndex(slot)",
+        "selectedRecord.int >= RfPriTxPowerTableDefault.len",
         "return false",
         "true",
     ]:
@@ -12655,9 +12644,9 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         "if useCalReplay:",
         "var txPowerTableWords =",
         "not rfPriApplyRuntimePowerTables(txPowerTableWords, scope)",
-        "for txPowerReplaySlotIndex, selectedRecord in bl808RfTxPowerTableIndex:",
-        "rfPriApplyTxcalRecordToTable(",
-        "txPowerTableWords, 3 + txPowerReplaySlotIndex * 2, selectedRecord.int)",
+        "for slot in 0 ..< RfPriTxPowerTableIndexDefault.len:",
+        "rfPriApplyTxcalRecordToTable(txPowerTableWords, 3 + slot * 2,",
+        "rfPriTxPowerIndex(slot).int)",
         "rfPriApplyBzTxcalRecordToTable(txPowerTableWords,",
         "txPowerTableWords = rfPriReadTxPowerTable(scope)",
         "if phases == {} or not rfPriPowerTableIndicesValid(scope):",
@@ -12669,10 +12658,8 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         "for bzTxcalTargetPowerSlotIndex in 0 ..< bl808RfBzTargetPowerRecords.len:",
         "RfPriBzTxcalTableStarts[bzTxcalTargetPowerSlotIndex]",
         "bl808RfBzTargetPowerRecords[bzTxcalTargetPowerSlotIndex]",
-        "for txPowerIndexSlot in 7 ..< bl808RfTxPowerTableIndex.len:",
-        "bl808RfTxPowerTableIndex[txPowerIndexSlot].int32 - coarse",
-        "bl808RfTxPowerTable[row][7].int32 + residual",
-        "coarse * 30",
+        "rfPriTxPowerAdjustment = (7'u8, rfSignExtend16(residual),",
+        "rfSignExtend16(-coarse * 30), rfSignExtend16(-coarse))",
     ]:
         assert expected in write_tx_power_table_body
     for forbidden in [
@@ -12769,18 +12756,8 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
             "p0=0x20",
         ]:
             assert vague_bz_access not in body
-    for expected in [
-        "let txcalParam0Coarse =",
-        "let txcalParam1Coarse =",
-        "let txcalParam0Refined =",
-        "let txcalParam1Refined =",
-        "let txcalParam2Coarse =",
-        "let txcalParam3Coarse =",
-        "let txcalParam2Refined =",
-        "let txcalParam3Refined =",
-    ]:
-        assert expected in run_txcal_body
-        assert expected in run_bz_txcal_body
+    for body in (run_txcal_body, run_bz_txcal_body):
+        assert body.index("primeRfTxcalSearch()") < body.index("searchRfPriTxcalRow(row)")
     for expected in [
         "RfPriTxcalRf70InitialSearchSeedNibble = 0xB'u32",
         "rf_pri_txcal+0x148..0x158 seeds RF70",
@@ -12874,22 +12851,22 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         "proc writeRfPriFixedCommonPostBranch() =", 1
     )[0]
     for expected in [
-        "let rf = rfRegs()",
-        "let pll = rfPllRegs()",
-        "let dfe = rfDfeInitRegs()",
-        "addr rf.calSingenMeasurePrep21c",
-        "addr rf.bandwidthCtrl94",
-        "addr rf.rxMode220",
-        "addr rf.scanSynthControl608",
-        "addr rf.synthDfePathControl63c",
-        "addr rf.calPathCtrl90",
-        "addr rf.measureCtrl618",
-        "addr rf.modemPathEnable504",
-        "addr dfe.dfeRfFixedDefault884",
-        "addr dfe.dfeRfFixedCtrl814",
-        "addr pll.pllFixedDefault84",
-        "addr rf.rxModeCalibrationGate78",
-        "addr pll.refdivCtrl14",
+        "cast[uint](rfRegs())",
+        "cast[uint](rfPllRegs())",
+        "cast[uint](rfDfeInitRegs())",
+        "RfRegBlock, calSingenMeasurePrep21c,",
+        "RfRegBlock, bandwidthCtrl94,",
+        "RfRegBlock, rxMode220,",
+        "RfRegBlock, scanSynthControl608,",
+        "RfRegBlock, synthDfePathControl63c,",
+        "RfRegBlock, calPathCtrl90,",
+        "RfRegBlock, measureCtrl618,",
+        "RfRegBlock, modemPathEnable504,",
+        "RfDfeInitBlock, dfeRfFixedDefault884,",
+        "RfDfeInitBlock, dfeRfFixedCtrl814,",
+        "RfPllBlock, pllFixedDefault84,",
+        "RfRegBlock, rxModeCalibrationGate78,",
+        "RfPllBlock, refdivCtrl14,",
     ]:
         assert expected in fixed_prefix_body
     for forbidden in [
@@ -12914,25 +12891,25 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         "proc writeRfPriFixedPowerCompTailDefaults() =", 1
     )[0]
     for expected in [
-        "let rf = rfRegs()",
-        "let dfe = rfDfeInitRegs()",
-        "addr dfe.hbnCtrl30",
-        "addr rf.priModeCtrl30",
-        "addr dfe.dfeRfFixedDefault884",
-        "addr rf.channelCalStrobeB0",
-        "addr rf.rfPriBiasTrimCc",
-        "addr rf.acalCtrlA4",
-        "addr rf.txcalCtrlB8",
-        "addr rf.calModeDefault138",
-        "addr rf.channelCalStatusB4",
-        "addr rf.calCtrl1c",
-        "addr rf.baseCtrl1",
-        "addr rf.rfCodeConfig110c",
-        "addr rf.roscalCtrl7c",
-        "addr rf.txcalDfe88",
-        "addr rf.txcalParam70",
-        "addr rf.txcalGain68",
-        "addr rf.rfBiasTrimD4",
+        "cast[uint](rfRegs())",
+        "cast[uint](rfDfeInitRegs())",
+        "RfDfeInitBlock, hbnCtrl30,",
+        "RfRegBlock, priModeCtrl30,",
+        "RfDfeInitBlock, dfeRfFixedDefault884,",
+        "RfRegBlock, channelCalStrobeB0,",
+        "RfRegBlock, rfPriBiasTrimCc,",
+        "RfRegBlock, acalCtrlA4,",
+        "RfRegBlock, txcalCtrlB8,",
+        "RfRegBlock, calModeDefault138,",
+        "RfRegBlock, channelCalStatusB4,",
+        "RfRegBlock, calCtrl1c,",
+        "RfRegBlock, baseCtrl1,",
+        "RfRegBlock, rfCodeConfig110c,",
+        "RfRegBlock, roscalCtrl7c,",
+        "RfRegBlock, txcalDfe88,",
+        "RfRegBlock, txcalParam70,",
+        "RfRegBlock, txcalGain68,",
+        "RfRegBlock, rfBiasTrimD4,",
     ]:
         assert expected in fixed_suffix_body
     for forbidden in [
@@ -12961,15 +12938,15 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         "proc writeRfPriFixedValueRegs() =", 1
     )[0]
     for expected in [
-        "let rf = rfRegs()",
-        "addr rf.txPowerCompTail7bc",
-        "addr rf.txPowerCompTail7c0",
-        "addr rf.txPowerCompTail7c4",
-        "addr rf.txPowerCompTail7c8",
-        "addr rf.txPowerCompTail7cc",
-        "addr rf.txPowerCompTail7d0",
-        "addr rf.txPowerCompTail7d4",
-        "addr rf.txPowerCompTail7d8",
+        "cast[uint](rfRegs())",
+        "RfRegBlock, txPowerCompTail7bc,",
+        "RfRegBlock, txPowerCompTail7c0,",
+        "RfRegBlock, txPowerCompTail7c4,",
+        "RfRegBlock, txPowerCompTail7c8,",
+        "RfRegBlock, txPowerCompTail7cc,",
+        "RfRegBlock, txPowerCompTail7d0,",
+        "RfRegBlock, txPowerCompTail7d4,",
+        "RfRegBlock, txPowerCompTail7d8,",
     ]:
         assert expected in fixed_tail_body
     for forbidden in [
@@ -13126,10 +13103,11 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
     for expected in [
         "addr pll.refdivCtrl14",
         "addr pll.fractionalDividerWord28",
-        "addr pll.modeCtrl2c",
-        "addr pll.loopFilter18",
-        "addr pll.fractionalCtrl1c",
-        "addr pll.pllReset10",
+        "registerRmwStep(0, RfPllBlock, modeCtrl2c,",
+        "registerRmwStep(0, RfPllBlock, loopFilter18,",
+        "registerRmwStep(0, RfPllBlock, fractionalCtrl1c,",
+        "registerRmwStep(0, RfPllBlock, pllReset10,",
+        "registerRmwStep(0, RfPllBlock, enableCtrl30,",
         "addr pll.enableCtrl30",
     ]:
         assert expected in wifi_pll_config_body
@@ -13248,16 +13226,21 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
 
     assert "programRfPriModeRegisters(0xCEFFF8FF'u32, 0xCEFF7800'u32)" in prepare_txcal_body
     assert "addr rf.calDfeGate23c" not in prepare_txcal_body
+
+    def references_rf_register(body: str, register: str) -> bool:
+        return any(reference in body for reference in (
+            f"addr rf.{register}",
+            f"rfRmwStep({register},",
+            f"rfStoreStep({register},",
+            f"registerRmwStep(0, RfRegBlock, {register},",
+            f"registerStoreStep(0, RfRegBlock, {register},",
+        ))
+
     for body in [prepare_bz_txcal_body, prepare_rxcal_body]:
         assert "let rf = rfRegs()" in body
-        assert "addr rf.calDfeGate23c" in body
         assert "0x2000123C'u32" not in body
-        for expected in [
-            "addr rf.baseCtrl1",
-            "addr rf.synthCtrl2c",
-            "addr rf.priModeCtrl30",
-        ]:
-            assert expected in body
+        for register in ["calDfeGate23c", "baseCtrl1", "synthCtrl2c", "priModeCtrl30"]:
+            assert references_rf_register(body, register), register
         for forbidden in [
             "RfCtrlReg",
             "RfSynthCtrlReg",
@@ -13272,17 +13255,11 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         assert "rfRegWrite(RfRxModeReg" not in body
         assert "rfRegRead(RfRxModeReg" not in body
     for body in [prepare_txcal_body, prepare_bz_txcal_body]:
-        for expected in [
-            "addr rf.txcalDfe88",
-            "addr rf.calCtrl1c",
-            "addr rf.calSingenCtrl20c",
-            "addr rf.calSingenAmpLo214",
-            "addr rf.calSingenAmpHi218",
-            "addr rf.rccalTone48",
-            "addr rf.txcalGain64",
-            "addr rf.txcalBias58",
+        for register in [
+            "txcalDfe88", "calCtrl1c", "calSingenCtrl20c", "calSingenAmpLo214",
+            "calSingenAmpHi218", "rccalTone48", "txcalGain64", "txcalBias58",
         ]:
-            assert expected in body
+            assert references_rf_register(body, register), register
         for forbidden in [
             "rfRegOr(RfPriTxcalDfeReg, 0x80000000'u32)",
             "rfRegWrite(RfPriRccalSingenReg0",
@@ -13299,13 +13276,13 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
             "RfCalCtrlReg",
         ]:
             assert forbidden not in body
-    assert "addr rf.txcalDc6c" in prepare_txcal_body
-    assert "addr rf.txcalGain68" in prepare_txcal_body
+    assert references_rf_register(prepare_txcal_body, "txcalDc6c")
+    assert references_rf_register(prepare_txcal_body, "txcalGain68")
     assert "rfRegWrite(RfPriTxcalDcReg" not in prepare_txcal_body
     assert "rfRegRead(RfPriTxcalDcReg" not in prepare_txcal_body
     assert "rfRegWrite(RfPriInit68Reg" not in prepare_txcal_body
     assert "rfRegRead(RfPriInit68Reg" not in prepare_txcal_body
-    assert "addr rf.calPathCtrl90" in prepare_bz_txcal_body
+    assert references_rf_register(prepare_bz_txcal_body, "calPathCtrl90")
     assert "rfRegWrite(RfPriInit8cReg" not in prepare_bz_txcal_body
     assert "rfRegRead(RfPriInit8cReg" not in prepare_bz_txcal_body
     assert "addr rf.txcalGain64" in run_bz_txcal_body
@@ -13320,20 +13297,13 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
     assert "addr rf.calCtrl1c" in run_bz_txcal_body
     assert "RfCalCtrlReg" not in run_bz_txcal_body
 
-    for expected in [
-        "let rf = rfRegs()",
-        "addr rf.baseCtrl1",
-        "addr rf.synthCtrl2c",
-        "addr rf.priModeCtrl30",
-        "addr rf.calCtrl1c",
-        "addr rf.rxMode220",
-        "addr rf.rccalTone48",
-        "addr rf.rbbRccalCtrl80",
-        "addr rf.channelFcalConfigBc",
-        "addr rf.txcalCtrlB8",
-        "addr rf.calDfeGate23c",
+    assert "let rf = rfRegs()" in prepare_roscal_body
+    for register in [
+        "baseCtrl1", "synthCtrl2c", "priModeCtrl30", "calCtrl1c", "rxMode220",
+        "rccalTone48", "rbbRccalCtrl80", "channelFcalConfigBc", "txcalCtrlB8",
+        "calDfeGate23c",
     ]:
-        assert expected in prepare_roscal_body
+        assert references_rf_register(prepare_roscal_body, register), register
     for forbidden in [
         "rfRegClear(RfRxModeReg",
         "rfRegWrite(RfRxModeReg",
@@ -13353,11 +13323,9 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         assert expected in apply_roscal_body
     for forbidden in ["RfRoscalReg0", "RfRoscalReg1"]:
         assert forbidden not in apply_roscal_body
-    assert "let rf = rfRegs()" in write_roscal_candidate_body
-    assert "addr rf.rbbRccalCtrl80" in write_roscal_candidate_body
-    assert "addr rf.roscalCtrl7c" not in write_roscal_candidate_body
-    assert "RfRoscalCtrlReg" not in write_roscal_candidate_body
-    assert "rfRegUpdate(RfRoscalCtrlReg" not in write_roscal_candidate_body
+    assert "addr rfRegs().rbbRccalCtrl80, RfRoscalCodeMask" in choose_roscal_body
+    assert "addr rfRegs().roscalCtrl7c, high(uint32)" in wifi_fw
+    assert "RfRoscalCtrlReg" not in search_roscal_body
     for expected in [
         "let rf = rfRegs()",
         "addr rf.capability20",
@@ -13415,13 +13383,8 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         "RfMeasureQReg",
     ]:
         assert forbidden not in sample_roscal_measure_body
-    for expected in [
-        "let maskedRoscalCode = code and RfRoscalCodeMask",
-        "maskedRoscalCode shl 8",
-        "not RfRoscalQRegMask, maskedRoscalCode",
-    ]:
-        assert expected in write_roscal_candidate_body
-    assert "let value =" not in write_roscal_candidate_body
+    assert "let keep = not (RfRoscalCodeMask shl shift)" in search_roscal_body
+    assert "updateReg32(lanes, keep, (cast[uint32](code) and candidateMask) shl shift)" in search_roscal_body
 
     for body in [prepare_rccal_body, prepare_rccal_tone_body]:
         assert "let rf = rfRegs()" in body
@@ -13441,13 +13404,8 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
             "rfRegOr(RfPriRccalSingenReg0",
         ]:
             assert forbidden not in body
-    for expected in [
-        "addr rf.baseCtrl1",
-        "addr rf.synthCtrl2c",
-        "addr rf.priModeCtrl30",
-        "addr rf.calCtrl1c",
-    ]:
-        assert expected in prepare_rccal_body
+    for register in ["baseCtrl1", "synthCtrl2c", "priModeCtrl30", "calCtrl1c"]:
+        assert references_rf_register(prepare_rccal_body, register), register
     for forbidden in [
         "RfCtrlReg",
         "RfSynthCtrlReg",
@@ -13455,14 +13413,12 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         "RfCalCtrlReg",
     ]:
         assert forbidden not in prepare_rccal_body
-    for body in [publish_rccal_body, write_rccal_search_body]:
-        assert "let rf = rfRegs()" in body
-        assert "addr rf.rccalReplay84" in body
-        assert "addr rf.rbbRccalCtrl80" not in body
-        assert "RfRbbRccalReg" not in body
-        assert "let value =" not in body
+    assert "storeRfRccalLanes(addr rfRegs().rccalReplay84)" in publish_rccal_body
+    assert "searchRfRccalLanes(addr rfRegs().rccalReplay84, target, false)" in choose_rccal_body
+    assert "searchRfRccalLanes(addr rf.rbbRccalCtrl80, target, true)" in wifi_fw
+    assert "RfRbbRccalReg" not in publish_rccal_body + write_rccal_search_body
     for expected in [
-        "let searchLanes = volatileLoad(addr rf.rccalReplay84)",
+        "let searchLanes = volatileLoad(lanes)",
         "(searchLanes shr 24) and RfRccalCodeMask",
         "(searchLanes shr 8) and RfRccalCodeMask",
         "0xFFFFFFC0'u32", "0xFFFC0FFF'u32", "0xFFFFF03F'u32", "0xFF03FFFF'u32",
@@ -13470,12 +13426,9 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
     ]:
         assert expected in publish_rccal_body
     assert "let packed =" not in publish_rccal_body
-    for expected in [
-        "let maskedRccalSearchCode = code and RfRccalCodeMask",
-        "maskedRccalSearchCode shl 24",
-        "maskedRccalSearchCode shl 8",
-    ]:
-        assert expected in write_rccal_search_body
+    assert "(code shl 24) or (code shl 8)" in write_rccal_search_body
+    assert "if nativeWlan: raw else: raw and RfRccalCodeMask" in search_rccal_body
+    assert "writeRfRccalSearchCode(lanes, codeBits)" in search_rccal_body
     for expected in [
         "let rf = rfRegs()",
         "addr rf.capability20",
@@ -13512,18 +13465,19 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         "inc index",
     ]:
         assert forbidden not in log_rccal_search_body
+    assert "clearRfRccalSearchLog()" in choose_rccal_body
     for expected in [
-        "for rccalSearchLogSlotIndex in 0 ..< nim_wifi_rf_rccal_search_log.len:",
-        "nim_wifi_rf_rccal_search_log[rccalSearchLogSlotIndex] = 0",
-        "nim_wifi_rf_rccal_power_log[rccalSearchLogSlotIndex] = 0",
+        "when defined(bl808WifiRfTraceHistory):",
+        "nim_wifi_rf_rccal_search_log = default(typeof(nim_wifi_rf_rccal_search_log))",
+        "nim_wifi_rf_rccal_power_log = default(typeof(nim_wifi_rf_rccal_power_log))",
     ]:
-        assert expected in choose_rccal_body
+        assert expected in clear_rccal_log_body
     for forbidden in [
         "for i in 0 ..< nim_wifi_rf_rccal_search_log.len:",
         "nim_wifi_rf_rccal_search_log[i] = 0",
         "nim_wifi_rf_rccal_power_log[i] = 0",
     ]:
-        assert forbidden not in choose_rccal_body
+        assert forbidden not in clear_rccal_log_body
     assert "addr rf.calMeasurePrep60c" in prepare_rccal_body
     assert "addr rf.measureMode61c" in prime_rccal_measure_body
     assert "addr rf.measureCtrl618" in prepare_rccal_tone_body
@@ -13662,9 +13616,9 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
     ]:
         assert forbidden not in txcal_gain_body
     for expected in [
-        "bl808RfTxPowerTable[txcalPowerSetupIndex]",
+        "RfPriTxPowerTableDefault[txcalPowerSetupIndex]",
         "txcalGainParams: array[7, uint32]",
-        "configureRfPriTxcalGain(bl808RfTxPowerTable[txcalPowerSetupIndex],",
+        "configureRfPriTxcalGain(RfPriTxPowerTableDefault[txcalPowerSetupIndex],",
         "txcalGainParams)",
     ]:
         assert expected in txcal_gain_wrapper_body
@@ -13752,9 +13706,12 @@ def test_rf_pri_fixed_value_wb03_branch_and_trace_targets_are_locked():
         "addr rf.calSingenAmpHi218",
         "addr rf.calSingenMeasurePrep21c",
         "RfCalibTxcalRecordBaseWord + 8 * 2",
-        "bl808RfTxPowerTable[bl808RfTxPowerTableIndex[8].int]",
+        "RfPriTxPowerTableDefault[rfPriTxPowerIndex(8).int]",
     ]:
-        assert expected in wifi_fw if expected.startswith("proc ") else expected in prepare_rxcal_body
+        if expected.startswith("addr rf."):
+            assert references_rf_register(prepare_rxcal_body, expected.removeprefix("addr rf.")), expected
+        else:
+            assert expected in wifi_fw if expected.startswith("proc ") else expected in prepare_rxcal_body
     for forbidden in [
         "0x200010BC'u32",
         "0x20001088'u32",
@@ -13989,7 +13946,7 @@ def test_wifi_rx_tx_dhcp_path_uses_typed_overlays():
     ]:
         assert expected in tx_flush
 
-    rx_body = wifi_fw.rsplit("proc rxu_cntrl_frame_handle*", 1)[1].split(
+    rx_body = wifi_fw.rsplit("proc rxuDispatchMpdu(", 1)[1].split(
         "proc rxu_swdesc_upload_evt*", 1
     )[0]
     rx_upload_body = wifi_fw.rsplit("proc rxu_swdesc_upload_evt*", 1)[1].split(
@@ -14019,9 +13976,8 @@ def test_wifi_rx_tx_dhcp_path_uses_typed_overlays():
         "RxMsduSnapView {.packed.} = object",
         "proc rxMsduView(",
         "proc rxMsduPayload(",
-        "proc rxSnapPrefixIs(",
+        "proc rxSnapKind(",
         "proc rxSnapIsRfc1042(",
-        "proc rxSnapIsBridgeTunnel(",
         "proc rxSnapTraceLo(",
         "proc rxSnapTraceHi(",
         "proc rxEthernetRewriteHeader(",
@@ -14040,7 +13996,7 @@ def test_wifi_rx_tx_dhcp_path_uses_typed_overlays():
         "let vif = vifChannelForIdx(desc.vifIdx)",
         "if (vifKeyPointers(vif).flags and 0x02) != 0:",
         "let msdu = rxMsduView(frame, env.machdrLen)",
-        "let hasRfc1042Snap = not isAmsdu and hasSnapHeader and",
+        "let snapKind = if not isAmsdu and hasSnapHeader: rxSnapKind(addr msdu.snap)",
         "let isEapol = hasRfc1042Snap and etherType == 0x8E88'u16",
         "if not isEapol and not isConfiguredControlPort and (frameControl and 0x4000) == 0 and",
         "let uploadMacHdrLen = env.machdrLen",
@@ -14061,10 +14017,10 @@ def test_wifi_rx_tx_dhcp_path_uses_typed_overlays():
         "(env.dstIdx.uint32 shl 24) or",
         "let frameControlFlagByte = (frameControl shr 8).uint8",
         "let retryFrame = (frameControlFlagByte and 0x08'u8) != 0",
-        "RxlCntrlEnvView {.packed.} = object",
+        "RxlCntrlEnvView {.wifiWordLayout.} = object",
         "uploadCount*: uint32",
         "frameLenFieldAddrs*: array[4, uint32]",
-        "RxlSubmittedDescView {.packed.} = object",
+        "RxlSubmittedDescView {.wifiWordLayout.} = object",
         "submittedDescBasePadding*: uint32",
         "swDescToStatusPadding*: array[48, uint8]",
         "doAssert offsetof(RxlCntrlEnvView, uploadCount) == 20",
@@ -14108,11 +14064,11 @@ def test_wifi_rx_tx_dhcp_path_uses_typed_overlays():
         "dmaArray.bufferAddrs[dmaIdx] = uploadPayloadHwDesc.bufferAddr",
         "dmaArray.frameLenFieldAddrs[dmaIdx] =",
         "cast[uint32](cast[uint](addr uploadPayloadHwDesc.frameLen))",
-        "if checkedPayload.usedFlag != 0 or",
+        "chainHead, previousPayload, lastPayload, rxPayloadUpload)",
         "uploadPayloadHwDesc.usedFlag = 1",
         "uploadPayloadHwDesc = cast[ptr RxPayloadHwDescView](uploadPayloadHwDesc.next)",
-        "let enterFn = cast[proc(): uint32 {.cdecl.}](blOpsFunc(20))",
-        "let leaveFn = cast[proc(level: uint32) {.cdecl.}](blOpsFunc(24))",
+        "let enterFn = cast[proc(): uint32 {.cdecl, raises: [].}](blOpsFunc(20))",
+        "let leaveFn = cast[proc(level: uint32) {.cdecl, raises: [].}](blOpsFunc(24))",
         "let savedStatus = enterFn()",
         "lowerEnv.uploadCount = lowerEnv.uploadCount + deliveredCount",
         "leaveFn(savedStatus)",
@@ -14121,6 +14077,9 @@ def test_wifi_rx_tx_dhcp_path_uses_typed_overlays():
     assert rx_upload_body.index("let saved = irqSave()") < rx_upload_body.index(
         "let uploadListNode = co_list_pop_front"
     ) < rx_upload_body.index("let uploadGeneration = rxUploadGeneration")
+    assert rx_upload_body.index("rxPayloadChainBounds(") < rx_upload_body.index(
+        "uploadPayloadHwDesc.usedFlag = 1"
+    )
     assert "swDesc.mpduLengthBytes == frameLength" in rx_upload_body
     assert "swDesc.bufferOffset == frameOffset" in rx_upload_body
     assert "curHwDesc" not in rx_upload_body
@@ -14136,7 +14095,7 @@ def test_wifi_rx_tx_dhcp_path_uses_typed_overlays():
     assert "if hwdescCallbacks.clean != nil:" not in rx_upload_body
     for overlay_name, next_overlay, forbidden_fields in [
         (
-            "RxlSubmittedDescView {.packed.} = object",
+            "RxlSubmittedDescView {.wifiWordLayout.} = object",
             "BeaconRxDescView {.packed.} = object",
             [
                 "reserved00*: uint32",
@@ -14209,7 +14168,7 @@ def test_wifi_rx_upload_strip_uses_payload_chain_descriptor():
     rx_upload_indicate_body = wifi_fw.rsplit(
         "proc rxu_mpdu_upload_and_indicate*", 1
     )[1].split(
-        "proc rxu_cntrl_frame_handle*", 1
+        "proc rxuDispatchMpdu(", 1
     )[0]
     strip_helper_body = wifi_fw.rsplit("proc rxuStripPayloadPrefix", 1)[1].split(
         "proc rxu_cntrl_desc_prepare", 1
@@ -14246,10 +14205,10 @@ def test_wifi_rx_rewrite_upload_preserves_existing_mpdu_flag():
     rx_upload_indicate_body = wifi_fw.rsplit(
         "proc rxu_mpdu_upload_and_indicate*", 1
     )[1].split(
-        "proc rxu_cntrl_frame_handle*", 1
+        "proc rxuDispatchMpdu(", 1
     )[0]
     rx_frame_handle_body = wifi_fw.rsplit(
-        "proc rxu_cntrl_frame_handle*", 1
+        "proc rxuDispatchMpdu(", 1
     )[1].split(
         "proc rxu_swdesc_upload_evt*", 1
     )[0]
@@ -14273,7 +14232,7 @@ def test_wifi_rx_ethernet_rewrite_upload_offset_starts_at_synthetic_header():
         "proc rxFrameBodyByte", 1
     )[0]
     rx_frame_handle_body = wifi_fw.rsplit(
-        "proc rxu_cntrl_frame_handle*", 1
+        "proc rxuDispatchMpdu(", 1
     )[1].split(
         "proc rxu_swdesc_upload_evt*", 1
     )[0]
@@ -14315,7 +14274,7 @@ def test_wifi_security_rx_indication_uses_typed_overlay():
     assert "reserved01*" not in sec_rx_layout
 
 
-def test_wifi_machw_key_control_word_uses_reference_switch_tables():
+def test_wifi_machw_key_control_word_uses_cipher_table():
     wifi_fw = wifi_fw_policy_source()
 
     body = wifi_fw.rsplit("proc mm_sec_machwkey_wr*", 1)[1].split(
@@ -14323,19 +14282,14 @@ def test_wifi_machw_key_control_word_uses_reference_switch_tables():
     )[0]
 
     for expected in [
+        "const cipherParams = [",
+        "0x0105'u16, 0x0A20, 0x0310, 0x090D, 0, 0x0010]",
+        "if cipherType >= cipherParams.len.uint8:",
+        "let cipher = cipherParams[cipherType]",
         "let expectedLength =",
         "if expectedLength == 0 or req.keyLen != expectedLength:",
-        "let keyTypeForCtrl =",
-        "of 0: 0'u32",
-        "of 1: 1'u32",
-        "of 2: 0'u32",
-        "of 3: 1'u32",
-        "of 0: 1'u32",
-        "of 1: 2'u32",
-        "of 2: 3'u32",
-        "of 3: 1'u32",
-        "(keyTypeForCtrl shl 11)",
-        "(hwCipherType shl 8)",
+        "((cipher and 0xFF00'u16).uint32)",
+        "rxKeyChange(updateKey)",
     ]:
         assert expected in body
     assert "assert_err(" not in body
@@ -14709,7 +14663,7 @@ def test_wifi_rx_debug_traces_use_semantic_ring_slot_names():
 
 def test_wifi_assoc_data_duplicate_filter_matches_vendor_seq_cache_gate():
     fw = wifi_fw_policy_source()
-    body = fw.rsplit("proc rxu_cntrl_frame_handle*", 1)[1].split(
+    body = fw.rsplit("proc rxuDispatchMpdu(", 1)[1].split(
         "# .L171: EAPOL detection requires RFC1042 SNAP", 1
     )[0]
     duplicate_block = body.split("# Duplicate sequence check", 1)[1].split(
@@ -14733,7 +14687,7 @@ def test_wifi_assoc_data_duplicate_filter_matches_vendor_seq_cache_gate():
 
 def test_wifi_assoc_mgmt_duplicate_filter_uses_retry_and_nonqos_cache():
     fw = wifi_fw_policy_source()
-    body = fw.rsplit("proc rxu_cntrl_frame_handle*", 1)[1].split(
+    body = fw.rsplit("proc rxuDispatchMpdu(", 1)[1].split(
         "proc rxu_swdesc_upload_evt*", 1
     )[0]
     mgmt = body.split("# frameTypeBits == 0: Management in associated path", 1)[1].split(
@@ -14757,7 +14711,7 @@ def test_wifi_assoc_mgmt_duplicate_filter_uses_retry_and_nonqos_cache():
     assert "let savedIrq = irqSave()" in guarded_commit
     assert "defer: irqRestore(savedIrq)" in guarded_commit
     assert "if not currentFrame(): return 0" in guarded_commit
-    assert "rxUploadCurrent(param, generation) and rxStationCurrent(param)" in producer
+    assert "rxCurrentMpdu(desc, epoch) == header" in producer
     assert "if frameAccepted == 0 or msgSubtype == 0xFF:" in guarded_commit
     assert "if staIdx < STA_INFO_TAB_ENTRIES.uint8:" in guarded_commit
 
@@ -14777,7 +14731,7 @@ def test_wifi_sta_registration_initializes_only_its_own_sequence_caches():
 
 def test_wifi_rxu_eapol_routes_only_sta_and_ap_vif_types():
     fw = wifi_fw_policy_source()
-    body = fw.rsplit("proc rxu_cntrl_frame_handle*", 1)[1].split(
+    body = fw.rsplit("proc rxuDispatchMpdu(", 1)[1].split(
         "proc rxu_swdesc_upload_evt*", 1
     )[0]
     eapol_block = body.split("inc nimFwDbgRxuAssocEapol", 1)[1].split(
@@ -14798,7 +14752,7 @@ def test_wifi_rxu_eapol_routes_only_sta_and_ap_vif_types():
 
 def test_wifi_rxu_eapol_requires_complete_authenticated_msdu():
     fw = wifi_fw_policy_source()
-    body = fw.rsplit("proc rxu_cntrl_frame_handle*", 1)[1].split(
+    body = fw.rsplit("proc rxuDispatchMpdu(", 1)[1].split(
         "proc rxu_swdesc_upload_evt*", 1
     )[0]
     fragment = body.index("if (env.frameCtrl and 0x0400) != 0 or env.fragNum != 0:")
@@ -14826,14 +14780,14 @@ def test_wifi_rxu_eapol_requires_complete_authenticated_msdu():
 
 def test_wifi_rxu_amsdu_policy_precedes_replay_and_upload():
     fw = wifi_fw_policy_source()
-    body = fw.rsplit("proc rxu_cntrl_frame_handle*", 1)[1].split(
+    body = fw.rsplit("proc rxuDispatchMpdu(", 1)[1].split(
         "proc rxu_swdesc_upload_evt*", 1
     )[0]
     gate = body.index("not rxuAmsduValid(swdesc, frame, env, vif.vifType,")
     assert gate < body.index("seqCachePtr[] = envSeq")
     assert gate < body.index("if rxu_cntrl_check_pn(env.secKeyPtr, env.tid) == 0:")
     validator = fw.split("proc rxuAmsduValid", 1)[1].split(
-        "proc rxu_cntrl_frame_handle*", 1
+        "proc rxuDispatchMpdu(", 1
     )[0]
     for expected in [
         "(frame.addr1[0] and 1) != 0",
@@ -14859,10 +14813,10 @@ def test_wifi_rx_control_port_and_pending_wpa_are_enforced():
     ]:
         assert expected in gate
     aggregate = fw.split("proc rxuAmsduValid", 1)[1].split(
-        "proc rxu_cntrl_frame_handle*", 1
+        "proc rxuDispatchMpdu(", 1
     )[0]
     assert "rxuPortAllows(sta, snap.ethertype, hasProtocol" in aggregate
-    body = fw.rsplit("proc rxu_cntrl_frame_handle*", 1)[1].split(
+    body = fw.rsplit("proc rxuDispatchMpdu(", 1)[1].split(
         "proc rxu_swdesc_upload_evt*", 1
     )[0]
     assert body.index("not rxuPortAllows(sta, etherType, hasProtocol") < body.index(
@@ -14884,7 +14838,7 @@ def test_wifi_rx_control_port_and_pending_wpa_are_enforced():
 
 def test_wifi_rxu_assoc_mgmt_pn_uses_vendor_management_tid():
     fw = wifi_fw_policy_source()
-    body = fw.rsplit("proc rxu_cntrl_frame_handle*", 1)[1].split(
+    body = fw.rsplit("proc rxuDispatchMpdu(", 1)[1].split(
         "proc rxu_swdesc_upload_evt*", 1
     )[0]
     data_block = body.split("# ---- Data frame (type 2) in associated path ----", 1)[
@@ -15391,7 +15345,7 @@ def test_wifi_txu_cfm_uses_typed_thd_confirm_overlay():
     )[0]
 
     for expected in [
-        "HostTxThdConfirmView {.packed.} = object",
+        "HostTxThdConfirmView {.wifiWordLayout.} = object",
         "confirmType*: uint16",
         "confirmTypePadding*: uint16",
         "doAssert sizeof(HostTxThdConfirmView) == 20",
@@ -15404,7 +15358,7 @@ def test_wifi_txu_cfm_uses_typed_thd_confirm_overlay():
         assert expected in wifi_fw if expected.startswith(("HostTxThdConfirmView", "confirmType", "doAssert", "template")) else expected in body
 
     for forbidden in [
-        "HostTxThdConfirmView {.packed.} = object\n    magic*: uint32\n    next*: pointer\n    payloadStart*: uint32\n    confirmType*: uint16\n    reserved14*: uint16",
+        "HostTxThdConfirmView {.wifiWordLayout.} = object\n    magic*: uint32\n    next*: pointer\n    payloadStart*: uint32\n    confirmType*: uint16\n    reserved14*: uint16",
         "cast[ptr uint16](addr thd.payloadEnd)[]",
         "cast[ptr uint16](cast[uint](thd) + 12)",
         "cast[ptr uint16](cast[uint](thd) + 12'u)",
@@ -15509,17 +15463,17 @@ def test_wifi_rate_control_counters_use_typed_overlays():
         "MeRcSetRateReqPayload {.packed.} = object", 1
     )[1].split("MeTrafficIndReqPayload {.packed.} = object", 1)[0]
     rc_reset_layout = wifi_fw.split(
-        "RcRateStatsView {.packed.} = object", 1
+        "RcRateStatsView {.wifiWordLayout.} = object", 1
     )[1].split("RcRetrySlotView {.packed.} = object", 1)[0]
     rc_retry_slot_layout = wifi_fw.split(
         "RcRetrySlotView {.packed.} = object", 1
     )[1].split("RcStatsCounterView {.packed.} = object", 1)[0]
     rc_rate_entry_layout = wifi_fw.split(
-        "RcRateEntryView {.packed.} = object", 1
-    )[1].split("RcRateStatsView {.packed.} = object", 1)[0]
+        "RcRateEntryView {.wifiWordLayout.} = object", 1
+    )[1].split("RcRateStatsView {.wifiWordLayout.} = object", 1)[0]
     rc_stats_layout = wifi_fw.split(
         "RcStatsCounterView {.packed.} = object", 1
-    )[1].split("TxFrameEnvView {.packed.} = object", 1)[0]
+    )[1].split("TxFrameEnvView {.wifiWordLayout.} = object", 1)[0]
     bw_body = wifi_fw.rsplit("proc rc_update_bw_nss_max*", 1)[1].split(
         "proc rc_update_preamble_type*", 1
     )[0]
@@ -15534,13 +15488,13 @@ def test_wifi_rate_control_counters_use_typed_overlays():
     count_body = wifi_fw.split("proc rc_count_samples", 1)[1].split("proc rc_seed_rate_table", 1)[0]
 
     for expected in [
-        "RcRateEntryView {.packed.} = object",
+        "RcRateEntryView {.wifiWordLayout.} = object",
         "rateEntryBaseToAttemptCountersPadding*: array[4, uint8]",
         "attempts*: uint16",
         "successes*: uint16",
         "probEwma*: uint16",
         "rateConfig*: uint16",
-        "RcRateStatsView {.packed.} = object",
+        "RcRateStatsView {.wifiWordLayout.} = object",
         "probability*: uint16",
         "oldProbAvailable*: uint8",
         "retryCount*: uint8",
@@ -16052,13 +16006,13 @@ def test_wifi_vif_management_uses_typed_timer_and_bssid_overlays():
 def test_wifi_vif_overlay_helpers_use_field_anchors():
     wifi_fw = wifi_fw_policy_source()
     ht_caps_layout = wifi_fw.split(
-        "VifHtCapabilitiesOverlay {.packed.} = object", 1
-    )[1].split("VifBssStatusOverlay {.packed.} = object", 1)[0]
+        "VifHtCapabilitiesOverlay {.wifiWordLayout.} = object", 1
+    )[1].split("VifBssStatusOverlay {.wifiWordLayout.} = object", 1)[0]
     ht_operation_layout = wifi_fw.split(
-        "VifBssStatusOverlay {.packed.} = object", 1
-    )[1].split("VifApConfigOverlay {.packed.} = object", 1)[0]
+        "VifBssStatusOverlay {.wifiWordLayout.} = object", 1
+    )[1].split("VifApConfigOverlay {.wifiWordLayout.} = object", 1)[0]
     ap_config_layout = wifi_fw.split(
-        "VifApConfigOverlay {.packed.} = object", 1
+        "VifApConfigOverlay {.wifiWordLayout.} = object", 1
     )[1].split("KeyReplayCounterView {.packed.} = object", 1)[0]
 
     for expected in [
@@ -16133,11 +16087,11 @@ def test_wifi_bss_bandwidth_overlay_uses_channel_layout():
 
 def test_wifi_vif_channel_view_padding_is_semantic():
     wifi_fw = wifi_fw_policy_source()
-    vif_layout = wifi_fw.split("VifChannelView {.packed.} = object", 1)[1].split(
-        "VifKeySlotView {.packed.} = object", 1
+    vif_layout = wifi_fw.split("VifChannelView {.wifiWordLayout.} = object", 1)[1].split(
+        "VifKeySlotView {.wifiWordLayout.} = object", 1
     )[0]
     security_layout = wifi_fw.split(
-        "VifSecurityOverlay {.packed.} = object", 1
+        "VifSecurityOverlay {.wifiWordLayout.} = object", 1
     )[1].split("VifMachwKeyIndexOverlay {.packed.} = object", 1)[0]
 
     for expected in [
@@ -16233,7 +16187,7 @@ def test_wifi_sta_info_padding_uses_contextual_names():
     ]:
         assert expected in wifi_fw
 
-    sta_info_block = wifi_fw.split("StaInfoView {.packed.} = object", 1)[1].split(
+    sta_info_block = wifi_fw.split("StaInfoView {.wifiWordLayout.} = object", 1)[1].split(
         "ApSelfStaStartOverlay {.packed.} = object", 1
     )[0]
     ap_self_sta_start_block = wifi_fw.split(
@@ -16456,12 +16410,7 @@ def test_wifi_ps_polling_frame_forwards_vif_arg_and_status():
 def test_wifi_txu_push_uses_typed_vif_overlay():
     wifi_fw = wifi_fw_policy_source()
 
-    body = wifi_fw.split(
-        "proc txu_cntrl_push*(param: pointer; ac: uint8): bool {.exportc, cdecl.} =",
-        1,
-    )[1].split(
-        "proc txu_cntrl_cfm*", 1
-    )[0]
+    body = nim_procedure(wifi_fw, "txu_cntrl_push")
 
     for expected in [
         "TxuDropStatusOrdinary = 0x00020000'u32",
@@ -16952,9 +16901,9 @@ def test_wifi_ap_start_uses_vif_overlay_for_channel_and_security():
     )[1].split("ApmStartReqView {.packed.} = object", 1)[0]
     apm_start_req_layout = wifi_fw.split(
         "ApmStartReqView {.packed.} = object", 1
-    )[1].split("MmBcnChangeReqPayload {.packed.} = object", 1)[0]
+    )[1].split("MmBcnChangeReqPayload {.wifiWordLayout.} = object", 1)[0]
     scan_channel_layout = wifi_fw.split(
-        "ScanChannelEntry {.packed.} = object", 1
+        "ScanChannelEntry {.wifiWordLayout.} = object", 1
     )[1].split("ScanStartReqPayload {.packed.} = object", 1)[0]
 
     assert "template vifChannelTypeByte(vif: ptr VifChannelView): ptr uint8 =\n  cast[ptr uint8](addr vif.flags)" in wifi_fw
@@ -17119,7 +17068,7 @@ def test_wifi_ap_management_prefix_padding_is_semantic():
         "proc mm_bcn_change_req_handler*", 1
     )[1].split("proc chan_bcn_detect_start*", 1)[0]
     beacon_change_layout = wifi_fw.split(
-        "MmBcnChangeReqPayload {.packed.} = object",
+        "MmBcnChangeReqPayload {.wifiWordLayout.} = object",
         1,
     )[1].split("ApmRxMgmtPrefixView {.packed.} = object", 1)[0]
     apm_rx_prefix_layout = wifi_fw.split(
@@ -17318,7 +17267,7 @@ def test_wifi_mm_payload_padding_fields_are_semantic():
         "ChanConnLessDelayReqPayload",
     )
     conn_less_layout = layout_between(
-        "ChanConnLessDelayReqPayload {.packed.} = object",
+        "ChanConnLessDelayReqPayload {.wifiWordLayout.} = object",
         "MeSetPsDisableReqPayload",
     )
 
@@ -17727,7 +17676,7 @@ def test_wifi_txl_env_dump_uses_typed_descriptor_overlays():
         "dataStart*: uint32",
         "dataEnd*: uint32",
         "control*: uint32",
-        "TxDumpHwDescView {.packed.} = object",
+        "TxDumpHwDescView {.wifiWordLayout.} = object",
         "mediumTimeUsed*: uint32",
         "doAssert offsetof(TxDumpHwDescView, mediumTimeUsed) == 68",
         "doAssert sizeof(TxDumpBufferDescView) == 20",
@@ -17917,9 +17866,7 @@ def test_wifi_sm_deauth_send_uses_typed_frame_overlays():
         "let hdr = hostTxDataHeader(desc)",
         "hdr.frameControl = 0x00C0'u16",
         "hdr.duration = 0",
-        "c_memcpy(addr hdr.addr1[0], bssidPtr, 6.csize_t)",
-        "c_memcpy(addr hdr.addr2[0],",
-        "c_memcpy(addr hdr.addr3[0], bssidPtr, 6.csize_t)",
+        "copyTxMacHeaderAddresses(hdr, bssidPtr, cast[pointer](addr vif.macAddr[0]), bssidPtr)",
         "hdr.seqCtrl = txl_get_seq_ctrl()",
         "desc.callbackArg = cast[pointer](vif)",
         "let bodyPtr = cast[pointer](addr link.macHeader[sizeof(MacDataFrameHeaderView)])",
@@ -17956,9 +17903,7 @@ def test_wifi_sm_handle_connection_uses_typed_frame_overlays():
         "let hdr = hostTxDataHeader(desc)",
         "hdr.frameControl = 0x00C0'u16",
         "hdr.duration = 0",
-        "c_memcpy(addr hdr.addr1[0], staMac, 6.csize_t)",
-        "c_memcpy(addr hdr.addr2[0],",
-        "c_memcpy(addr hdr.addr3[0], staMac, 6.csize_t)",
+        "copyTxMacHeaderAddresses(hdr, staMac, cast[pointer](addr vif.macAddr[0]), staMac)",
         "hdr.seqCtrl = txl_get_seq_ctrl()",
         "let fc = hdr.frameControl",
         "let macHdrPtr = cast[pointer](hdr)",
@@ -18016,9 +17961,8 @@ def test_wifi_supplicant_deauth_uses_typed_frame_overlays():
         "tpc_update_frame_tx_power(cast[pointer](vif), frame)",
         "hdr.frameControl = 0x00C0'u16",
         "hdr.duration = 0",
-        "c_memcpy(addr hdr.addr1[0],",
-        "c_memcpy(addr hdr.addr2[0],\n                   addr vif.macAddr[0], 6.csize_t)",
-        "c_memcpy(addr hdr.addr3[0],",
+        "copyTxMacHeaderAddresses(hdr,\n"
+        "    cast[pointer](addr sta.macAddr[0]), addr vif.macAddr[0], cast[pointer](addr sta.macAddr[0]))",
         "hdr.seqCtrl = seqCtrl",
         "let callback = cast[pointer](sm_supplicant_deauth_cfm)",
         "desc.callbackArg = opStampEnv(wait)",
@@ -18068,6 +18012,9 @@ def test_wifi_auth_assoc_tx_builders_use_typed_overlays():
     auth_body = nim_procedure(builders, "sm_auth_send")
     assoc_body = nim_procedure(builders, "sm_assoc_req_send")
 
+    header = nim_procedure(builders, "copyTxMacHeaderAddresses")
+    for index, role in enumerate(("destination", "source", "bssid"), start=1):
+        assert f"c_memcpy(addr hdr.addr{index}[0], {role}, 6.csize_t)" in header
     assert "doAssert offsetof(VifChannelView, macAddr) == 80" in wifi_fw
     assert "doAssert offsetof(VifChannelView, bssid) == 380" in wifi_fw
     assert "doAssert offsetof(VifHtCapabilitiesOverlay, capInfo) == 0" in wifi_fw
@@ -18125,9 +18072,7 @@ def test_wifi_auth_assoc_tx_builders_use_typed_overlays():
             "let hdr = hostTxDataHeader(desc)",
             f"hdr.frameControl = {fc_value}",
             "hdr.duration = 0",
-            "c_memcpy(addr hdr.addr1[0],",
-            "c_memcpy(addr hdr.addr2[0],",
-            "c_memcpy(addr hdr.addr3[0],",
+            "copyTxMacHeaderAddresses(hdr,",
             "hdr.seqCtrl =",
             "let thd = hostTxHwDescAt(desc.hwDesc)",
             "let thdBase = thd.payloadStart",
@@ -18417,7 +18362,7 @@ def test_wifi_machw_key_index_uses_typed_vif_overlay():
     )[0]
     key_index_layout = wifi_fw.split(
         "VifMachwKeyIndexOverlay {.packed.} = object", 1
-    )[1].split("VifHtCapabilitiesOverlay {.packed.} = object", 1)[0]
+    )[1].split("VifHtCapabilitiesOverlay {.wifiWordLayout.} = object", 1)[0]
 
     for expected in [
         "VifMachwKeyIndexOverlay {.packed.} = object",
@@ -18527,7 +18472,7 @@ def test_wifi_rxu_tkip_protected_pn_uses_vendor_tsc_order():
 def test_wifi_nonassoc_protected_mgmt_accepts_successful_protected_handle():
     wifi_fw = wifi_fw_policy_source()
 
-    body = wifi_fw.rsplit("proc rxu_cntrl_frame_handle*", 1)[1].split(
+    body = wifi_fw.rsplit("proc rxuDispatchMpdu(", 1)[1].split(
         "proc rxu_swdesc_upload_evt*", 1
     )[0]
     nonassoc_mgmt = body.split("# ---- Management frame (type 0) ----", 1)[1].split(
@@ -18748,7 +18693,7 @@ def test_wifi_me_sta_add_request_translates_vendor_wire_layout():
         "proc me_sta_del_req_handler*", 1
     )[0]
     sta_add_req_layout = wifi_fw.split(
-        "MeStaAddReqPayload {.packed.} = object", 1
+        "MeStaAddReqPayload {.wifiWordLayout.} = object", 1
     )[1].split("MeRcSetRateReqPayload {.packed.} = object", 1)[0]
     sta_add_cfm_layout = wifi_fw.split(
         "MeStaAddCfmPayload {.packed.} = object", 1
@@ -18759,7 +18704,7 @@ def test_wifi_me_sta_add_request_translates_vendor_wire_layout():
         "doAssert MeStaAddCfmPayloadSize == 2'u32",
         "doAssert offsetof(MeStaAddCfmPayload, staIdx) == 0",
         "doAssert offsetof(MeStaAddCfmPayload, status) == 1",
-        "MeStaAddReqPayload {.packed.} = object",
+        "MeStaAddReqPayload {.wifiWordLayout.} = object",
         "doAssert MeStaAddReqPayloadSize == 88'u32",
         "supportedRatesCapBlockPadding*: uint8",
         "htCapabilities*: array[32, uint8]",
@@ -18834,7 +18779,7 @@ def test_wifi_me_config_request_uses_semantic_layout_padding():
     )[0]
     me_config_layout = wifi_fw.split(
         "MeConfigReqPayload {.packed.} = object", 1
-    )[1].split("MeStaAddReqPayload {.packed.} = object", 1)[0]
+    )[1].split("MeStaAddReqPayload {.wifiWordLayout.} = object", 1)[0]
     status4_layout = wifi_fw.split(
         "Status4CfmPayload {.packed.} = object", 1
     )[1].split("SmDisconnectIndPayload {.packed.} = object", 1)[0]
@@ -18880,7 +18825,7 @@ def test_wifi_rxu_pn_check_uses_typed_replay_counters():
         "proc rxu_cntrl_desc_prepare*", 1
     )[0]
     key_slot_layout = wifi_fw.split(
-        "VifKeySlotView {.packed.} = object", 1
+        "VifKeySlotView {.wifiWordLayout.} = object", 1
     )[1].split("RxMicWordsView {.packed.} = object", 1)[0]
     key_replay_layout = wifi_fw.split(
         "KeyReplayCounterView {.packed.} = object", 1
@@ -18893,7 +18838,7 @@ def test_wifi_rxu_pn_check_uses_typed_replay_counters():
         "KeyReplayCounterView {.packed.} = object",
         "bitmap*: array[2, uint32]",
         "ReplayCounterStateView = KeyReplayCounterView",
-        "VifKeySlotView {.packed.} = object",
+        "VifKeySlotView {.wifiWordLayout.} = object",
         "replayCounters*: array[8, KeyReplayCounterView]",
         "cipherType*: uint8",
         "hasRxPn*: uint8",
@@ -18955,7 +18900,7 @@ def test_wifi_rxu_pn_check_uses_typed_replay_counters():
 def test_wifi_rx_michael_mic_read_uses_typed_word_overlay():
     wifi_fw = wifi_fw_policy_source()
 
-    body = wifi_fw.rsplit("proc rxu_cntrl_frame_handle*", 1)[1].split(
+    body = wifi_fw.rsplit("proc rxuDispatchMpdu(", 1)[1].split(
         "proc rxu_swdesc_upload_evt*", 1
     )[0]
 
@@ -19058,7 +19003,7 @@ def test_wifi_tx_trigger_dma_status_write_uses_typed_thd_overlay():
     )[0]
 
     for expected in [
-        "HostTxHwDescView {.packed.} = object",
+        "HostTxHwDescView {.wifiWordLayout.} = object",
         "status*: uint32",
         "secondaryTxHwDescPtr*: uint32",
         "doAssert offsetof(HostTxHwDescView, status) == 16",
@@ -19173,7 +19118,7 @@ def test_wifi_rxu_mgt_ie_start_uses_typed_tail_overlay():
         ),
         (
             "RxUploadDmaArrayView {.packed.} = object",
-            "RxlSubmittedDescView {.packed.} = object",
+            "RxlSubmittedDescView {.wifiWordLayout.} = object",
             ["reserved16*: array[16, uint8]", "bufferAddrLengthPadding*"],
         ),
         (
@@ -19249,9 +19194,7 @@ def test_wifi_beacon_ie_body_uses_typed_tail_overlay():
 def test_wifi_scanu_directed_result_uses_vif_ht_overlay():
     wifi_fw = wifi_fw_policy_source()
 
-    body = wifi_fw.rsplit("proc scanu_frame_handler*", 1)[1].split(
-        "proc bl_hw_rxhdr_get_status*", 1
-    )[0]
+    body = nim_procedure(wifi_fw, "scanuConfigureDirected")
 
     for expected in [
         "doAssert offsetof(VifHtCapabilitiesOverlay, capInfo) == 0",
@@ -19275,9 +19218,7 @@ def test_wifi_scanu_directed_result_uses_vif_ht_overlay():
 def test_wifi_sa_query_tx_uses_typed_overlays():
     wifi_fw = wifi_fw_policy_source()
 
-    tx_body = wifi_fw.rsplit("proc sm_send_sa_query*", 1)[1].split(
-        "proc sm_sa_query_handler*", 1
-    )[0]
+    tx_body = nim_procedure(wifi_fw, "smTrySubmitSaQuery")
     rx_body = wifi_fw.rsplit("proc sm_sa_query_handler*", 1)[1].split(
         "proc sm_issue_sa_query_request*", 1
     )[0]
@@ -19287,13 +19228,12 @@ def test_wifi_sa_query_tx_uses_typed_overlays():
         "doAssert sizeof(SaQueryActionBodyView) == 4",
         "template saQueryActionBodyAt(p: pointer): ptr SaQueryActionBodyView",
         "let vif = vifChannelForIdx(vifIdx)",
-        "let link = hostTxLinkDescAt(desc.bufDesc)",
+        "let link = hostTxLinkDescAt(linkPtr)",
         "let hdr = hostTxDataHeader(desc)",
         "hdr.frameControl = 0x00D0'u16",
         "hdr.duration = 0",
-        "c_memcpy(addr hdr.addr1[0], addr sta.macAddr[0], 6.csize_t)",
-        "c_memcpy(addr hdr.addr2[0], addr vif.macAddr[0], 6.csize_t)",
-        "c_memcpy(addr hdr.addr3[0], addr sta.macAddr[0], 6.csize_t)",
+        "copyTxMacHeaderAddresses(hdr,\n"
+        "    addr sta.macAddr[0], addr vif.macAddr[0], addr sta.macAddr[0])",
         "hdr.seqCtrl = txl_get_seq_ctrl()",
         "let body = saQueryActionBodyAt(addr link.macHeader[bodyOff])",
         "body.category = 8",
@@ -19596,9 +19536,8 @@ def test_wifi_apm_send_mlme_uses_typed_frame_overlays():
         "let hdr = hostTxDataHeader(desc)",
         "hdr.frameControl = frameType",
         "hdr.duration = 0",
-        "c_memcpy(addr hdr.addr1[0], destAddr, 6.csize_t)",
-        "c_memcpy(addr hdr.addr2[0], addr vif.macAddr[0], 6.csize_t)",
-        "c_memcpy(addr hdr.addr3[0], addr vif.macAddr[0], 6.csize_t)",
+        "copyTxMacHeaderAddresses(hdr,\n"
+        "    addr destination[0], addr vif.macAddr[0], addr vif.macAddr[0])",
         "hdr.seqCtrl = seqField",
         "let bodyBuf = cast[pointer](addr link.macHeader[sizeof(MacDataFrameHeaderView)])",
         "let txDesc = hostTxHwDescAt(desc.hwDesc)",
@@ -19631,8 +19570,8 @@ def test_wifi_ap_auth_disassoc_handlers_use_typed_vif_overlays():
         "{.emit: \"__attribute__((optimize(\\\"crossjumping\\\"))) void apm_assoc_req_handler",
         1,
     )[0]
-    disassoc_body = wifi_fw.rsplit("proc apm_disassoc_handler*", 1)[1].split(
-        "proc apm_beacon_handler*", 1
+    disassoc_body = wifi_fw.rsplit("proc apmHandlePeerDisconnect(", 1)[1].split(
+        "proc apm_deauth_handler*", 1
     )[0]
 
     for expected in [
@@ -19663,7 +19602,7 @@ def test_wifi_ap_auth_disassoc_handlers_use_typed_vif_overlays():
 
 def test_wifi_ap_assoc_handler_uses_typed_vif_ap_config_overlay():
     wifi_fw = wifi_fw_policy_source()
-    body = wifi_fw.rsplit("proc apm_assoc_req_handler*", 1)[1].split("proc apm_deauth_handler*", 1)[0]
+    body = wifi_fw.rsplit("proc apm_assoc_req_handler*", 1)[1].split("proc apmHandlePeerDisconnect(", 1)[0]
     for expected in [
         "let vif = vifChannelForIdx(vifIdx)",
         "let apSsid = vifApProbeSsid(vif)",
@@ -19967,17 +19906,17 @@ def test_wifi_ipc_host_tx_queue_uses_typed_overlays():
         ROOT / "src/bl808/wifi/ipc_host/tx_shared.nim"
     ).read_text()
     shared_msg_layout = wifi_fw.split(
-        "IpcSharedMsgView {.packed.} = object", 1
+        "IpcSharedMsgView {.wifiWordLayout.} = object", 1
     )[1].split("IpcPayloadWordStreamView = UncheckedArray[uint32]", 1)[0]
     shared_env_layout = wifi_fw.split(
-        "IpcSharedEnvView {.packed.} = object", 1
-    )[1].split("IpcEmbEnvView {.packed.} = object", 1)[0]
+        "IpcSharedEnvView {.wifiWordLayout.} = object", 1
+    )[1].split("IpcEmbEnvView {.wifiWordLayout.} = object", 1)[0]
     emb_env_layout = wifi_fw.split(
-        "IpcEmbEnvView {.packed.} = object", 1
-    )[1].split("IpcHostTxWrapperView {.packed.} = object", 1)[0]
+        "IpcEmbEnvView {.wifiWordLayout.} = object", 1
+    )[1].split("IpcHostTxWrapperView {.wifiWordLayout.} = object", 1)[0]
     wrapper_layout = wifi_fw.split(
-        "IpcHostTxWrapperView {.packed.} = object", 1
-    )[1].split("IpcTxAcDescView {.packed.} = object", 1)[0]
+        "IpcHostTxWrapperView {.wifiWordLayout.} = object", 1
+    )[1].split("IpcTxAcDescView {.wifiWordLayout.} = object", 1)[0]
 
     for expected in [
         "sharedMsgBaseToHeaderPadding*: array[4, uint8]",
@@ -20017,6 +19956,9 @@ def test_wifi_ipc_host_tx_queue_uses_typed_overlays():
         "proc ipc_host_enable_irq*", 1
     )[0]
     host_init_body = ipc_host_init.split("proc ipc_host_init*", 1)[1]
+    host_txbuf_scan = ipc_host_tx_shared.split("proc txFreePacket(", 1)[1].split(
+        "proc ipc_host_txbuf_get*", 1
+    )[0]
     host_txbuf_body = ipc_host_tx_shared.split("proc ipc_host_txbuf_get*", 1)[1].split(
         "proc ipc_host_txbuf_free*", 1
     )[0]
@@ -20039,7 +19981,8 @@ def test_wifi_ipc_host_tx_queue_uses_typed_overlays():
         assert expected in tx_evt_body
 
     for expected in [
-        "let wrapper = ipcHostTxWrapperFromDesc(hostTxDescAt(desc))",
+        "let hostDesc = hostTxDescAt(desc)",
+        "let wrapper = ipcHostTxWrapperFromDesc(hostDesc)",
         "let env = ipcEmbEnvView()",
         "utils_list_push_back(env.hostTxCfmList, addr wrapper.link)",
     ]:
@@ -20052,11 +19995,12 @@ def test_wifi_ipc_host_tx_queue_uses_typed_overlays():
         assert expected in dbg_body
 
     for expected, body in [
-        ("for txBufferSlotIndex in 0'u ..< NxTxDescCnt.uint:", host_txbuf_body),
-        ("ptrAt(txbuf, txBufferSlotIndex * SharedTxbufSize)", host_txbuf_body),
-        ("for sharedTxDescIndex in 0'u ..< NxTxDescCnt.uint:", host_init_body),
+        ("for txBufferSlotIndex in 0'u ..< NxTxDescCnt.uint:", host_txbuf_scan),
+        ("ptrAt(txbuf, txBufferSlotIndex * SharedTxbufSize)", host_txbuf_scan),
+        ("result = txFreePacket(txbuf)", host_txbuf_body),
+        ("for index in 0'u ..< NxTxDescCnt.uint:", host_init_body),
         (
-            "SharedTxdesc0Off + sharedTxDescIndex * SharedTxdescHostSize",
+            "SharedTxdesc0Off + index * SharedTxdescHostSize",
             host_init_body,
         ),
         ("for txCfmQueueIndex in 0 ..< IpcTxQueueCnt:", host_irq_body),
@@ -20087,8 +20031,8 @@ def test_wifi_ipc_host_tx_queue_uses_typed_overlays():
         assert forbidden not in dbg_body
 
     for forbidden, body in [
-        ("for i in 0'u ..< NxTxDescCnt.uint:", host_txbuf_body),
-        ("ptrAt(txbuf, i * SharedTxbufSize)", host_txbuf_body),
+        ("for i in 0'u ..< NxTxDescCnt.uint:", host_txbuf_scan),
+        ("ptrAt(txbuf, i * SharedTxbufSize)", host_txbuf_scan),
         ("for i in 0'u ..< NxTxDescCnt.uint:", host_init_body),
         ("SharedTxdesc0Off + i * SharedTxdescHostSize", host_init_body),
         ("for i in 0 ..< IpcTxQueueCnt:", host_irq_body),
@@ -20367,11 +20311,11 @@ def test_wifi_scan_ssid_selection_has_typed_cache_fallback():
 
     helper_body = "\n".join(
         nim_procedure(scan_source, name)
-        for name in ["scanuCachedSsidFor", "scanuCacheSsid",
+        for name in ["scanuResultSlotIndex", "scanuCachedSsidFor", "scanuCacheSsid",
                      "scanuCachedSsidMatches", "scanuCachedSsidMeta"]
     )
     probe_body = nim_procedure(scan_source, "scan_probe_req_tx")
-    frame_body = nim_procedure(scan_source, "scanu_frame_handler")
+    frame_body = nim_procedure(scan_source, "scanuReceiveFrame")
     publish_body = nim_procedure(scan_source, "scanuPublishFrameResult")
     bssid_filter_body = nim_procedure(scan_source, "scanuFrameMatchesBssid")
     scan_done_body = nim_procedure(
@@ -20410,11 +20354,11 @@ def test_wifi_scan_ssid_selection_has_typed_cache_fallback():
         assert expected in wifi_fw
 
     for expected in [
-        "for ssidCacheSlotIndex in 0 ..< SCANU_MAX_RESULT_ENTRIES:",
-        "if (addr scanu_env.entries[ssidCacheSlotIndex]) == scanResultEntry:",
-        "return addr scanuCachedSsids[ssidCacheSlotIndex]",
-        "for ssidByteIndex in 0 ..< cached.length.int:",
-        "cached.ssidBytes[ssidByteIndex] = ssid.ssidBytes[ssidByteIndex]",
+        "let offset = cast[uint](entry) - cast[uint](addr scanu_env.entries[0])",
+        "if offset >= sizeof(scanu_env.entries).uint or offset mod stride != 0:",
+        "let index = scanuResultSlotIndex(scanResultEntry)",
+        "return addr scanuCachedSsids[index]",
+        "c_memcpy(addr cached.ssidBytes[0], addr ssid.ssidBytes[0], cached.length.csize_t)",
         "proc scanuCacheSsid(scanResultEntry: ptr ScanuResultEntry;",
         "proc scanuCachedSsidMatches(scanResultEntry: ptr ScanuResultEntry;",
         "proc scanuCachedSsidMeta(scanResultEntry: ptr ScanuResultEntry)",
@@ -20515,14 +20459,14 @@ def test_wifi_scan_ssid_selection_has_typed_cache_fallback():
         "let scanResultEntry = addr scanu_env.entries[scanResultSlotIndex]"
         in detach_body
     )
-    assert "scanuClearCachedSsid(scanResultEntry)" in detach_body
+    assert "scanuClearEntryCaches(scanResultSlotIndex)" in detach_body
     assert "scanResultEntry.valid = 0" in detach_body
     assert "scanResultEntry.rssi = -128'i8" in detach_body
     assert "scanResultEntry.cachedRxuMgtInd = nil" in detach_body
     assert "ke_msg_free" not in detach_body
     assert "let retired = scanuDetachCachedScanResults()" in clear_body
     assert "ke_msg_free_payload(frame)" in clear_body
-    assert "scanuClearCachedSsid(e)" not in clear_body
+    assert "scanuClearEntryCaches" not in clear_body
     assert "let e = addr scanu_env.entries[i]" not in clear_body
     assert "for i in 0 ..< SCANU_MAX_RESULT_ENTRIES:" not in clear_body
     assert "var bestScanResultEntry: ptr ScanuResultEntry = nil" in prune_body
@@ -20566,7 +20510,7 @@ def test_wifi_scan_ssid_selection_has_typed_cache_fallback():
 
 def test_wifi_transition_mode_prefers_sae_when_pmf_is_available():
     frame_body = nim_procedure(
-        (ROOT / "src/bl808/wifi/fw/scan_station_ap_me.nim").read_text(), "scanu_frame_handler"
+        (ROOT / "src/bl808/wifi/fw/scan_station_ap_me.nim").read_text(), "scanuConfigureDirected"
     )
     selection_body = nim_procedure(
         (ROOT / "src/bl808/wifi/fw/rsn_parse.nim").read_text(), "wifiPreferredKeyMgmtFromMask"
@@ -20760,7 +20704,7 @@ def test_wifi_wpa_wps_callbacks_use_typed_overlays():
     wifi_fw = wifi_fw_policy_source()
 
     for expected in [
-        "WpsCallbacksView {.packed.} = object",
+        "WpsCallbacksView {.wifiWordLayout.} = object",
         "resultPadding*: array[2, uint8]",
         "ssidLenPadding*: array[3, uint8]",
         "callbackScratchTail*: array[112, uint8]",
@@ -20803,7 +20747,7 @@ def test_wifi_wpa_wps_callbacks_use_typed_overlays():
         "scanNotifyVendorBytePadding*: array[3, uint8]",
         "parserScratchTail*: array[96, uint8]",
         "doAssert offsetof(WpaParsedInfoView, scanNotifyVendorByte) == 28",
-        "WpaScanSecurityNotifyView {.packed.} = object",
+        "WpaScanSecurityNotifyView {.wifiWordLayout.} = object",
         "vifIdxPadding*: uint8",
         "bssidTailPadding*: array[38, uint8]",
         "cipherPadding*: uint8",
@@ -20855,7 +20799,7 @@ def test_wifi_wpa_beacon_register_param_uses_typed_overlay():
     )[0]
 
     for expected in [
-        "WpaBeaconRegisterParamView {.packed.} = object",
+        "WpaBeaconRegisterParamView {.wifiWordLayout.} = object",
         "vifIdx*: uint8",
         "bssid*: array[6, uint8]",
         "bssidTailPadding*: uint8",
@@ -20909,7 +20853,7 @@ def test_wifi_wpa_key_write_param_uses_typed_overlay():
     )[0]
 
     for expected in [
-        "WpaKeyWriteParamView {.packed.} = object",
+        "WpaKeyWriteParamView {.wifiWordLayout.} = object",
         "vifIdx*: uint8",
         "staIdx*: uint8",
         "stationIndexPadding*: array[14, uint8]",
@@ -20932,15 +20876,15 @@ def test_wifi_wpa_key_write_param_uses_typed_overlay():
         assert expected in wifi_fw
 
     for expected in [
-        "plan.wpa.vifIdx = vif.vifIdx",
-        "keys.wpa.staIdx = staIdx",
-        "plan.wpa.keyDataLen = ssidLength.uint32",
-        "plan.wpa.quickConn = quickConn",
+        "plan.payload.wpa.vifIdx = vif.vifIdx",
+        "keys.payload.wpa.staIdx = staIdx",
+        "plan.payload.wpa.keyDataLen = ssidLength.uint32",
+        "plan.payload.wpa.quickConn = quickConn",
         "if ssidLength > 32:",
-        "plan.wpa.keyMaterial[i] = vif.supportedRatesLong[i + 1]",
-        "plan.wpa.ssid[i] = credentials.keyString[i]",
-        "payloadLength - pmkOffset < plan.wpa.ssid.len.uint32",
-        "cast[proc(param: pointer) {.cdecl.}](keys.callback)(addr keys.wpa)",
+        "c_memcpy(addr plan.payload.wpa.keyMaterial[0], addr vif.supportedRatesLong[1]",
+        "c_memcpy(addr plan.payload.wpa.ssid[0], addr credentials.keyString[0]",
+        "payloadLength - pmkOffset < plan.payload.wpa.ssid.len.uint32",
+        "bl808WpaStaConnectResult(keys.callback, addr keys.payload.wpa)",
     ]:
         assert expected in body
 
@@ -20964,7 +20908,7 @@ def test_wifi_wep_key_write_param_uses_typed_overlay():
     )[0]
 
     for expected in [
-        "WepKeyWriteParamView {.packed.} = object",
+        "WepKeyWriteParamView {.wifiWordLayout.} = object",
         "selector*: uint16",
         "selectorPadding*: array[2, uint8]",
         "keyLen*: uint8",
@@ -20985,17 +20929,17 @@ def test_wifi_wep_key_write_param_uses_typed_overlay():
         assert expected in wifi_fw
 
     for expected in [
-        "plan.wep.instNbr = vif.vifIdx",
-        "plan.wep.selector = 0xFF00",
+        "plan.payload.wep.instNbr = vif.vifIdx",
+        "plan.payload.wep.selector = 0xFF00",
         "keyLength notin [5, 10, 13, 26]",
-        "plan.wep.cipherMode = if keyLength in [13, 26]: 3 else: 0",
-        "plan.wep.keyData[i] = credentials.keyString[i]",
+        "plan.payload.wep.cipherMode = if keyLength in [13, 26]: 3 else: 0",
+        "c_memcpy(addr plan.payload.wep.keyData[0], addr credentials.keyString[0]",
         "let hi = mmKeyHexDigit(credentials.keyString[i * 2])",
         "let lo = mmKeyHexDigit(credentials.keyString[i * 2 + 1])",
         "if hi < 0 or lo < 0:",
-        "plan.wep.keyData[i] = ((hi shl 4) or lo).uint8",
-        "plan.wep.keyLen = (keyLength div 2).uint8",
-        "mm_sec_machwkey_wr(addr keys.wep)",
+        "plan.payload.wep.keyData[i] = ((hi shl 4) or lo).uint8",
+        "plan.payload.wep.keyLen = (keyLength div 2).uint8",
+        "mm_sec_machwkey_wr(addr keys.payload.wep)",
     ]:
         assert expected in body
 
@@ -21099,7 +21043,7 @@ def test_wifi_hsu_michael_exports_are_real_pure_nim_wrappers():
 
     michael_layout = wifi_fw.split(
         "MichaelMicContextView {.packed.} = object", 1
-    )[1].split("StaInfoView {.packed.} = object", 1)[0]
+    )[1].split("StaInfoView {.wifiWordLayout.} = object", 1)[0]
     cmac_shift_body = wifi_fw.split("proc aes_cmac_shift_sub_key*", 1)[1].split(
         "proc mfp_is_robust_frame*", 1
     )[0]
@@ -21259,14 +21203,14 @@ def test_wifi_hsu_michael_exports_are_real_pure_nim_wrappers():
 def test_wifi_tkip_mic_append_matches_vendor_link_scratch_thd_path():
     wifi_fw = wifi_fw_policy_source()
     mic_scratch_layout = wifi_fw.split(
-        "HostTxMicScratchView {.packed.} = object", 1
+        "HostTxMicScratchView {.wifiWordLayout.} = object", 1
     )[1].split("CfgApiElementEntryView {.packed.} = object", 1)[0]
     body = wifi_fw.rsplit("proc txu_cntrl_tkip_mic_append*", 1)[1].split(
         "proc txu_cntrl_protect_mgmt_frame*", 1
     )[0]
 
     for expected in [
-        "HostTxMicScratchView {.packed.} = object",
+        "HostTxMicScratchView {.wifiWordLayout.} = object",
         "initialLeftWord*: uint32",
         "micInputCursor*: pointer",
         "micInputEnd*: pointer",
@@ -21476,7 +21420,7 @@ def test_wifi_mm_rx_upload_flags_are_named_by_effect():
         "proc rxu_mgt_frame_check*", 1
     )[0]
     mm_env_layout = wifi_fw.split(
-        "MmEnvView {.packed.} = object", 1
+        "MmEnvView {.wifiWordLayout.} = object", 1
     )[1].split("MmWmmParameterSourceView {.packed.} = object", 1)[0]
     mm_bcn_layout = wifi_fw.split(
         "MmBcnEnvView {.packed.} = object", 1

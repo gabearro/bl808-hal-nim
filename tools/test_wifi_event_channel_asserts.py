@@ -7,7 +7,7 @@ import pytest
 
 from test_wifi_auth_frames import layouts
 from test_wifi_completion_reentry import host_source
-from test_wifi_disconnect_tx import FW, procedure
+from test_wifi_disconnect_tx import FAKE_EVENT_DISPATCH, FW, procedure
 from test_wifi_message_allocation import run_program
 
 
@@ -18,7 +18,7 @@ var
   keEvtHandlers: array[KE_EVT_MAX, tuple[handler, param: pointer]]
   assertions: seq[cint]
   calls: seq[pointer]
-  onAssert: proc()
+  onAssert: proc() {.raises: [].}
 template keEnvEventField(): ptr uint32 = cast[ptr uint32](addr ke_env[0])
 template keEvtField: untyped = keEnvEventField()[]
 proc assert_err(condition, file: cstring; line: cint) =
@@ -37,6 +37,7 @@ proc setup() =
 
 
 CHANNEL_PLATFORM = r'''
+const NimFwTraceEnabled = true
 const
   MAX_CHAN_CTXT = 3
   MAX_VIFS = 2
@@ -72,7 +73,7 @@ var
   scan: ChanScanPoolOverlay
   assertions: seq[cint]
   actions: seq[string]
-  onAssert: proc()
+  onAssert: proc() {.raises: [].}
   clockValue, clockReads: uint32
   sm_reconn_dominant_flag: uint32
   nimFwDbgChanScanChanMeta, nimFwDbgChanScanChanFreq: uint32
@@ -337,15 +338,40 @@ for operation in 0 .. 5:
 @pytest.mark.parametrize("case", EVENT_CASES)
 def test_event_preconditions(tmp_path: Path, mode: str, case: str) -> None:
     kernel = (FW / "kernel_mac_channel.nim").read_text()
-    code = EVENT_PLATFORM + "".join(procedure(kernel, name) for name in (
+    code = EVENT_PLATFORM + FAKE_EVENT_DISPATCH + "".join(procedure(kernel, name) for name in (
         "eventIndex32", "keDispatchEvent", "ke_evt_schedule"))
     run_program(tmp_path, mode, code + EVENT_CASES[case])
+
+
+def test_firmware_event_indices_and_callback_arguments(tmp_path: Path) -> None:
+    runtime = (FW / "global_state/event_runtime_init.nim").read_text()
+    code = "const KE_EVT_MAX = 26\nvar seen: seq[tuple[handler, arg: int]]\n"
+    plain = ["bl_reset_evt", "mm_timer_schedule", "ke_timer_schedule", "ipc_emb_msg_evt",
+             "ke_task_schedule", "mm_hw_idle_evt", "mm_tbtt_evt", "mm_tbtt_evt",
+             "rxu_swdesc_upload_evt", "rxl_dma_evt", "rxu_cntrl_evt", "rxl_cntrl_evt",
+             "txl_frame_evt"]
+    for handler in dict.fromkeys(plain):
+        code += f"proc {handler}() {{.cdecl.}} = seen.add(({plain.index(handler)}, 0))\n"
+    code += """
+proc txl_cfm_evt(ac: uint8) {.cdecl.} = seen.add((13, ac.int))
+proc ipc_emb_tx_evt(ac: uint32) {.cdecl.} = seen.add((18, ac.int))
+proc bl_event_handle(event: uint32) {.cdecl.} = seen.add((23, event.int))
+proc bl_fw_statistic_dump() {.cdecl.} = seen.add((25, 0))
+"""
+    code += runtime.split("var wifiFwRuntimeInited", 1)[0]
+    code += "\nfor index in 0'u32 .. 25'u32: doAssert keInvokeEvent(index)\n"
+    code += "for index in 26'u32 .. 31'u32: doAssert not keInvokeEvent(index)\n"
+    expected = [(plain.index(handler), 0) for handler in plain]
+    expected += [(13, ac) for ac in range(4, -1, -1)]
+    expected += [(18, ac) for ac in range(4, -1, -1)]
+    expected += [(23, 1), (23, 0), (25, 0)]
+    run_program(tmp_path, "firmware", code + f"doAssert seen == @{expected}\n")
 
 
 @pytest.mark.parametrize("mode", ["checked", "firmware"])
 def test_event_field_uses_ke_env(tmp_path: Path, mode: str) -> None:
     kernel = (FW / "kernel_mac_channel.nim").read_text()
-    code = EVENT_PLATFORM + r'''
+    code = EVENT_PLATFORM + FAKE_EVENT_DISPATCH + r'''
 var interrupts = true
 proc irqSave(): uint32 =
   result = if interrupts: 8'u32 else: 0'u32
@@ -380,7 +406,7 @@ def test_confirmation_event_rejection(tmp_path: Path, mode: str) -> None:
     code = host_source()
     code = code.replace(procedure(code, "assert_err"), r'''
 var assertionDetails: seq[tuple[condition, file: string; line: cint]]
-var onAssert: proc()
+var onAssert: proc() {.raises: [].}
 proc assert_err(condition, file: cstring; line: cint) =
   assertionDetails.add(($condition, $file, line))
   if onAssert != nil: onAssert()
@@ -417,8 +443,10 @@ def test_tx_assertion_provenance() -> None:
         "txl_cfm_evt": 'assert_err("ke_evt_get() & evt_bit", "module", 346)',
         "txl_cntrl_halt_ac": 'assert_err("0", "module", 0x700)',
         "txl_transmit_trigger": 'assert_err("access_category < NX_TXQ_CNT", "module", 0x86C)',
-        "txl_frame_push": 'assert_err("(thd->datastartptr & 0x01) == 0", "module", 316)',
-        "txl_frame_try_push_force": 'assert_err("(thd->datastartptr & 0x01) == 0", "module", 367)',
+        "txlFramePushPrepared": 'assert_err("(thd->datastartptr & 0x01) == 0", "module", line)',
     }
     for name, diagnostic in expected.items():
         assert diagnostic in procedure(tx, name)
+    assert "txlFramePushPrepared(param, ac, nil)" in procedure(tx, "txl_frame_push")
+    assert "txlFramePushPrepared(param, ac, nil, force = true)" in procedure(tx, "txl_frame_try_push_force")
+    assert "let line = if force: 367.cint else: 316.cint" in procedure(tx, "txlFramePushPrepared")

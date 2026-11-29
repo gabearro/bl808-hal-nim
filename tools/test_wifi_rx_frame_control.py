@@ -147,8 +147,9 @@ for base in [0x00D0'u16, 0x00D4, 0x00A4, 0x0008, 0x0388, 0x8388, 0x40D0]:
 for fc in [0x00D0'u16, 0x80D0, 0x00D4, 0x00A4,
            0x0008, 0x0108, 0x0208, 0x0308, 0x0388, 0x8388]:
   reset(fc, rxMacHeaderLen(fc).uint16 + 40)
-  var header: ptr RxSwDescView
-  doAssert rxAdmitMpdu(rxSwTableDescAt(0), header) == rxFrameReady
+  let descriptor = rxSwTableDescAt(0)
+  var admitted: RxFrameIdentity
+  doAssert rxAdmitMpdu(descriptor, rxUploadGeneration(descriptor), admitted) == rxFrameReady
   dispatch()
   doAssert powerCalls == 1 and clockCalls == 1 and upperCalls == 1
   doAssert freed == 1 and recovered == 0 and interrupts

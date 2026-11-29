@@ -22,41 +22,42 @@ var nimFwDbgPayTxDma* {.wifiCtrl, exportc: "nimfw_dbg_pay_tx_dma".}: uint32
 var nimFwDbgPayTxCurrent* {.wifiCtrl, exportc: "nimfw_dbg_pay_tx_current".}: uint32
 var nimFwDbgPayTxThd* {.wifiCtrl, exportc: "nimfw_dbg_pay_tx_thd".}: uint32
 var nimFwDbgPayTxHead* {.wifiCtrl, exportc: "nimfw_dbg_pay_tx_head".}: uint32
-var nimFwDbgProbePayMeta* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_meta".}: uint32
-var nimFwDbgProbePayDesc* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_desc".}: uint32
-var nimFwDbgProbePayLink* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_link".}: uint32
-var nimFwDbgProbePayHw* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw".}: uint32
-var nimFwDbgProbePayThd* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_thd".}: uint32
-var nimFwDbgProbePayLen* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_len".}: uint32
-var nimFwDbgProbePayHwConfirmDescPtr* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw0".}: uint32
-var nimFwDbgProbePayHwMagic* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw1".}: uint32
-var nimFwDbgProbePayHwSecondaryDescPtr* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw2".}: uint32
-var nimFwDbgProbePayHwSecondaryStatusPadding* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw3".}: uint32
-var nimFwDbgProbePayLinkHeaderLen* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_link0".}: uint32
-var nimFwDbgProbePayLinkTxControlXor* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_link1".}: uint32
-var nimFwDbgProbePayHwStart* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_start".}: uint32
-var nimFwDbgProbePayHwEnd* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_end".}: uint32
-var nimFwDbgProbePayHwFrameLen* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_frame_len".}: uint32
-var nimFwDbgProbePayHwStatus* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_status".}: uint32
-var nimFwDbgProbePayHwCtrl* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_ctrl".}: uint32
-var nimFwDbgProbePayHwChain* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_chain".}: uint32
-var nimFwDbgProbePayHwRetryLimitControl* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_retry_limit_control".}: uint32
-var nimFwDbgProbePayHwAckPolicyControl* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_ack_policy_control".}: uint32
-var nimFwDbgProbePayHwCompatRetryLimitControl* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_word36".}: uint32
-var nimFwDbgProbePayHwCompatAckPolicyControl* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_word56".}: uint32
-var nimFwDbgProbePayRaw* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_raw".}: array[96, uint8]
-var nimFwDbgAuthPayMeta* {.wifiCtrl, exportc: "nimfw_dbg_auth_pay_meta".}: uint32
-var nimFwDbgAuthPayLen* {.wifiCtrl, exportc: "nimfw_dbg_auth_pay_len".}: uint32
-var nimFwDbgAuthPayHw0* {.wifiCtrl, exportc: "nimfw_dbg_auth_pay_hw0".}: uint32
-var nimFwDbgAuthPayHw1* {.wifiCtrl, exportc: "nimfw_dbg_auth_pay_hw1".}: uint32
-var nimFwDbgAuthPayHw2* {.wifiCtrl, exportc: "nimfw_dbg_auth_pay_hw2".}: uint32
-var nimFwDbgAuthPayHw3* {.wifiCtrl, exportc: "nimfw_dbg_auth_pay_hw3".}: uint32
-var nimFwDbgAssocPayMeta* {.wifiCtrl, exportc: "nimfw_dbg_assoc_pay_meta".}: uint32
-var nimFwDbgAssocPayLen* {.wifiCtrl, exportc: "nimfw_dbg_assoc_pay_len".}: uint32
-var nimFwDbgAssocPayHw0* {.wifiCtrl, exportc: "nimfw_dbg_assoc_pay_hw0".}: uint32
-var nimFwDbgAssocPayHw1* {.wifiCtrl, exportc: "nimfw_dbg_assoc_pay_hw1".}: uint32
-var nimFwDbgAssocPayHw2* {.wifiCtrl, exportc: "nimfw_dbg_assoc_pay_hw2".}: uint32
-var nimFwDbgAssocPayHw3* {.wifiCtrl, exportc: "nimfw_dbg_assoc_pay_hw3".}: uint32
+when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+  var nimFwDbgProbePayMeta* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_meta".}: uint32
+  var nimFwDbgProbePayDesc* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_desc".}: uint32
+  var nimFwDbgProbePayLink* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_link".}: uint32
+  var nimFwDbgProbePayHw* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw".}: uint32
+  var nimFwDbgProbePayThd* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_thd".}: uint32
+  var nimFwDbgProbePayLen* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_len".}: uint32
+  var nimFwDbgProbePayHwConfirmDescPtr* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw0".}: uint32
+  var nimFwDbgProbePayHwMagic* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw1".}: uint32
+  var nimFwDbgProbePayHwSecondaryDescPtr* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw2".}: uint32
+  var nimFwDbgProbePayHwSecondaryStatusPadding* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw3".}: uint32
+  var nimFwDbgProbePayLinkHeaderLen* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_link0".}: uint32
+  var nimFwDbgProbePayLinkTxControlXor* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_link1".}: uint32
+  var nimFwDbgProbePayHwStart* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_start".}: uint32
+  var nimFwDbgProbePayHwEnd* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_end".}: uint32
+  var nimFwDbgProbePayHwFrameLen* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_frame_len".}: uint32
+  var nimFwDbgProbePayHwStatus* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_status".}: uint32
+  var nimFwDbgProbePayHwCtrl* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_ctrl".}: uint32
+  var nimFwDbgProbePayHwChain* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_chain".}: uint32
+  var nimFwDbgProbePayHwRetryLimitControl* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_retry_limit_control".}: uint32
+  var nimFwDbgProbePayHwAckPolicyControl* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_ack_policy_control".}: uint32
+  var nimFwDbgProbePayHwCompatRetryLimitControl* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_word36".}: uint32
+  var nimFwDbgProbePayHwCompatAckPolicyControl* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_hw_word56".}: uint32
+  var nimFwDbgProbePayRaw* {.wifiCtrl, exportc: "nimfw_dbg_probe_pay_raw".}: array[96, uint8]
+  var nimFwDbgAuthPayMeta* {.wifiCtrl, exportc: "nimfw_dbg_auth_pay_meta".}: uint32
+  var nimFwDbgAuthPayLen* {.wifiCtrl, exportc: "nimfw_dbg_auth_pay_len".}: uint32
+  var nimFwDbgAuthPayHw0* {.wifiCtrl, exportc: "nimfw_dbg_auth_pay_hw0".}: uint32
+  var nimFwDbgAuthPayHw1* {.wifiCtrl, exportc: "nimfw_dbg_auth_pay_hw1".}: uint32
+  var nimFwDbgAuthPayHw2* {.wifiCtrl, exportc: "nimfw_dbg_auth_pay_hw2".}: uint32
+  var nimFwDbgAuthPayHw3* {.wifiCtrl, exportc: "nimfw_dbg_auth_pay_hw3".}: uint32
+  var nimFwDbgAssocPayMeta* {.wifiCtrl, exportc: "nimfw_dbg_assoc_pay_meta".}: uint32
+  var nimFwDbgAssocPayLen* {.wifiCtrl, exportc: "nimfw_dbg_assoc_pay_len".}: uint32
+  var nimFwDbgAssocPayHw0* {.wifiCtrl, exportc: "nimfw_dbg_assoc_pay_hw0".}: uint32
+  var nimFwDbgAssocPayHw1* {.wifiCtrl, exportc: "nimfw_dbg_assoc_pay_hw1".}: uint32
+  var nimFwDbgAssocPayHw2* {.wifiCtrl, exportc: "nimfw_dbg_assoc_pay_hw2".}: uint32
+  var nimFwDbgAssocPayHw3* {.wifiCtrl, exportc: "nimfw_dbg_assoc_pay_hw3".}: uint32
 var nimFwDbgProbeIeLen* {.wifiCtrl, exportc: "nimfw_dbg_probe_ie_len".}: uint32
 var nimFwDbgProbeIeRaw* {.wifiCtrl, exportc: "nimfw_dbg_probe_ie_raw".}: array[64, uint8]
 var nimFwDbgTxTrigEntry*    {.wifiCtrl, exportc: "nimfw_dbg_txtrig_entry".}: uint32
@@ -162,46 +163,47 @@ var nimFwDbgMacTimingF8* {.wifiCtrl, exportc: "nimfw_dbg_mac_timing_f8".}: uint3
 var nimFwDbgMacTiming104* {.wifiCtrl, exportc: "nimfw_dbg_mac_timing_104".}: uint32
 var nimFwDbgScanStartPhyRaw* {.wifiCtrl, exportc: "nimfw_dbg_scan_start_phy_raw".}: array[4, uint32]
 var nimFwDbgScanEndPhyRaw* {.wifiCtrl, exportc: "nimfw_dbg_scan_end_phy_raw".}: array[4, uint32]
-const NimFwDbgRfPhyTraceLen {.intdefine.} = 8
-var nimFwDbgRfPhyTraceCount* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_count".}: uint32
-var nimFwDbgRfPhyTracePhase* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_phase".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceDevice* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_device".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceChanMeta* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_chan_meta".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceChanFreq* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_chan_freq".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf70* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf70".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf74* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf74".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf2c* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf2c".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf04* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf04".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf34* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf34".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf40* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf40".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf4c* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf4c".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf88* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf88".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf90* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf90".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRfa0* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rfa0".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRfa4* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rfa4".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRfbc* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rfbc".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRfd0* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rfd0".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf80* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf80".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf84* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf84".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf8c* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf8c".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRfb4* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rfb4".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf1600* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf1600".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf1614* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf1614".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf1618* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf1618".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf162c* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf162c".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf1680* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf1680".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRf113c* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf113c".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTracePhy820* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_phy820".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTracePhy824* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_phy824".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTracePhy830* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_phy830".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTracePhy874* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_phy874".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceRxCtrl* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rxctrl".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceIrqRaw* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_irqraw".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceGenRaw* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_genraw".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceHd* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_hd".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTracePd* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_pd".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceHwHd* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_hwhd".}: array[NimFwDbgRfPhyTraceLen, uint32]
-var nimFwDbgRfPhyTraceHwPd* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_hwpd".}: array[NimFwDbgRfPhyTraceLen, uint32]
+when defined(bl808WifiRfTraceHistory):
+  const NimFwDbgRfPhyTraceLen {.intdefine.} = 8
+  var nimFwDbgRfPhyTraceCount* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_count".}: uint32
+  var nimFwDbgRfPhyTracePhase* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_phase".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceDevice* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_device".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceChanMeta* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_chan_meta".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceChanFreq* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_chan_freq".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf70* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf70".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf74* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf74".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf2c* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf2c".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf04* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf04".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf34* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf34".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf40* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf40".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf4c* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf4c".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf88* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf88".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf90* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf90".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRfa0* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rfa0".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRfa4* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rfa4".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRfbc* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rfbc".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRfd0* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rfd0".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf80* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf80".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf84* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf84".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf8c* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf8c".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRfb4* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rfb4".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf1600* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf1600".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf1614* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf1614".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf1618* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf1618".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf162c* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf162c".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf1680* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf1680".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRf113c* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rf113c".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTracePhy820* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_phy820".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTracePhy824* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_phy824".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTracePhy830* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_phy830".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTracePhy874* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_phy874".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceRxCtrl* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_rxctrl".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceIrqRaw* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_irqraw".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceGenRaw* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_genraw".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceHd* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_hd".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTracePd* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_pd".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceHwHd* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_hwhd".}: array[NimFwDbgRfPhyTraceLen, uint32]
+  var nimFwDbgRfPhyTraceHwPd* {.wifiCtrl, exportc: "nimfw_dbg_rf_phy_trace_hwpd".}: array[NimFwDbgRfPhyTraceLen, uint32]
 var nimFwDbgRfCalSaveCount* {.wifiCtrl, exportc: "nimfw_dbg_rf_cal_save_count".}: uint32
 var nimFwDbgRfCalRestoreCount* {.wifiCtrl, exportc: "nimfw_dbg_rf_cal_restore_count".}: uint32
 var nimFwDbgRfCalSaveRf88* {.wifiCtrl, exportc: "nimfw_dbg_rf_cal_save_rf88".}: uint32
@@ -273,20 +275,21 @@ var nimFwDbgRxuLastLen* {.wifiCtrl, exportc: "nimfw_dbg_rxu_last_len".}: uint32
 var nimFwDbgRxuAuthSeen* {.wifiCtrl, exportc: "nimfw_dbg_rxu_auth_seen".}: uint32
 var nimFwDbgRxuAuthLast0* {.wifiCtrl, exportc: "nimfw_dbg_rxu_auth_last0".}: uint32
 var nimFwDbgRxuAuthLast1* {.wifiCtrl, exportc: "nimfw_dbg_rxu_auth_last1".}: uint32
-var nimFwDbgRxuSnapLo* {.wifiCtrl, exportc: "nimfw_dbg_rxu_snap_lo".}: uint32
-var nimFwDbgRxuSnapHi* {.wifiCtrl, exportc: "nimfw_dbg_rxu_snap_hi".}: uint32
-var nimFwDbgRxuAssocSnap* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_snap".}: uint32
-var nimFwDbgRxuAssocIp* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_ip".}: uint32
-var nimFwDbgRxuAssocArp* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_arp".}: uint32
-var nimFwDbgRxuAssocOther* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_other".}: uint32
-var nimFwDbgRxuAssocUdp* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_udp".}: uint32
-var nimFwDbgRxuAssocTcp* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_tcp".}: uint32
-var nimFwDbgRxuAssocTcp80* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_tcp80".}: uint32
-var nimFwDbgRxuAssocLastIpProto* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_last_ip_proto".}: uint32
-var nimFwDbgRxuAssocLastTcpPorts* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_last_tcp_ports".}: uint32
-var nimFwDbgRxuAssocLastTcpFlags* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_last_tcp_flags".}: uint32
-var nimFwDbgRxuAssocTcpMeta* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_tcp_meta".}: uint32
-var nimFwDbgRxuAssocTcpRaw* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_tcp_raw".}: array[64, uint8]
+when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+  var nimFwDbgRxuSnapLo* {.wifiCtrl, exportc: "nimfw_dbg_rxu_snap_lo".}: uint32
+  var nimFwDbgRxuSnapHi* {.wifiCtrl, exportc: "nimfw_dbg_rxu_snap_hi".}: uint32
+  var nimFwDbgRxuAssocSnap* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_snap".}: uint32
+  var nimFwDbgRxuAssocIp* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_ip".}: uint32
+  var nimFwDbgRxuAssocArp* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_arp".}: uint32
+  var nimFwDbgRxuAssocOther* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_other".}: uint32
+  var nimFwDbgRxuAssocUdp* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_udp".}: uint32
+  var nimFwDbgRxuAssocTcp* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_tcp".}: uint32
+  var nimFwDbgRxuAssocTcp80* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_tcp80".}: uint32
+  var nimFwDbgRxuAssocLastIpProto* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_last_ip_proto".}: uint32
+  var nimFwDbgRxuAssocLastTcpPorts* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_last_tcp_ports".}: uint32
+  var nimFwDbgRxuAssocLastTcpFlags* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_last_tcp_flags".}: uint32
+  var nimFwDbgRxuAssocTcpMeta* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_tcp_meta".}: uint32
+  var nimFwDbgRxuAssocTcpRaw* {.wifiCtrl, exportc: "nimfw_dbg_rxu_assoc_tcp_raw".}: array[64, uint8]
 var nimFwDbgRxuDropNullFc* {.wifiCtrl, exportc: "nimfw_dbg_rxu_drop_null_fc".}: uint32
 var nimFwDbgRxuDropNullSeq* {.wifiCtrl, exportc: "nimfw_dbg_rxu_drop_null_seq".}: uint32
 var nimFwDbgRxuDropDupFc* {.wifiCtrl, exportc: "nimfw_dbg_rxu_drop_dup_fc".}: uint32
@@ -558,21 +561,22 @@ var nimFwDbgSmRspTimeoutState* {.wifiCtrl, exportc: "nimfw_dbg_sm_rsp_timeout_st
 var nimFwDbgSmRspTimeoutRxCtrl* {.wifiCtrl, exportc: "nimfw_dbg_sm_rsp_timeout_rxctrl".}: uint32
 var nimFwDbgAuthOpenSuccess*  {.wifiCtrl, exportc: "nimfw_dbg_auth_open_success".}: uint32
 var nimFwDbgAssocReqSend*     {.wifiCtrl, exportc: "nimfw_dbg_assoc_req_send".}: uint32
-var nimFwDbgAssocReqMeta*     {.wifiCtrl, exportc: "nimfw_dbg_assoc_req_meta".}: uint32
-var nimFwDbgAssocReqDesc*     {.wifiCtrl, exportc: "nimfw_dbg_assoc_req_desc".}: uint32
-var nimFwDbgAssocReqRaw*      {.wifiCtrl, exportc: "nimfw_dbg_assoc_req_raw".}: array[128, uint8]
-var nimFwDbgAssocCfmPush*     {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_push".}: uint32
-var nimFwDbgAssocCfmFrame*    {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_frame".}: uint32
-var nimFwDbgAssocCfmEvt*      {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_evt".}: uint32
-var nimFwDbgAssocCfmStatus*   {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_status".}: uint32
-var nimFwDbgAssocCfmHwStatus* {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_hw_status".}: uint32
-var nimFwDbgAssocCfmThdFlags* {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_thd_flags".}: uint32
-var nimFwDbgAssocCfmFinalFail16* {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_final_fail16".}: uint32
-var nimFwDbgAssocCfmAckOk23*  {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_ack_ok23".}: uint32
-var nimFwDbgAssocCfmAckFail*  {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_ack_fail".}: uint32
-var nimFwDbgAssocCfmDesc*     {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_desc".}: uint32
-var nimFwDbgAssocCfmMeta*     {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_meta".}: uint32
-var nimFwDbgAssocCfmFc*       {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_fc".}: uint32
+when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+  var nimFwDbgAssocReqMeta*     {.wifiCtrl, exportc: "nimfw_dbg_assoc_req_meta".}: uint32
+  var nimFwDbgAssocReqDesc*     {.wifiCtrl, exportc: "nimfw_dbg_assoc_req_desc".}: uint32
+  var nimFwDbgAssocReqRaw*      {.wifiCtrl, exportc: "nimfw_dbg_assoc_req_raw".}: array[128, uint8]
+  var nimFwDbgAssocCfmPush*     {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_push".}: uint32
+  var nimFwDbgAssocCfmFrame*    {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_frame".}: uint32
+  var nimFwDbgAssocCfmEvt*      {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_evt".}: uint32
+  var nimFwDbgAssocCfmStatus*   {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_status".}: uint32
+  var nimFwDbgAssocCfmHwStatus* {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_hw_status".}: uint32
+  var nimFwDbgAssocCfmThdFlags* {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_thd_flags".}: uint32
+  var nimFwDbgAssocCfmFinalFail16* {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_final_fail16".}: uint32
+  var nimFwDbgAssocCfmAckOk23*  {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_ack_ok23".}: uint32
+  var nimFwDbgAssocCfmAckFail*  {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_ack_fail".}: uint32
+  var nimFwDbgAssocCfmDesc*     {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_desc".}: uint32
+  var nimFwDbgAssocCfmMeta*     {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_meta".}: uint32
+  var nimFwDbgAssocCfmFc*       {.wifiCtrl, exportc: "nimfw_dbg_assoc_cfm_fc".}: uint32
 var nimFwDbgAssocRspStatus*   {.wifiCtrl, exportc: "nimfw_dbg_assoc_rsp_status".}: uint32  # last assoc rsp statusCode
 var nimFwDbgAssocRspCount*    {.wifiCtrl, exportc: "nimfw_dbg_assoc_rsp_count".}: uint32
 var nimFwDbgAssocRspLen*      {.wifiCtrl, exportc: "nimfw_dbg_assoc_rsp_len".}: uint32
@@ -658,7 +662,8 @@ var nimFwDbgDhcpTxLink1* {.wifiCtrl, exportc: "nimfw_dbg_dhcp_tx_link1".}: uint3
 var nimFwDbgDhcpTxThd0* {.wifiCtrl, exportc: "nimfw_dbg_dhcp_tx_thd0".}: uint32
 var nimFwDbgDhcpTxThd1* {.wifiCtrl, exportc: "nimfw_dbg_dhcp_tx_thd1".}: uint32
 var nimFwDbgDhcpTxThd2* {.wifiCtrl, exportc: "nimfw_dbg_dhcp_tx_thd2".}: uint32
-var nimFwDbgDhcpTxLayout* {.wifiCtrl, exportc: "nimfw_dbg_dhcp_tx_layout".}: array[8, uint32]
+when defined(bl808WifiDiagDhcpTxFinalSnapshot):
+  var nimFwDbgDhcpTxLayout* {.wifiCtrl, exportc: "nimfw_dbg_dhcp_tx_layout".}: array[8, uint32]
 var nimFwDbgDhcpTxFinalBreakHits* {.wifiCtrl,
   exportc: "nimfw_dbg_dhcp_tx_final_break_hits".}: uint32
 var nimFwDbgDhcpTxFinalDesc0* {.wifiCtrl, exportc: "nimfw_dbg_dhcp_tx_final_desc0".}: uint32
@@ -692,45 +697,48 @@ var nimFwDbgEapolTxRate2* {.wifiCtrl, exportc: "nimfw_dbg_eapol_tx_rate2".}: uin
 var nimFwDbgEapolTxRate3* {.wifiCtrl, exportc: "nimfw_dbg_eapol_tx_rate3".}: uint32
 var nimFwDbgEapolTxLink0* {.wifiCtrl, exportc: "nimfw_dbg_eapol_tx_link0".}: uint32
 var nimFwDbgEapolTxLink1* {.wifiCtrl, exportc: "nimfw_dbg_eapol_tx_link1".}: uint32
-var nimFwDbgDhcpMacRawLen* {.wifiCtrl, exportc: "nimfw_dbg_dhcp_mac_raw_len".}: uint32
-var nimFwDbgDhcpMacRaw* {.wifiCtrl, exportc: "nimfw_dbg_dhcp_mac_raw".}: array[96, uint8]
+when defined(bl808WifiDiagDhcpTxFinalSnapshot):
+  var nimFwDbgDhcpMacRawLen* {.wifiCtrl, exportc: "nimfw_dbg_dhcp_mac_raw_len".}: uint32
+  var nimFwDbgDhcpMacRaw* {.wifiCtrl, exportc: "nimfw_dbg_dhcp_mac_raw".}: array[96, uint8]
 var nimFwDbgWpaState*      {.wifiCtrl, exportc: "nimfw_dbg_wpa_state".}: uint32  # latest WPA_SM_STATE
 var nimFwDbgWpaTxState*    {.wifiCtrl, exportc: "nimfw_dbg_wpa_tx_state".}: uint32  # WPA state at TX time
 var nimFwDbgWpaRxState*    {.wifiCtrl, exportc: "nimfw_dbg_wpa_rx_state".}: uint32  # WPA state at RX time
 var nimFwDbgWpaPtkInstalled* {.wifiCtrl, exportc: "nimfw_dbg_wpa_ptk_installed".}: uint32
-# Crypto-derivation snapshot for offline verification.
-# Filled by C side at wpa_derive_ptk entry/exit; dumped via UART at end of test.
-var nimFwDbgCryptoCaptured*  {.wifiCtrl, exportc: "nimfw_dbg_crypto_captured".}: uint32
-var nimFwDbgCryptoPmk*       {.wifiCtrl, exportc: "nimfw_dbg_crypto_pmk".}: array[32, uint8]
-var nimFwDbgCryptoOwnAddr*   {.wifiCtrl, exportc: "nimfw_dbg_crypto_own".}: array[6, uint8]
-var nimFwDbgCryptoBssid*     {.wifiCtrl, exportc: "nimfw_dbg_crypto_bssid".}: array[6, uint8]
-var nimFwDbgCryptoSNonce*    {.wifiCtrl, exportc: "nimfw_dbg_crypto_snonce".}: array[32, uint8]
-var nimFwDbgCryptoANonce*    {.wifiCtrl, exportc: "nimfw_dbg_crypto_anonce".}: array[32, uint8]
-var nimFwDbgCryptoKck*       {.wifiCtrl, exportc: "nimfw_dbg_crypto_kck".}: array[16, uint8]
-var nimFwDbgCryptoPmkLen*    {.wifiCtrl, exportc: "nimfw_dbg_crypto_pmk_len".}: uint32
-var nimFwDbgCryptoPtkLen*    {.wifiCtrl, exportc: "nimfw_dbg_crypto_ptk_len".}: uint32
-var nimFwDbgCryptoUseSha256* {.wifiCtrl, exportc: "nimfw_dbg_crypto_sha256".}: uint32
-var nimFwDbgCryptoKeyMgmt*   {.wifiCtrl, exportc: "nimfw_dbg_crypto_keymgmt".}: uint32
-var nimFwDbgCryptoPairwise*  {.wifiCtrl, exportc: "nimfw_dbg_crypto_pairwise".}: uint32
-var nimFwDbgCryptoPrfData*   {.wifiCtrl, exportc: "nimfw_dbg_crypto_prf_data".}: array[76, uint8]
-# Self-test of SHA1/HMAC primitive: HMAC-SHA1(key="Jefe", data="what do ya want for nothing?")
-# Expected output: effcdf6ae5eb2fa2d27416d5f184df9c259a7c79 (RFC 2202 test case 2)
-var nimFwDbgSelftestHmac*    {.wifiCtrl, exportc: "nimfw_dbg_selftest_hmac".}: array[20, uint8]
-var nimFwDbgSelftestRan*     {.wifiCtrl, exportc: "nimfw_dbg_selftest_ran".}: uint32
+when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+  # Crypto-derivation snapshot for offline verification.
+  # Filled by C side at wpa_derive_ptk entry/exit; dumped via UART at end of test.
+  var nimFwDbgCryptoCaptured*  {.wifiCtrl, exportc: "nimfw_dbg_crypto_captured".}: uint32
+  var nimFwDbgCryptoPmk*       {.wifiCtrl, exportc: "nimfw_dbg_crypto_pmk".}: array[32, uint8]
+  var nimFwDbgCryptoOwnAddr*   {.wifiCtrl, exportc: "nimfw_dbg_crypto_own".}: array[6, uint8]
+  var nimFwDbgCryptoBssid*     {.wifiCtrl, exportc: "nimfw_dbg_crypto_bssid".}: array[6, uint8]
+  var nimFwDbgCryptoSNonce*    {.wifiCtrl, exportc: "nimfw_dbg_crypto_snonce".}: array[32, uint8]
+  var nimFwDbgCryptoANonce*    {.wifiCtrl, exportc: "nimfw_dbg_crypto_anonce".}: array[32, uint8]
+  var nimFwDbgCryptoKck*       {.wifiCtrl, exportc: "nimfw_dbg_crypto_kck".}: array[16, uint8]
+  var nimFwDbgCryptoPmkLen*    {.wifiCtrl, exportc: "nimfw_dbg_crypto_pmk_len".}: uint32
+  var nimFwDbgCryptoPtkLen*    {.wifiCtrl, exportc: "nimfw_dbg_crypto_ptk_len".}: uint32
+  var nimFwDbgCryptoUseSha256* {.wifiCtrl, exportc: "nimfw_dbg_crypto_sha256".}: uint32
+  var nimFwDbgCryptoKeyMgmt*   {.wifiCtrl, exportc: "nimfw_dbg_crypto_keymgmt".}: uint32
+  var nimFwDbgCryptoPairwise*  {.wifiCtrl, exportc: "nimfw_dbg_crypto_pairwise".}: uint32
+  var nimFwDbgCryptoPrfData*   {.wifiCtrl, exportc: "nimfw_dbg_crypto_prf_data".}: array[76, uint8]
+  # Self-test of SHA1/HMAC primitive: HMAC-SHA1(key="Jefe", data="what do ya want for nothing?")
+  # Expected output: effcdf6ae5eb2fa2d27416d5f184df9c259a7c79 (RFC 2202 test case 2)
+  var nimFwDbgSelftestHmac*    {.wifiCtrl, exportc: "nimfw_dbg_selftest_hmac".}: array[20, uint8]
+  var nimFwDbgSelftestRan*     {.wifiCtrl, exportc: "nimfw_dbg_selftest_ran".}: uint32
 # Comparison: the source MAC actually placed in 802.11 frames (vif+80) vs sm->own_addr.
 var nimFwDbgVifMac*          {.wifiCtrl, exportc: "nimfw_dbg_vif_mac".}: array[6, uint8]
 var nimFwDbgMacHwLo*         {.wifiCtrl, exportc: "nimfw_dbg_mac_hw_lo".}: uint32
 var nimFwDbgMacHwHi*         {.wifiCtrl, exportc: "nimfw_dbg_mac_hw_hi".}: uint32
 var nimFwDbgBssidHwLo*       {.wifiCtrl, exportc: "nimfw_dbg_bssid_hw_lo".}: uint32
 var nimFwDbgBssidHwHi*       {.wifiCtrl, exportc: "nimfw_dbg_bssid_hw_hi".}: uint32
-# M2 EAPOL frame snapshot — Ethernet + EAPOL key bytes as sent by supplicant.
-var nimFwDbgM2Len*           {.wifiCtrl, exportc: "nimfw_dbg_m2_len".}: uint32
-var nimFwDbgM2Buf*           {.wifiCtrl, exportc: "nimfw_dbg_m2_buf".}: array[160, uint8]
-# KCK as seen at MIC computation site (wpa_eapol_key_mic).
-var nimFwDbgMicKck*          {.wifiCtrl, exportc: "nimfw_dbg_mic_kck".}: array[16, uint8]
-var nimFwDbgMicComputed*     {.wifiCtrl, exportc: "nimfw_dbg_mic_computed".}: array[16, uint8]
-var nimFwDbgMicFrameLen*     {.wifiCtrl, exportc: "nimfw_dbg_mic_frame_len".}: uint32
-var nimFwDbgMicVer*          {.wifiCtrl, exportc: "nimfw_dbg_mic_ver".}: uint32
+when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+  # M2 EAPOL frame snapshot — Ethernet + EAPOL key bytes as sent by supplicant.
+  var nimFwDbgM2Len*           {.wifiCtrl, exportc: "nimfw_dbg_m2_len".}: uint32
+  var nimFwDbgM2Buf*           {.wifiCtrl, exportc: "nimfw_dbg_m2_buf".}: array[160, uint8]
+  # KCK as seen at MIC computation site (wpa_eapol_key_mic).
+  var nimFwDbgMicKck*          {.wifiCtrl, exportc: "nimfw_dbg_mic_kck".}: array[16, uint8]
+  var nimFwDbgMicComputed*     {.wifiCtrl, exportc: "nimfw_dbg_mic_computed".}: array[16, uint8]
+  var nimFwDbgMicFrameLen*     {.wifiCtrl, exportc: "nimfw_dbg_mic_frame_len".}: uint32
+  var nimFwDbgMicVer*          {.wifiCtrl, exportc: "nimfw_dbg_mic_ver".}: uint32
 # SAE path tracking.
 var nimFwDbgSaeBuildMsg*     {.wifiCtrl, exportc: "nimfw_dbg_sae_build".}: uint32
 var nimFwDbgSaeParseMsg*     {.wifiCtrl, exportc: "nimfw_dbg_sae_parse".}: uint32
@@ -769,25 +777,26 @@ var nimFwDbgPreauthStaAddExit* {.wifiCtrl, exportc: "nimfw_dbg_preauth_sta_add_e
 var nimFwDbgPreauthStaAddResult* {.wifiCtrl, exportc: "nimfw_dbg_preauth_sta_add_result".}: uint32
 var nimFwDbgPreauthStaCfm*   {.wifiCtrl, exportc: "nimfw_dbg_preauth_sta_cfm".}: uint32
 var nimFwDbgPreauthStaCfmMeta* {.wifiCtrl, exportc: "nimfw_dbg_preauth_sta_cfm_meta".}: uint32
-var nimFwDbgAuthTxLen*       {.wifiCtrl, exportc: "nimfw_dbg_auth_tx_len".}: uint32
-var nimFwDbgAuthTxMeta*      {.wifiCtrl, exportc: "nimfw_dbg_auth_tx_meta".}: uint32
-var nimFwDbgAuthTxDesc*      {.wifiCtrl, exportc: "nimfw_dbg_auth_tx_desc".}: uint32
-var nimFwDbgAuthTxRaw*       {.wifiCtrl, exportc: "nimfw_dbg_auth_tx_raw".}: array[96, uint8]
-var nimFwDbgAuthRxCtrl*      {.wifiCtrl, exportc: "nimfw_dbg_auth_rxctrl".}: uint32
-var nimFwDbgAuthRfPrePush*   {.wifiCtrl, exportc: "nimfw_dbg_auth_rf_pre_push".}: array[8, uint32]
-var nimFwDbgAuthHwPrePush*   {.wifiCtrl, exportc: "nimfw_dbg_auth_hw_pre_push".}: array[32, uint32]
-var nimFwDbgAuthCfmPush*     {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_push".}: uint32
-var nimFwDbgAuthCfmFrame*    {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_frame".}: uint32
-var nimFwDbgAuthCfmEvt*      {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_evt".}: uint32
-var nimFwDbgAuthCfmStatus*   {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_status".}: uint32
-var nimFwDbgAuthCfmHwStatus* {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_hw_status".}: uint32
-var nimFwDbgAuthCfmThdFlags* {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_thd_flags".}: uint32
-var nimFwDbgAuthCfmFinalFail16* {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_final_fail16".}: uint32
-var nimFwDbgAuthCfmAckOk23*  {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_ack_ok23".}: uint32
-var nimFwDbgAuthCfmAckFail*  {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_ack_fail".}: uint32
-var nimFwDbgAuthCfmDesc*     {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_desc".}: uint32
-var nimFwDbgAuthCfmMeta*     {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_meta".}: uint32
-var nimFwDbgAuthCfmFc*       {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_fc".}: uint32
+when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+  var nimFwDbgAuthTxLen*       {.wifiCtrl, exportc: "nimfw_dbg_auth_tx_len".}: uint32
+  var nimFwDbgAuthTxMeta*      {.wifiCtrl, exportc: "nimfw_dbg_auth_tx_meta".}: uint32
+  var nimFwDbgAuthTxDesc*      {.wifiCtrl, exportc: "nimfw_dbg_auth_tx_desc".}: uint32
+  var nimFwDbgAuthTxRaw*       {.wifiCtrl, exportc: "nimfw_dbg_auth_tx_raw".}: array[96, uint8]
+  var nimFwDbgAuthRxCtrl*      {.wifiCtrl, exportc: "nimfw_dbg_auth_rxctrl".}: uint32
+  var nimFwDbgAuthRfPrePush*   {.wifiCtrl, exportc: "nimfw_dbg_auth_rf_pre_push".}: array[8, uint32]
+  var nimFwDbgAuthHwPrePush*   {.wifiCtrl, exportc: "nimfw_dbg_auth_hw_pre_push".}: array[32, uint32]
+  var nimFwDbgAuthCfmPush*     {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_push".}: uint32
+  var nimFwDbgAuthCfmFrame*    {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_frame".}: uint32
+  var nimFwDbgAuthCfmEvt*      {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_evt".}: uint32
+  var nimFwDbgAuthCfmStatus*   {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_status".}: uint32
+  var nimFwDbgAuthCfmHwStatus* {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_hw_status".}: uint32
+  var nimFwDbgAuthCfmThdFlags* {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_thd_flags".}: uint32
+  var nimFwDbgAuthCfmFinalFail16* {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_final_fail16".}: uint32
+  var nimFwDbgAuthCfmAckOk23*  {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_ack_ok23".}: uint32
+  var nimFwDbgAuthCfmAckFail*  {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_ack_fail".}: uint32
+  var nimFwDbgAuthCfmDesc*     {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_desc".}: uint32
+  var nimFwDbgAuthCfmMeta*     {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_meta".}: uint32
+  var nimFwDbgAuthCfmFc*       {.wifiCtrl, exportc: "nimfw_dbg_auth_cfm_fc".}: uint32
 var nimFwDbgScanFrameSeen*   {.wifiCtrl, exportc: "nimfw_dbg_scan_frame_seen".}: uint32
 var nimFwDbgScanFrameAccepted* {.wifiCtrl, exportc: "nimfw_dbg_scan_frame_accept".}: uint32
 var nimFwDbgScanFrameLast*   {.wifiCtrl, exportc: "nimfw_dbg_scan_frame_last".}: uint32

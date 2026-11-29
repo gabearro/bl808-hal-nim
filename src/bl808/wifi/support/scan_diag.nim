@@ -1,5 +1,3 @@
-proc scanDiagReset() = zero(addr scanDiag[0], sizeof(scanDiag).uint)
-
 proc scanCacheReset() =
   zero(addr scanCache[0], sizeof(scanCache).uint)
   scanCacheConnectPending = false
@@ -251,36 +249,46 @@ proc scanDiagStore(ind: pointer) =
   if ind == nil: return
   let ssidLength = loadI32(ind, WifiBeaconSsidLenOff)
   if ssidLength < 0 or ssidLength > 32: return
-  let scanDiagRingSlot = (scanItemCount mod VendorScanDiagMax.uint32).int
-  zero(addr scanDiag[scanDiagRingSlot], sizeof(ScanDiagItem).uint)
-  scanDiag[scanDiagRingSlot].used = 1
-  scanDiag[scanDiagRingSlot].ssidLen = ssidLength.uint8
-  if ssidLength > 0:
-    copyMem(addr scanDiag[scanDiagRingSlot].ssid[0], ptrAt(ind, WifiBeaconSsidOff), ssidLength.uint)
-  copyMem(addr scanDiag[scanDiagRingSlot].bssid[0], ptrAt(ind, WifiBeaconBssidOff), 6)
-  scanDiag[scanDiagRingSlot].channel = loadU8(ind, WifiBeaconChannelOff)
-  scanDiag[scanDiagRingSlot].rssi = loadI8(ind, WifiBeaconRssiOff)
-  scanDiag[scanDiagRingSlot].auth = loadU8(ind, WifiBeaconAuthOff)
-  scanDiag[scanDiagRingSlot].cipher = loadU8(ind, WifiBeaconCipherOff)
+  when not defined(radioNoScanHistory):
+    let scanDiagRingSlot = (scanItemCount mod VendorScanDiagMax.uint32).int
+    let entry = addr scanDiag[scanDiagRingSlot]
+    if ssidLength > 0:
+      copyMem(addr entry.ssid[0], ptrAt(ind, WifiBeaconSsidOff), ssidLength.uint)
+    entry.ssidLen = ssidLength.uint8
+    copyMem(addr entry.bssid[0], ptrAt(ind, WifiBeaconBssidOff), entry.bssid.len)
+    entry.channel = loadU8(ind, WifiBeaconChannelOff)
+    entry.rssi = loadI8(ind, WifiBeaconRssiOff)
+    entry.auth = loadU8(ind, WifiBeaconAuthOff)
+    entry.cipher = loadU8(ind, WifiBeaconCipherOff)
   inc scanItemCount
 
 proc bl808_wifi_backend_scan_diag_count*(): uint32 {.exportc, cdecl.} =
-  if scanItemCount < VendorScanDiagMax.uint32: scanItemCount else: VendorScanDiagMax.uint32
+  when defined(radioNoScanHistory):
+    0'u32
+  else:
+    if scanItemCount < VendorScanDiagMax.uint32: scanItemCount else: VendorScanDiagMax.uint32
 
 proc bl808_wifi_backend_scan_diag_get*(index: uint32; ssidLen, ssid, channel: pointer;
                                       rssi, auth, cipher, bssid: pointer): cint {.exportc, cdecl.} =
-  if index >= bl808_wifi_backend_scan_diag_count(): return -1
-  let start = if scanItemCount > VendorScanDiagMax.uint32: scanItemCount mod VendorScanDiagMax.uint32 else: 0'u32
-  let requestedScanDiagSlot = ((start + index) mod VendorScanDiagMax.uint32).int
-  if scanDiag[requestedScanDiagSlot].used == 0: return -1
-  if ssidLen != nil: cast[ptr uint8](ssidLen)[] = scanDiag[requestedScanDiagSlot].ssidLen
-  if ssid != nil: copyMem(ssid, addr scanDiag[requestedScanDiagSlot].ssid[0], scanDiag[requestedScanDiagSlot].ssid.len.uint)
-  if channel != nil: cast[ptr uint8](channel)[] = scanDiag[requestedScanDiagSlot].channel
-  if rssi != nil: cast[ptr int8](rssi)[] = scanDiag[requestedScanDiagSlot].rssi
-  if auth != nil: cast[ptr uint8](auth)[] = scanDiag[requestedScanDiagSlot].auth
-  if cipher != nil: cast[ptr uint8](cipher)[] = scanDiag[requestedScanDiagSlot].cipher
-  if bssid != nil: copyMem(bssid, addr scanDiag[requestedScanDiagSlot].bssid[0], scanDiag[requestedScanDiagSlot].bssid.len.uint)
-  0
+  when defined(radioNoScanHistory):
+    -1
+  else:
+    if index >= bl808_wifi_backend_scan_diag_count(): return -1
+    let start = if scanItemCount > VendorScanDiagMax.uint32: scanItemCount mod VendorScanDiagMax.uint32 else: 0'u32
+    let requestedScanDiagSlot = ((start + index) mod VendorScanDiagMax.uint32).int
+    let entry = addr scanDiag[requestedScanDiagSlot]
+    let length = entry.ssidLen.uint
+    if ssidLen != nil: cast[ptr uint8](ssidLen)[] = entry.ssidLen
+    if ssid != nil:
+      copyMem(ssid, addr entry.ssid[0], length)
+      # The C API returns a zero-padded, 33-byte SSID buffer.
+      zero(ptrAt(ssid, length), entry.ssid.len.uint + 1 - length)
+    if channel != nil: cast[ptr uint8](channel)[] = entry.channel
+    if rssi != nil: cast[ptr int8](rssi)[] = entry.rssi
+    if auth != nil: cast[ptr uint8](auth)[] = entry.auth
+    if cipher != nil: cast[ptr uint8](cipher)[] = entry.cipher
+    if bssid != nil: copyMem(bssid, addr entry.bssid[0], entry.bssid.len)
+    0
 
 proc wifiChannelToFreq(channel: uint8): uint16 =
   if channel >= 1 and channel <= 13: uint16(2407 + channel.uint16 * 5)

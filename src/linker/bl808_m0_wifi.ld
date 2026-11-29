@@ -99,9 +99,11 @@ SECTIONS
     .bss (NOLOAD) : ALIGN(4)
     {
         _sbss = .;
+        /* Keep small globals together for gp-relative linker relaxation. */
+        PROVIDE(__global_pointer$ = _sbss + 0x800);
+        *(.sbss .sbss.*)
         *(.ram_wifi_ctrl*)
         *(.bss .bss.*)
-        *(.sbss .sbss.*)
         *(COMMON)
         . = ALIGN(4);
         _ebss = .;

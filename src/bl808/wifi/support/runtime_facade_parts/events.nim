@@ -12,13 +12,19 @@ type
     time: uint32
     eventType, code: uint16
     value, extra: culong
+  AosQueuedEvent = object
+    eventType, code: uint16
+    value: culong
   AosEventFilter = object
     eventType: uint16
     callback, privateData: pointer
   AosDelayedAction = object
-    deadlineMs: uint64
+    deadlineLow, deadlineHigh: uint32
     delayMs: cint
     action, arg: pointer
+
+proc deadlineMs(entry: AosDelayedAction): uint64 {.inline.} =
+  (entry.deadlineHigh.uint64 shl 32) or entry.deadlineLow.uint64
 
 static:
   doAssert offsetOf(AosInputEvent, eventType) == 4
@@ -27,9 +33,11 @@ static:
   when sizeof(culong) == 4:
     doAssert offsetOf(AosInputEvent, extra) == 12
     doAssert sizeof(AosInputEvent) == 16
+    doAssert sizeof(AosQueuedEvent) == 8
+    doAssert sizeof(AosDelayedAction) == 20
 
 var
-  aosEventQueue: array[AosEventQueueCapacity, AosInputEvent]
+  aosEventQueue: array[AosEventQueueCapacity, AosQueuedEvent]
   aosEventHead, aosEventCount: int
   aosEventFilters: array[AosEventFilterCapacity, AosEventFilter]
   aosEventFilterCount: int
@@ -42,7 +50,7 @@ proc aosEventsPending(): bool =
   aosEventCount != 0
 
 proc aos_post_event*(`type`, code: uint16; value: culong): cint {.exportc, cdecl.} =
-  let event = AosInputEvent(
+  let event = AosQueuedEvent(
     eventType: `type` and not AosEventUrgent,
     code: code,
     value: value)
@@ -103,7 +111,9 @@ proc aosPollEvents() =
       if aosEventCount == 0:
         osExitCritical(saved)
         break
-      var event = aosEventQueue[aosEventHead]
+      let queued = aosEventQueue[aosEventHead]
+      var event = AosInputEvent(eventType: queued.eventType, code: queued.code,
+                                value: queued.value)
       aosEventHead = (aosEventHead + 1) mod AosEventQueueCapacity
       dec aosEventCount
       var filters: array[AosEventFilterCapacity, AosEventFilter]
@@ -139,7 +149,8 @@ proc aos_post_delayed_action*(ms: cint; action, arg: pointer): cint {.exportc, c
     aosDelayedActions[pos] = aosDelayedActions[pos - 1]
     dec pos
   aosDelayedActions[pos] = AosDelayedAction(
-    deadlineMs: deadline, delayMs: ms, action: action, arg: arg)
+    deadlineLow: uint32(deadline and 0xFFFF_FFFF'u64),
+    deadlineHigh: uint32(deadline shr 32), delayMs: ms, action: action, arg: arg)
   inc aosDelayedCount
   vendorNotifyWork()
   0

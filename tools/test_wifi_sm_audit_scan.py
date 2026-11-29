@@ -433,7 +433,7 @@ doAssert confirmations == @[(1'u, 13'u8)]
 doAssert scanu_raw_send_busy_handler(nil) == KeMsgConsumed and confirmations.len == 1
 ''')
     tables = (FW / "dispatch_tables.nim").read_text()
-    default = tables.split("var scanu_default_state*", 1)[1].split("\n]", 1)[0]
+    default = tables.split("const scanu_default_state*", 1)[1].split("\n]", 1)[0]
     assert "SCANU_RAW_SEND_REQ, handler: keMsgHandlerAddress(scanu_raw_send_busy_handler)" in default
 
 

@@ -164,11 +164,10 @@ proc ke_msg_send(p: pointer) =
       response.payload.status = 0xE7
       return
   doAssert false
-proc scanuClearCachedSsid(entry: ptr CacheEntry) =
+proc scanuClearEntryCaches(index: int) =
   doAssert not interruptsEnabled
+  let entry = addr scanu_env.entries[index]
   entry.ssid = 0
-proc scanuClearCachedChannel(entry: ptr CacheEntry) =
-  doAssert not interruptsEnabled
   entry.channel = 0
 proc scanu_scan_next() = inc advances
 """

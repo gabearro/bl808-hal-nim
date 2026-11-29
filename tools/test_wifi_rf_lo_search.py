@@ -6,6 +6,7 @@ import pytest
 
 from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
+from test_wifi_rf_channel_entry import rf_procedure
 from test_wifi_rf_power_replay import RF
 from test_wifi_rf_xtal_pll import xtal_source
 
@@ -70,7 +71,7 @@ def packed_lo_source() -> str:
     for name in ("rfLoFcal", "rfLoAcal", "setRfLoFcal", "setRfLoAcal"):
         start = code.index("proc " + name + "(")
         end = code.index("\nproc ", start + 1)
-        code = code[:start] + procedure(rf, name).rstrip() + code[end:]
+        code = code[:start] + rf_procedure(rf, name).rstrip() + code[end:]
     tables = "var\n" + "".join(
         next(line for line in rf.splitlines() if line.startswith("  " + name + " ")) + "\n"
         for name in ("channelFcalTable", "channelAcalTable")

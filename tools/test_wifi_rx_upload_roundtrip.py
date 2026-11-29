@@ -6,7 +6,7 @@ import pytest
 
 from test_wifi_disconnect_tx import FW, procedure
 from test_wifi_message_allocation import run_program
-from test_wifi_rx_chain import CHECKS, PLATFORM
+from test_wifi_rx_chain import CHECKS, PLATFORM, rx_payload_chain_source
 from test_wifi_rx_upload import RX_FORWARD_SHIM
 
 
@@ -16,10 +16,8 @@ def source() -> str:
         "  doAssert level == expectedLevel\n  inc inputCalls",
     ) + RX_FORWARD_SHIM
     lower = (FW / "rx_layer.nim").read_text()
+    code += rx_payload_chain_source(lower)
     for name in (
-        "rxPayloadDescIndex",
-        "rxPayloadBufferValid",
-        "rxPayloadChainBounds",
         "rxl_mpdu_free",
         "rxTransferFrame",
         "rxl_mpdu_transfer",

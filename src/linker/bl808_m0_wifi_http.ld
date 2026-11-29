@@ -114,9 +114,11 @@ SECTIONS
     .bss (NOLOAD) : ALIGN(4)
     {
         _sbss = .;
+        /* Keep small globals together for gp-relative linker relaxation. */
+        PROVIDE(__global_pointer$ = _sbss + 0x800);
+        *(.sbss .sbss.*)
         *(.ram_wifi_ctrl*)
         *(.bss .bss.*)
-        *(.sbss .sbss.*)
         *(COMMON)
         . = ALIGN(4);
         _ebss = .;
@@ -171,5 +173,6 @@ ASSERT(ORIGIN(PSRAM_BSS) + LENGTH(PSRAM_BSS) <= ORIGIN(HEAP_RAM),
 ASSERT(_sheap == ORIGIN(HEAP_RAM) &&
        _eheap == ORIGIN(HEAP_RAM) + LENGTH(HEAP_RAM),
        "M0 HTTP heap outside reserved PSRAM")
+ASSERT(_eheap - _sheap <= 64K, "M0 HTTP heap exceeds the TLSF size classes")
 ASSERT(_sstack == ORIGIN(RAM) + LENGTH(RAM) - _stack_size,
        "M0 HTTP stack is not at the top of OCRAM")

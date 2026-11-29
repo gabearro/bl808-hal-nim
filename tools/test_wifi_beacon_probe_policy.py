@@ -87,7 +87,8 @@ proc hal_machw_rx_duration(p: pointer; length: uint32): uint32 = 0
 proc getLogFunc(offset: int): PlatformLogFunc = nil
 proc rxCaptureFrameHeader(header, vifEntry, staEntry: pointer): RxFrameIdentity =
   doAssert header != nil and vifEntry != nil and staEntry != nil
-  RxFrameIdentity(descriptor: header)
+  if vifEntry != cast[pointer](addr vif) or staEntry != cast[pointer](addr sta): return
+  RxFrameIdentity(descriptor: header, header: header)
 proc rxFrameCurrent(identity: RxFrameIdentity): bool = true
 proc mm_timer_set(p: pointer; expiry: uint32) = cast[ptr Timer](p).expiry = expiry
 proc mm_timer_clear(p: pointer) = discard
@@ -128,7 +129,10 @@ def source() -> str:
     declarations = []
     for name in ("MmEnvView", "BlOpsDataView", "MacIeView", "RxFrameIdentity", "RxPayloadBufferView", "BeaconRxDescView",
                  "BeaconPayloadDescView", "BeaconFrameFixedView"):
-        match = re.search(rf"(?m)^  {name}\*?(?: \{{\.packed\.\}})? = object\n(?:    [^\n]*\n)+", layout)
+        match = re.search(
+            rf"(?m)^  {name}\*?(?: \{{\.(?:packed|wifiWordLayout)\.\}})? = object\n(?:    [^\n]*\n)+",
+            layout,
+        )
         assert match, name
         declarations.append(match.group(0))
     platform, checks = PLATFORM.split("proc setup()", 1)
@@ -256,7 +260,8 @@ timOut = 0xDEADBEEF'u32
 doAssert mm_check_beacon(addr rx, addr vif, addr sta, addr timOut) == high(uint32)
 doAssert timOut == 0
 var tim: pointer
-doAssert mmCheckBeaconFrame(addr rx, addr vif, addr sta, addr storage[0], tim) == 1
+let identity = rxCaptureFrameHeader(addr rx, addr vif, addr sta)
+doAssert mmCheckBeaconFrame(identity, addr vif, addr sta, addr storage[0], tim) == 1
 doAssert tim == addr storage[1735]
 ''')
 
@@ -326,6 +331,12 @@ for missing in 0 .. 3:
   if missing != 3: doAssert timOut == 0
   else: doAssert timOut == 0xDEADBEEF'u32
   doAssert vif.beaconRxCount == 0 and sends == 0 and losses == 0
+
+setup()
+var otherStation: Sta
+timOut = 0xDEADBEEF'u32
+doAssert mm_check_beacon(addr rx, addr vif, addr otherStation, addr timOut) == 0
+doAssert timOut == 0 and vif.beaconRxCount == 0
 ''')
 
 

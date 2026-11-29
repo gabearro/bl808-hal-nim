@@ -80,6 +80,14 @@ uint32_t rxu_cntrl_frame_handle(void *p) {
     record(1, slot(p), upload_result, 0, 0); return upload_result;
 }
 uint32_t vendor_rxu_cntrl_frame_handle(void *p) { return rxu_cntrl_frame_handle(p); }
+#ifdef RX_DISPATCH_SYMBOL
+uint32_t model_rx_dispatch(void *p, uint32_t generation, void *header) __asm__(RX_DISPATCH_SYMBOL);
+uint32_t model_rx_dispatch(void *p, uint32_t generation, void *header) {
+    (void)generation;
+    if (index(header, rx_dma_hdrdesc, 100) != slot(p)) fixture_error = __LINE__;
+    return rxu_cntrl_frame_handle(p);
+}
+#endif
 void rxl_mpdu_free(void *p) { record(2, slot(p), 0, 0, 0); }
 void vendor_rxl_mpdu_free(void *p) { rxl_mpdu_free(p); }
 void td_pck_ind(uint8_t v, uint8_t s, uint8_t count) { record(3, s, v, count, 0); }
@@ -90,6 +98,30 @@ uint32_t mm_check_beacon(void *h, void *v, void *s, uint32_t *tim) {
     record(4, index(h, rx_dma_hdrdesc, 100), beacon_result, 0, 0); return beacon_result;
 }
 uint32_t vendor_mm_check_beacon(void *h, void *v, void *s, uint32_t *t) { return mm_check_beacon(h, v, s, t); }
+#ifdef BEACON_SYMBOL
+struct rx_frame_identity {
+    void *descriptor, *header, *payload, *frame;
+    uint32_t generation;
+    uint16_t length;
+};
+uint32_t model_beacon(const struct rx_frame_identity *id, void *v, void *s, void *data,
+                      uint32_t *tim) __asm__(BEACON_SYMBOL);
+uint32_t model_beacon(const struct rx_frame_identity *id, void *v, void *s, void *data, uint32_t *tim) {
+    uint32_t i = slot(id->descriptor);
+    if (i == UINT32_MAX || id->header != hd(i) || id->payload != pd(i) ||
+        id->frame != data || data != frame(i)) fixture_error = __LINE__;
+    return mm_check_beacon(id->header, v, s, tim);
+}
+#endif
+#ifdef WMM_SYMBOL
+void model_wmm(const void *id, void *v, void *s, void *data) __asm__(WMM_SYMBOL);
+void model_wmm(const void *id, void *v, void *s, void *data) {
+    (void)id;
+    (void)v;
+    (void)s;
+    (void)data;
+}
+#endif
 void ps_check_beacon(void *tim, uint32_t length, void *v) {
     if (v != vif()) fixture_error = __LINE__;
     record(5, 4, (uint32_t)tim, length, 0);

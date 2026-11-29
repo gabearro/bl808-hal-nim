@@ -1,30 +1,66 @@
+when defined(bl808WifiSplitTxSlots):
+  proc txFreePacketWord(): int =
+    for index, word in txPacketFree:
+      if word != 0:
+        return index
+    -1
+else:
+  proc txFreePacket(txbuf: pointer): pointer =
+    for txBufferSlotIndex in 0'u ..< NxTxDescCnt.uint:
+      let txBufferSlot = ptrAt(txbuf, txBufferSlotIndex * SharedTxbufSize)
+      if loadU32(txBufferSlot, 0) == 0'u32:
+        return txBufferSlot
+
 proc ipc_host_txbuf_get*(env: pointer): pointer {.exportc, cdecl.} =
   if env == nil:
     return nil
   let saved = ipcHostIrqSave()
   defer: ipcHostIrqRestore(saved)
-  let txbuf = loadPtr(env, EnvTxbufOff)
-  if txbuf == nil:
-    return nil
-  for txBufferSlotIndex in 0'u ..< NxTxDescCnt.uint:
-    let txBufferSlot = ptrAt(txbuf, txBufferSlotIndex * SharedTxbufSize)
-    if loadU32(txBufferSlot, 0) == 0'u32:
-      storeU32(txBufferSlot, 0, 1'u32)
-      return txBufferSlot
   when defined(bl808WifiSplitTxSlots):
-    for packet in extraTxPackets.mitems:
-      if packet[0] == 0:
-        packet[0] = 1
-        return addr packet[0]
-    inc txPacketPoolStalls
+    if env != txDmaEnv: return nil
+    let word = txFreePacketWord()
+    if word < 0:
+      inc txPacketPoolStalls
+      return nil
+    let bit = firstSetBit(txPacketFree[word]) - 1
+    txPacketFree[word] = txPacketFree[word] and not (1'u32 shl bit)
+    result = txPacketAt(word * 32 + bit)
+    when defined(radioProfiler):
+      inc txPacketsInUse
+      txPacketPeak = max(txPacketPeak, txPacketsInUse)
+    storeU32(result, 0, 1'u32)
+  else:
+    let txbuf = loadPtr(env, EnvTxbufOff)
+    if txbuf == nil: return nil
+    result = txFreePacket(txbuf)
+    if result != nil: storeU32(result, 0, 1'u32)
+
+when WifiTxAdaptiveAirtime:
+  proc ipcHostTxAirtimeResources*(env: pointer; needsPacket: bool): bool =
+    ## Probe without consuming a credit or updating the stall counters.
+    if txDmaFree == 0 or listPick(loadPtr(env, EnvListFreeOff)) == nil:
+      return false
+    if not needsPacket: return true
+    env == txDmaEnv and txFreePacketWord() >= 0
 
 proc ipc_host_txbuf_free*(txBufferSlot: pointer) {.exportc, cdecl.} =
   if txBufferSlot == nil: return
   let saved = ipcHostIrqSave()
   defer: ipcHostIrqRestore(saved)
-  if loadU32(txBufferSlot, 0) != 0'u32:
-    storeU32(txBufferSlot, 0, 0'u32)
-    inc ipcHostTxResources.releases
+  when defined(bl808WifiSplitTxSlots):
+    let index = txPacketIndex(txBufferSlot)
+    if index < 0: return
+    let word = index shr 5
+    let mask = 1'u32 shl (index and 31)
+    if (txPacketFree[word] and mask) != 0: return
+    txPacketFree[word] = txPacketFree[word] or mask
+    when defined(radioProfiler):
+      txSetPacketRetry(index, false)
+      dec txPacketsInUse
+  else:
+    if loadU32(txBufferSlot, 0) == 0'u32: return
+  storeU32(txBufferSlot, 0, 0'u32)
+  inc ipcHostTxResources.releases
 
 proc ipc_host_txdesc_get*(env: pointer): pointer {.exportc, cdecl.} =
   if env == nil:
@@ -37,7 +73,7 @@ proc ipc_host_txdesc_get*(env: pointer): pointer {.exportc, cdecl.} =
         inc txDmaPoolStalls
         result = nil
       else:
-        result = addr txDmaRecords[firstSetBit(txDmaFree) - 1][0]
+        result = txDmaRecordAt(firstSetBit(txDmaFree) - 1)
   if result == nil:
     inc nimFwDbgIpcHostTxDescGetNil
 
@@ -84,7 +120,7 @@ proc ipc_host_txdesc_push*(env, hostId: pointer) {.exportc, cdecl.} =
   when defined(bl808WifiSplitTxSlots):
     # txPush prepared the free record under this same IRQ lock.
     let index = firstSetBit(txDmaFree) - 1
-    let txdesc = cast[pointer](addr txDmaRecords[index][0])
+    let txdesc = txDmaRecordAt(index)
     txDmaCredit[index] = credit
     txDmaFree = txDmaFree and not (1'u32 shl index)
     txDmaPeak = max(txDmaPeak, (WifiTxDmaRecordCount - countSetBits(txDmaFree)).uint32)

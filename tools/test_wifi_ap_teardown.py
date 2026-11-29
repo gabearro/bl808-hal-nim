@@ -118,6 +118,7 @@ proc ke_msg_alloc(id, dest, source: uint16; length: uint32): pointer =
   messages[index].header = Header(srcId: source, destId: dest, paramLen: length)
   for b in messages[index].body.mitems: b = 0xD5
   result = addr messages[index].body[0]
+  zeroMem(result, length.int)
   runCallback("allocate" & $allocations)
 proc ke_msg_free(p: pointer) =
   var found = false
@@ -464,7 +465,7 @@ def program_source() -> str:
     bodies += procedure(scan, "apmSessionCurrent")
     bodies += procedure(handlers, "apm_sta_delete")
     for name in ["apm_sta_remove", "apm_sta_fw_delete", "apmRxFrameFits", "apm_auth_handler",
-                 "apm_deauth_handler", "apm_disassoc_handler"]:
+                 "apmHandlePeerDisconnect", "apm_deauth_handler", "apm_disassoc_handler"]:
         bodies += procedure(scan, name)
     bodies += procedure(handlers, "apm_sta_del_req_handler")
     bodies += procedure(handlers, "apm_sta_connect_timeout_ind_handler")

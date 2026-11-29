@@ -21,7 +21,5 @@ proc bl_send_add_if*(blHw: ptr BlHw; mac: ptr uint8; iftype: cint; p2p: bool;
   blSendMsg(blHw, req, 1, MM_ADD_IF_CFM, cfm)
 
 proc bl_send_remove_if*(blHw: ptr BlHw; instNbr: uint8): cint {.exportc, cdecl.} =
-  let req = blMsgZalloc(MM_REMOVE_IF_REQ, TASK_MM, DRV_TASK_ID, SizeMmRemoveIfReq)
-  if req == nil: return -Enomem
-  storeU8(req, MmRemoveIfInstOff, instNbr)
-  blSendMsg(blHw, req, 1, MM_REMOVE_IF_CFM, nil)
+  sendByteRequest(blHw, MM_REMOVE_IF_REQ, TASK_MM, SizeMmRemoveIfReq,
+                  MmRemoveIfInstOff, instNbr, MM_REMOVE_IF_CFM)

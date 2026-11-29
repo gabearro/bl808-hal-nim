@@ -188,7 +188,7 @@ def test_second_vif_preserves_shared_mac_configuration(tmp_path: Path, mode: str
     code += procedure((FW / "rx_layer.nim").read_text(), "rxInvalidateVif")
     for name in ["co_list_init", "co_list_push_front", "co_list_push_back", "co_list_pop_front", "co_list_find"]:
         code += procedure(kernel, name)
-    for name in ["vif_mgmt_entry_init", "vif_mgmt_init", "vif_mgmt_register"]:
+    for name in ["vif_mgmt_entry_init", "vifReturnFree", "vif_mgmt_init", "vif_mgmt_register"]:
         code += procedure(vif, name)
     run_program(tmp_path, mode, code + r'''
 for kind in [VIF_TYPE_STA, VIF_TYPE_AP]:

@@ -48,7 +48,7 @@ proc mac_vsie_find*(buf: pointer, bufLen: uint32, oui: pointer, ouiLen: uint8): 
     let ie = macIeAt(pos)
     let size = ie.totalLen
     if size > remaining:
-      let putsFn = cast[proc(text: cstring) {.cdecl.}](blOpsFunc(8))
+      let putsFn = cast[proc(text: cstring) {.cdecl, raises: [].}](blOpsFunc(8))
       if putsFn != nil:
         putsFn("--->>> addr != end\r\n")
       return nil
@@ -181,8 +181,8 @@ proc bl60x_firmwre_mpdu_free*(param: pointer) {.exportc, cdecl.} =
     return
   let generation = rxUploadGeneration(param)
   let descCount = rxMpduDescView(param).descCount
-  let enterFn = cast[proc(): uint32 {.cdecl.}](blOpsFunc(20))
-  let leaveFn = cast[proc(level: uint32) {.cdecl.}](blOpsFunc(24))
+  let enterFn = cast[proc(): uint32 {.cdecl, raises: [].}](blOpsFunc(20))
+  let leaveFn = cast[proc(level: uint32) {.cdecl, raises: [].}](blOpsFunc(24))
   irqRestore(captureIrq)
   if enterFn == nil or leaveFn == nil:
     assert_rec("rxl_cntrl.c", "RX release callbacks", 0)
@@ -266,8 +266,8 @@ type NotifierCriticalState = object
   leaveFn: proc(level: uint32) {.cdecl.}
 
 proc notifierEnterCritical(): NotifierCriticalState =
-  let enterFn = cast[proc(): uint32 {.cdecl.}](blOpsFunc(20))
-  let leaveFn = cast[proc(level: uint32) {.cdecl.}](blOpsFunc(24))
+  let enterFn = cast[proc(): uint32 {.cdecl, raises: [].}](blOpsFunc(20))
+  let leaveFn = cast[proc(level: uint32) {.cdecl, raises: [].}](blOpsFunc(24))
   if enterFn != nil and leaveFn != nil:
     result.saved = enterFn()
     result.leaveFn = leaveFn
@@ -378,7 +378,7 @@ proc replay_counter_validate*(param: pointer; received: uint64): bool {.exportc,
 # ###########################################################################
 
 type ArchAssertLogFn = proc(level: uint32; tag, file: cstring; line: cint;
-                            format: cstring) {.cdecl, varargs.}
+                            format: cstring) {.cdecl, varargs, raises: [].}
 
 proc logAssertMacStatus(sourceLine: cint; address: uint; format: cstring) =
   let first = regRead(address)
@@ -390,7 +390,29 @@ proc logAssertMacStatus(sourceLine: cint; address: uint; format: cstring) =
     logFn(2, nil, "arch_main.c", sourceLine, format,
           first.culong, second.culong, third.culong, fourth.culong)
 
-proc assert_err*(cond: cstring, file: cstring, line: cint) {.exportc, cdecl.} =
+proc logAssertLocation(firstLine: cint; format, condition, sourceFile: cstring;
+                       line: cint) {.noinline.} =
+  let conditionLog = cast[ArchAssertLogFn](blOpsFunc(204))
+  if conditionLog != nil:
+    conditionLog(2, nil, "arch_main.c", firstLine, format, condition)
+  let fileLog = cast[ArchAssertLogFn](blOpsFunc(204))
+  if fileLog != nil:
+    fileLog(2, nil, "arch_main.c", firstLine + 1, "[file] %s\r\n", sourceFile)
+  let lineLog = cast[ArchAssertLogFn](blOpsFunc(204))
+  if lineLog != nil:
+    lineLog(2, nil, "arch_main.c", firstLine + 2, "[line] %d\r\n", line)
+
+proc logAssertMacDump(sourceLine: cint) {.noinline.} =
+  let logFn = cast[ArchAssertLogFn](blOpsFunc(204))
+  if logFn != nil:
+    logFn(2, nil, "arch_main.c", sourceLine, "[MAC] [STATUS] [DUMP]\r\n")
+  # The reference labels retain the legacy alias; reads use the BL808 bank.
+  logAssertMacStatus(sourceLine + 1, MACHW_INTC_BASE + 0x188,
+                     "    0x44B08188 %08lX %08lx %08lx %08lx\r\n")
+  logAssertMacStatus(sourceLine + 7, MACHW_INTC_BASE + 0x198,
+                     "    0x44B08198 %08lX %08lx %08lx %08lx\r\n")
+
+proc assert_err*(cond: cstring, file: cstring, line: cint) {.exportc, cdecl, raises: [].} =
   ## Fatal assertion handler (244 bytes in blob, 75 instrs).
   ## Blob ABI: (a0=cond_or_func, a1=source_file, a2=line_number).
   ## Reloads logFn before each of 6 calls. The blob hangs forever after
@@ -409,45 +431,27 @@ proc assert_err*(cond: cstring, file: cstring, line: cint) {.exportc, cdecl.} =
   cfg_trace(`cond` ? `cond` : "(null)");
   cfg_trace("\r\n");
   """.}
-  var traceBuf: array[96, char]
-  let name = if file != nil: file else: cond
-  if name != nil:
-    discard c_snprintf(addr traceBuf[0], traceBuf.len.csize_t,
-                       "[WIFI-NIMFW] assert %s:%d", name, line)
-  else:
-    discard c_snprintf(addr traceBuf[0], traceBuf.len.csize_t,
-                       "[WIFI-NIMFW] assert line %d", line)
-  nimFwTrace(cast[cstring](addr traceBuf[0]))
-  nimFwTraceU32("[WIFI-NIMFW] assert line ", cast[uint32](line))
+  when NimFwTraceEnabled:
+    var traceBuf: array[96, char]
+    let name = if file != nil: file else: cond
+    if name != nil:
+      discard c_snprintf(addr traceBuf[0], traceBuf.len.csize_t,
+                         "[WIFI-NIMFW] assert %s:%d", name, line)
+    else:
+      discard c_snprintf(addr traceBuf[0], traceBuf.len.csize_t,
+                         "[WIFI-NIMFW] assert line %d", line)
+    nimFwTrace(cast[cstring](addr traceBuf[0]))
+    nimFwTraceU32("[WIFI-NIMFW] assert line ", cast[uint32](line))
   let condition = if cond != nil: cond else: cstring("(null)")
   let sourceFile = if file != nil: file else: cstring("(null)")
-  # Call 1: condition/function name
-  let logFn1 = cast[ArchAssertLogFn](blOpsFunc(204))
-  if logFn1 != nil:
-    logFn1(2, nil, "arch_main.c", 148, "[CON Err] %s\r\n", condition)
-  # Call 2: source file
-  let logFn2 = cast[ArchAssertLogFn](blOpsFunc(204))
-  if logFn2 != nil:
-    logFn2(2, nil, "arch_main.c", 149, "[file] %s\r\n", sourceFile)
-  # Call 3: source line number
-  let logFn3 = cast[ArchAssertLogFn](blOpsFunc(204))
-  if logFn3 != nil:
-    logFn3(2, nil, "arch_main.c", 150, "[line] %d\r\n", line)
-  # Call 4: status
-  let logFn4 = cast[ArchAssertLogFn](blOpsFunc(204))
-  if logFn4 != nil:
-    logFn4(2, nil, "arch_main.c", 151, "[MAC] [STATUS] [DUMP]\r\n")
-  # The reference labels retain the legacy alias; reads use the BL808 bank.
-  logAssertMacStatus(152, MACHW_INTC_BASE + 0x188,
-                     "    0x44B08188 %08lX %08lx %08lx %08lx\r\n")
-  logAssertMacStatus(158, MACHW_INTC_BASE + 0x198,
-                     "    0x44B08198 %08lX %08lx %08lx %08lx\r\n")
+  logAssertLocation(148, "[CON Err] %s\r\n", condition, sourceFile, line)
+  logAssertMacDump(151)
   let saved = irqSave()
   hal_machw_disable_int()
   ke_evt_set(0x80000000'u32)
   irqRestore(saved)
 
-proc assert_rec*(cond: cstring, file: cstring, line: cint) {.exportc, cdecl.} =
+proc assert_rec*(cond: cstring, file: cstring, line: cint) {.exportc, cdecl, raises: [].} =
   ## Recoverable assertion handler (248 bytes in blob, 79 instrs).
   ## Blob ABI: (a0=cond_or_func_name, a1=source_file, a2=line_number).
   ## The vendor's relocated table base + 0x80 and load + 0x4C select slot 204.
@@ -458,19 +462,13 @@ proc assert_rec*(cond: cstring, file: cstring, line: cint) {.exportc, cdecl.} =
   if logFn1 != nil:
     logFn1(2, nil, "arch_main.c", 86, "[CON REC] %s,%s,%d\r\n",
            condition, sourceFile, line)
-  let logFn2 = cast[ArchAssertLogFn](blOpsFunc(204))
-  if logFn2 != nil:
-    logFn2(2, nil, "arch_main.c", 87, "[MAC] [STATUS] [DUMP]\r\n")
-  logAssertMacStatus(88, MACHW_INTC_BASE + 0x188,
-                     "    0x44B08188 %08lX %08lx %08lx %08lx\r\n")
-  logAssertMacStatus(94, MACHW_INTC_BASE + 0x198,
-                     "    0x44B08198 %08lX %08lx %08lx %08lx\r\n")
+  logAssertMacDump(87)
   nimFwTrace2U32("[WIFI-NIMFW] assert_rec ",
                  cast[uint32](line),
                  cast[uint32](cast[uint](file)))
   let printFn = blOpsFunc(4)
   if printFn != nil:
-    cast[proc(format: cstring) {.cdecl, varargs.}](printFn)("Recovery MAC...\r\n")
+    cast[proc(format: cstring) {.cdecl, varargs, raises: [].}](printFn)("Recovery MAC...\r\n")
   # Check if reset already pending; if not, trigger reset
   let saved = irqSave()
   if (cast[int32](keEnvEventField()[]) >= 0):  # bit 31 not set
@@ -479,20 +477,12 @@ proc assert_rec*(cond: cstring, file: cstring, line: cint) {.exportc, cdecl.} =
     ke_evt_set(0x80000000'u32)
   irqRestore(saved)
 
-proc assert_warn*(cond: cstring, file: cstring, line: cint) {.exportc, cdecl.} =
+proc assert_warn*(cond: cstring, file: cstring, line: cint) {.exportc, cdecl, raises: [].} =
   ## Warning assertion handler (128 bytes in blob, ~38 instrs).
   ## Blob ABI: (a0=cond_or_func, a1=source_file, a2=line_number).
   let condition = if cond != nil: cond else: cstring("(null)")
   let sourceFile = if file != nil: file else: cstring("(null)")
-  let logFn = cast[ArchAssertLogFn](blOpsFunc(204))
-  if logFn != nil:
-    logFn(2, nil, "arch_main.c", 179, "[CON WRN] %s\r\n", condition)
-  let logFn2 = cast[ArchAssertLogFn](blOpsFunc(204))
-  if logFn2 != nil:
-    logFn2(2, nil, "arch_main.c", 180, "[file] %s\r\n", sourceFile)
-  let logFn3 = cast[ArchAssertLogFn](blOpsFunc(204))
-  if logFn3 != nil:
-    logFn3(2, nil, "arch_main.c", 181, "[line] %d\r\n", line)
+  logAssertLocation(179, "[CON WRN] %s\r\n", condition, sourceFile, line)
 
 proc force_trigger*() {.exportc, cdecl.} =
   ## Force trigger a diagnostic dump (9 instructions in blob).
@@ -508,7 +498,7 @@ proc force_trigger*() {.exportc, cdecl.} =
 # ###########################################################################
 
 proc bugkillerPutLine(text: cstring) {.inline.} =
-  let output = cast[proc(text: cstring) {.cdecl, raises: [Exception].}](blOpsFunc(8))
+  let output = cast[proc(text: cstring) {.cdecl, raises: [].}](blOpsFunc(8))
   if output != nil:
     output(text)
 
@@ -520,8 +510,8 @@ proc bugkiller_fw_queue_dump(queue: ptr CoList) {.exportc: "fw_queue_dumpp", cde
   if queue == nil or blOpsFunc(8) == nil:
     return
   bugkillerPutLine("msg_id    dest_id   src_id    param_len param     \r\n")
-  let allocFn = cast[proc(size: uint32): pointer {.cdecl, raises: [Exception].}](blOpsFunc(184))
-  let freeFn = cast[proc(p: pointer) {.cdecl, raises: [Exception].}](blOpsFunc(188))
+  let allocFn = cast[proc(size: uint32): pointer {.cdecl, raises: [].}](blOpsFunc(184))
+  let freeFn = cast[proc(p: pointer) {.cdecl, raises: [].}](blOpsFunc(188))
 
   template formatCol(cursor: var pointer) =
     let n1 = c_strlen(cursor).int32
@@ -570,7 +560,7 @@ proc bugkiller_fw_queue_dump(queue: ptr CoList) {.exportc: "fw_queue_dumpp", cde
 {.emit: "__attribute__((optimize(\"crossjumping\"))) void bugkiller_fw_queue_sent_dump(void);".}
 proc bugkiller_fw_queue_sent_dump*() {.exportc, cdecl.} =
   ## Dump sent message queue for debugging (13 instrs).
-  let printFn = cast[proc(format: cstring) {.cdecl, varargs, raises: [Exception].}](blOpsFunc(4))
+  let printFn = cast[proc(format: cstring) {.cdecl, varargs, raises: [].}](blOpsFunc(4))
   if printFn != nil:
     printFn("[BugKiller] WIFI QUEUE SENT\r\n")
   bugkiller_fw_queue_dump(addr keMsgQueueSent)
@@ -578,7 +568,7 @@ proc bugkiller_fw_queue_sent_dump*() {.exportc, cdecl.} =
 {.emit: "__attribute__((optimize(\"crossjumping\"))) void bugkiller_fw_queue_saved_dump(void);".}
 proc bugkiller_fw_queue_saved_dump*() {.exportc, cdecl.} =
   ## Dump saved message queue.
-  let printFn = cast[proc(format: cstring) {.cdecl, varargs, raises: [Exception].}](blOpsFunc(4))
+  let printFn = cast[proc(format: cstring) {.cdecl, varargs, raises: [].}](blOpsFunc(4))
   if printFn != nil:
     printFn("[BugKiller] WIFI QUEUE SAVED\r\n")
   bugkiller_fw_queue_dump(addr keMsgQueueSaved)
@@ -599,8 +589,8 @@ proc bugkiller_fw_queue_timer_dump*() {.exportc, cdecl.} =
     defer: irqRestore(saved)
     timerQueueEntry = keTimerQueue.first
     remaining = co_list_cnt(addr keTimerQueue)
-  let allocFn = cast[proc(size: uint32): pointer {.cdecl, raises: [Exception].}](blOpsFunc(184))
-  let freeFn = cast[proc(p: pointer) {.cdecl, raises: [Exception].}](blOpsFunc(188))
+  let allocFn = cast[proc(size: uint32): pointer {.cdecl, raises: [].}](blOpsFunc(184))
+  let freeFn = cast[proc(p: pointer) {.cdecl, raises: [].}](blOpsFunc(188))
 
   template formatCol(cursor: var pointer) =
     let n1 = c_strlen(cursor).int32
@@ -653,10 +643,10 @@ proc bugkiller_fw_task_dump*() {.exportc, cdecl.} =
   ## then loops taskId 0..8 (s1=9), skipping taskId 7 (s2=7, TASK_RXU):
   ##   a0 = taskId & 0xFF, call ke_state_get(a0) => state,
   ##   a1=state, a0=taskId, call _dump_ke_task(taskId, state).
-  let putsFn = cast[proc(text: cstring) {.cdecl, raises: [Exception].}](blOpsFunc(8))
+  let putsFn = cast[proc(text: cstring) {.cdecl, raises: [].}](blOpsFunc(8))
   if putsFn != nil:
     putsFn("[BugKiller] WIFI TASK\r\n")
-  let headerFn = cast[proc(text: cstring) {.cdecl, raises: [Exception].}](blOpsFunc(8))
+  let headerFn = cast[proc(text: cstring) {.cdecl, raises: [].}](blOpsFunc(8))
   if headerFn != nil:
     headerFn("task_id   state     \r\n")
   var taskId = 0'u8
@@ -670,8 +660,8 @@ proc dump_ke_task*(taskId, state: uint32) {.exportc: "_dump_ke_task", cdecl.} =
   ## Internal: dump kernel task info (78 instrs). a0=taskId, a1=state.
   ## Alloc 128-byte buf, format two decimal columns
   ## padded to width 10 via sprintf + 2*strlen + puts_space, print+free.
-  let allocFn = cast[proc(size: uint32): pointer {.cdecl, raises: [Exception].}](blOpsFunc(184))
-  let freeFn = cast[proc(p: pointer) {.cdecl, raises: [Exception].}](blOpsFunc(188))
+  let allocFn = cast[proc(size: uint32): pointer {.cdecl, raises: [].}](blOpsFunc(184))
+  let freeFn = cast[proc(p: pointer) {.cdecl, raises: [].}](blOpsFunc(188))
   if allocFn == nil or freeFn == nil or blOpsFunc(8) == nil:
     return
   let taskLineBuffer = allocFn(128)
@@ -778,7 +768,7 @@ proc cfg_api_element_general_set*(entry: pointer, value: pointer;
   let cfg = cfgApiElementEntryAt(entry)
   # The relocation selects the printf hook at byte offset 4.
   let nameStr = cast[cstring](cfg.name)
-  let printFn = cast[proc(format: cstring) {.cdecl, varargs, raises: [Exception].}](blOpsFunc(4))
+  let printFn = cast[proc(format: cstring) {.cdecl, varargs, raises: [].}](blOpsFunc(4))
   if printFn != nil and nameStr != nil:
     printFn("  updating element: %s\r\n", nameStr)
   let typeId = cfg.typeId

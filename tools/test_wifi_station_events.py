@@ -17,6 +17,8 @@ PLATFORM = r"""
 {.define: bl808WifiRealLwip.}
 type
   BlSta = object
+  Ip4Addr = object
+    address: uint32
   Netif = object
     linked: bool
     dhcpActive: bool
@@ -80,9 +82,9 @@ proc netifapi_netif_set_link_down(netif: ptr Netif) =
   doAssert enabled == incoming
   netif.linked = false
   stage("down")
-proc netifapi_netif_set_addr(netif: ptr Netif; address, mask, gateway: pointer): cint =
+proc netifapi_netif_set_addr(netif: ptr Netif; address, mask, gateway: ptr Ip4Addr): int8 =
   doAssert enabled == incoming
-  netif.address = cast[ptr uint32](address)[]
+  netif.address = address.address
   stage("address")
   0
 proc wifi_netif_dhcp_stop(netif: ptr Netif): cint =

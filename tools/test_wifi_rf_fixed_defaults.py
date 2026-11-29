@@ -6,7 +6,7 @@ import pytest
 
 from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
-from test_wifi_rf_power_replay import RF, object_type
+from test_wifi_rf_power_replay import RF, object_type, register_program_source
 
 
 def fixed_io_source() -> str:
@@ -34,7 +34,7 @@ proc volatileStore(reg: ptr uint32, value: uint32) =
 proc updateReg32(reg: ptr uint32, keep, bits: uint32) =
   volatileStore(reg, (volatileLoad(reg) and keep) or bits)
 """
-    return code
+    return code + register_program_source()
 
 
 @pytest.mark.parametrize("mode", ["checked", "firmware"])

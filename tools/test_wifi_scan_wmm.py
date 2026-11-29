@@ -85,9 +85,9 @@ proc guard() =
 def source() -> str:
     layout = (FW / "layout_types.nim").read_text()
     scan = (FW / "scan_station_ap_me.nim").read_text()
-    body = procedure(scan, "scanu_frame_handler").split(
-        "      let wmmO =", 1)[1].split("      securityState.connected", 1)[0]
-    body = "      let wmmO =" + body
+    body = procedure(scan, "scanuConfigureDirected").split(
+        "    let wmmO =", 1)[1].split("    securityState.connected", 1)[0]
+    body = "    let wmmO =" + body
     code = layouts("MacIeView", "WmmAcParamRecord", "WmmParameterIeView",
                    "HtCapIeView", "VifApConfigOverlay", "VifHtCapabilitiesOverlay")
     code += procedure(layout[layout.index("proc le32*(rec:"):], "le32")
@@ -95,6 +95,11 @@ def source() -> str:
     code += "template vifApEdcaWord" + layout.split(
         "template vifApEdcaWord", 1)[1].split("\n\n", 1)[0] + "\n"
     code += PLATFORM
+    code += '''
+proc c_memcpy(dest, src: pointer; size: csize_t): pointer =
+  copyMem(dest, src, size.int)
+  dest
+'''
     mac = (FW / "mac_config_debug.nim").read_text()
     code += procedure(mac, "mac_ie_find") + procedure(mac, "mac_vsie_find")
     code += scan[scan.index("type StaWmmParameters"):scan.index("proc isWmmParameterIe")]

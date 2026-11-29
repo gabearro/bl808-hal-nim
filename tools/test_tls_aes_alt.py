@@ -16,12 +16,18 @@ PORT = ROOT / "src/bl808/mbedtls"
 LIBRARY = ROOT / "vendor/mbedtls/library"
 
 FAKE = r'''
-import bl808/mbedtls/build
-{.passC: "-DBL808_MBEDTLS_HW_AES".}
+import bl808/mbedtls/build except MbedTlsDmaAes, MbedTlsAesContextWords
+const MbedTlsDmaAes = defined(testDmaAes)
+const MbedTlsAesContextWords = if MbedTlsDmaAes: 8 else: 68
 {.compile: "LIBRARY/aes.c".}
 {.compile: "LIBRARY/platform.c".}
 {.compile: "LIBRARY/platform_util.c".}
-{.compile: "PORT/aes_software.c".}
+when MbedTlsDmaAes:
+  {.passC: "-DBL808_MBEDTLS_DMA_AES".}
+  {.compile: "PORT/aes_dma.c".}
+else:
+  {.passC: "-DBL808_MBEDTLS_HW_AES".}
+  {.compile: "PORT/aes_software.c".}
 
 const SecEngBase = 0x20004000'u
 {.pragma: aesDma.}
@@ -29,7 +35,7 @@ const SecEngBase = 0x20004000'u
 type AesContext {.importc: "mbedtls_aes_context", header: "<mbedtls/aes.h>".} = object
   nr: cint
   rk_offset: csize_t
-  buf: array[68, uint32]
+  buf: array[MbedTlsAesContextWords, uint32]
 
 proc softwareSetKey(ctx: ptr AesContext; key: ptr uint8; keyBits: cuint): cint
   {.importc: "bl808_software_aes_setkey_enc", cdecl.}
@@ -71,11 +77,28 @@ proc regRead(address: uint): uint32
 proc regWrite(address: uint; value: uint32)
 proc dmaVisible(address, size: uint): bool
 
+when MbedTlsDmaAes:
+  type SecBlock = enum
+    secBlkSha, secBlkAes, secBlkTrng, secBlkPka, secBlkCdet, secBlkGmac
+  const ClicMtimeBase = 0x2000e000'u
+  var leaseTick: uint32
+  proc secClaimGroup0(engine: SecBlock; release: var bool): bool =
+    doAssert engine == secBlkAes and not irqsEnabled
+    release = false
+    true
+  proc secReleaseGroup0(engine: SecBlock; release: bool) = doAssert false
+  include "PORT/sec_dma_lease.nim"
+
 include "PORT/aes_engine.nim"
 
 proc provider(ctx: ptr AesContext; input, output: ptr uint8): cint
     {.exportc: "bl808_mbedtls_aes_encrypt", cdecl.} =
   aesEncryptBlock(ctx, input, output)
+
+when MbedTlsDmaAes:
+  proc decryptProvider(ctx: ptr AesContext; input, output: ptr uint8): cint
+      {.exportc: "bl808_mbedtls_aes_decrypt", cdecl.} =
+    aesDmaBlock(ctx, input, output, true)
 
 proc dmaVisible(address, size: uint): bool =
   doAssert (address == cast[uint](addr aesDescriptor) and size == 60) or
@@ -108,6 +131,10 @@ proc initSbox() =
     if p == 1: break
   sbox[0] = 0x63
 initSbox()
+
+when MbedTlsDmaAes:
+  var encryptedBlocks: seq[tuple[key: array[32, uint8]; keyBytes: int;
+                                 plain, cipher: array[16, uint8]]]
 
 proc referenceEncrypt(key: openArray[uint8]; input: array[16, uint8]): array[16, uint8] =
   let nk = key.len div 4
@@ -158,7 +185,8 @@ proc engineRuns() =
     of 1: 32
     else: 0
   doAssert keyBytes != 0
-  doAssert (control and not (3'u32 shl 3)) == ((1'u32 shl 9) or (1'u32 shl 16))
+  let modeBits = (3'u32 shl 3) or (if MbedTlsDmaAes: AesLinkDecrypt else: 0'u32)
+  doAssert (control and not modeBits) == ((1'u32 shl 9) or (1'u32 shl 16))
   doAssert aesDescriptor.iv == default(array[4, uint32])
   keySizesSeen.incl keyBytes.uint8
   var key: array[32, uint8]
@@ -166,11 +194,31 @@ proc engineRuns() =
   copyMem(addr key[0], addr aesDescriptor.key[0], 32)
   for i in keyBytes ..< 32: doAssert key[i] == 0
   copyMem(addr plain[0], addr aesSource[0], 16)
-  var cipher = referenceEncrypt(key.toOpenArray(0, keyBytes - 1), plain)
-  if started == corruptAt: cipher[5] = cipher[5] xor 0x40
-  copyMem(addr aesDestination[0], addr cipher[0], 16)
+  var resultBlock: array[16, uint8]
+  if (control and AesLinkDecrypt) != 0:
+    when MbedTlsDmaAes:
+      var found = false
+      for entry in encryptedBlocks:
+        if entry.keyBytes == keyBytes and entry.key == key and entry.cipher == plain:
+          resultBlock = entry.plain
+          found = true
+          break
+      doAssert found, "test decryption must use a known ciphertext"
+    else:
+      doAssert false
+  else:
+    resultBlock = referenceEncrypt(key.toOpenArray(0, keyBytes - 1), plain)
+    when MbedTlsDmaAes:
+      encryptedBlocks.add((key, keyBytes, plain, resultBlock))
+  if started == corruptAt: resultBlock[5] = resultBlock[5] xor 0x40
+  copyMem(addr aesDestination[0], addr resultBlock[0], 16)
 
 proc regRead(address: uint): uint32 =
+  when MbedTlsDmaAes:
+    if address == ClicMtimeBase:
+      doAssert irqsEnabled
+      leaseTick += 1000
+      return leaseTick
   if address == AesLinkAddress: return linkValue
   if address == AesEndianAddress: return endianValue
   if address == AesControl:
@@ -290,7 +338,7 @@ def openssl_enc(tmp_path: Path, cipher: str, key: bytes, plain: bytes, iv: bytes
     return result.stdout
 
 
-def run(tmp_path: Path, checks: str) -> None:
+def run(tmp_path: Path, checks: str, dma_only: bool = False) -> None:
     nim = shutil.which("nim")
     if not nim or not (LIBRARY / "aes.c").is_file():
         pytest.skip("needs Nim and the vendored Mbed TLS")
@@ -298,6 +346,7 @@ def run(tmp_path: Path, checks: str) -> None:
     path.write_text(FAKE.replace("LIBRARY", str(LIBRARY)).replace("PORT", str(PORT)) + checks)
     result = subprocess.run(
         [nim, "c", "-r", "--skipParentCfg", "--skipProjCfg", "--skipUserCfg", "--hints:off",
+         *(["-d:testDmaAes"] if dma_only else []),
          "--assertions:on", f"--path:{ROOT / 'src'}", f"--nimcache:{tmp_path / 'cache'}", str(path)],
         capture_output=True, text=True, timeout=180, cwd=ROOT)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -386,3 +435,41 @@ doAssert inFlight and writes.len == writesAtTrigger
 doAssert (controlValue and AesEnable) != 0      # still claimed: nobody may borrow it
 doAssert aesDescriptor != default(AesLink)      # a DMA that may still run keeps its buffers
 ''')
+
+
+def test_dma_aes_encrypts_and_decrypts_with_a_raw_key_context(tmp_path: Path) -> None:
+    checks = ""
+    for key, plain, cipher in FIPS197:
+        checks += f'doAssert ecb("{key}", "{plain}", 1) == hex("{cipher}")\n'
+        checks += f'doAssert ecbDecrypt("{key}", "{cipher}") == hex("{plain}")\n'
+    run(tmp_path, checks + r'''
+doAssert aesBackend == [2'u32, 2'u32, 2'u32, 6'u32, 0'u32, 0'u32]
+doAssert started == 12 and engineAtRest()
+
+var key = hex("000102030405060708090a0b0c0d0e0f")
+var plain = hex("00112233445566778899aabbccddeeff")
+var output: array[16, uint8]
+var ctx: AesContext
+aesInit(addr ctx)
+doAssert ctx.buf.len == 8
+doAssert aesSetKeyEnc(addr ctx, addr key[0], 128) == 0
+doAssert ctx.nr == 10 and ctx.rk_offset == 0
+doAssert ctx.buf[0] == 0x03020100'u32 and ctx.buf[4] == 0
+doAssert aesSetKeyEnc(addr ctx, addr key[0], 120) != 0
+for flag in [AesBusy, AesEnable, AesLinkMode]:
+  let before = writes.len
+  controlValue = flag
+  doAssert aesCryptEcb(addr ctx, 1, addr plain[0], addr output[0]) == -0x0070
+  doAssert started == 12 and writes.len == before and irqsEnabled
+  doAssert output == default(typeof(output))
+  doAssert controlValue == flag
+
+controlValue = OriginalControl
+stuckAt = started + 1
+doAssert aesCryptEcb(addr ctx, 1, addr plain[0], addr output[0]) == -0x0070
+doAssert aesBackend == [3'u32, 3'u32, 3'u32, 6'u32, 0'u32, 1'u32]
+doAssert output == default(typeof(output)) and inFlight and irqsEnabled
+let descriptor = aesDescriptor
+doAssert aesCryptEcb(addr ctx, 1, addr plain[0], addr output[0]) == -0x0070
+doAssert aesDescriptor == descriptor and writes.len == writesAtTrigger
+''', dma_only=True)

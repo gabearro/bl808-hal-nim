@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from test_wifi_auth_frames import layouts
 from test_wifi_disconnect_tx import FW, procedure
 from test_wifi_message_allocation import run_program
 from test_wifi_mfp_control import PLATFORM, RX_CONTEXT, RX_MIC_MODEL
@@ -12,7 +11,7 @@ from test_wifi_mfp_control import PLATFORM, RX_CONTEXT, RX_MIC_MODEL
 
 def source() -> str:
     code = "var interrupts, expectedIrq: bool\nvar onMic: proc()\n" + PLATFORM
-    code += layouts("RxStationIdentity") + r'''
+    code += r'''
 type
   VifKeySlotView = Key
   RxlEnv = object
@@ -20,7 +19,7 @@ type
 var
   rxKeyRevision = 1'u64
   rxKeyLastChanged: array[19, uint64]
-  rxStationIdentities: array[1, RxStationIdentity]
+  rxHarvestKeyRevisions: array[1, uint64]
   descriptor: uint8
   sessionCurrent: bool
   lower: RxlEnv
@@ -80,10 +79,11 @@ proc setup(vif, slot: int; enabled: bool) =
   sessionCurrent = true
   rxKeyRevision = 1
   rxKeyLastChanged = default(typeof(rxKeyLastChanged))
-  rxStationIdentities[0].keyRevision = 1
+  rxHarvestKeyRevisions[0] = 1
   interrupts = enabled
   expectedIrq = enabled
   onMic = nil
+  micFailed = false
   micCalls = 0
   computedMic = 0x0123456789ABCDEF'u64
   policyEnv = MfpMgmtFramePolicyView(frameCtrl: 0xC0, bodyOffset: 24,
@@ -106,6 +106,17 @@ proc receive(legacy = false): bool =
 
 
 CASES = {
+    "crypto_fault_matches_zero_mic": r'''
+let mmie = mmieAt(addr frame[26])
+mmie.mic = default(typeof(mmie.mic))
+micFailed = true
+let before = frame
+doAssert receive() and upload == 0
+doAssert selected().replayCounters[0].pnLow == 0 and frame == before
+upload = 1
+doAssert receive(true) and upload == 0
+doAssert selected().replayCounters[0].pnLow == 0 and frame == before
+''',
     "legacy_revision_wrap": r'''
 rxKeyRevision = high(uint64)
 rxKeyLastChanged[rxMgtKeyIndex(selected())] = 1
@@ -135,7 +146,7 @@ doAssert selected().replayCounters[0].pnLow == 4
 ''',
     "fresh_capture": r'''
 rxKeyChange(selected())
-rxStationIdentities[0].keyRevision = rxKeyRevision
+rxHarvestKeyRevisions[0] = rxKeyRevision
 doAssert not receive() and upload == 1 and micCalls == 1
 doAssert selected().replayCounters[0].pnLow == 4
 ''',

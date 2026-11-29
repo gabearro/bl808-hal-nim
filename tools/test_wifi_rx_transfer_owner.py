@@ -8,6 +8,7 @@ from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
 from test_wifi_rx_channel_capture import source as channel_source
 from test_wifi_rx_chain import PLATFORM as CHAIN_PLATFORM, CHECKS as CHAIN_CHECKS
+from test_wifi_rx_chain import rx_payload_chain_source
 from test_wifi_rx_decapsulation import CHECKS, FW
 from test_wifi_rx_raw import source as raw_source
 
@@ -215,8 +216,8 @@ for variant in 0 .. 4:
 def test_bounded_transfer_chain_bookkeeping(tmp_path: Path, mode: str) -> None:
     code = CHAIN_PLATFORM
     lower = (FW.parent / "rx_layer.nim").read_text()
-    for name in ("rxPayloadDescIndex", "rxPayloadChainBounds", "rxl_mpdu_free",
-                 "rxTransferFrame", "rxl_mpdu_transfer"):
+    code += rx_payload_chain_source(lower)
+    for name in ("rxl_mpdu_free", "rxTransferFrame", "rxl_mpdu_transfer"):
         code += procedure(lower, name)
     code += CHAIN_CHECKS.split("\nfor count in 1 .. 41:", 1)[0]
     run_program(tmp_path, mode, code + r'''

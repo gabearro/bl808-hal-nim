@@ -7,7 +7,11 @@ import pytest
 
 from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
-from test_wifi_rf_power_replay import RF, array_constant, object_type
+from test_wifi_rf_power_replay import RF, array_constant, object_type, register_program_source
+
+
+def synth_defaults_source(rf: str) -> str:
+    return register_program_source() + procedure(rf, "programRfcSynthDefaults")
 
 
 def modem_early_source() -> str:
@@ -95,7 +99,7 @@ proc volatileStore(p: ptr uint32; value: uint32) =
 proc updateReg32(p: ptr uint32; keep, value: uint32) =
   volatileStore(p, (volatileLoad(p) and keep) or value)
 '''
-    return code + procedure(rf, "programRfcModemLateInit")
+    return code + synth_defaults_source(rf) + procedure(rf, "programRfcModemLateInit")
 
 
 def modem_vco_source() -> str:
@@ -223,6 +227,16 @@ modemInitCoreMode(WlXtal26M, 1, wifiOnly)
 for event in events: doAssert event.kind != 0xF001
 doAssert stagedHz == WlXtal40M
 doAssert rfRegs().xtalDividerConfig1c4 == 0x1F627627'u32
+
+# These divisions round to an exact half in binary64. Integer rounding
+# of the exact rational would return a divider one count smaller.
+for (hz, divider) in [(9_759_199'u32, 1_402_800_400'u32),
+                      (11_745_382'u32, 1_165_582_206'u32),
+                      (22_107_374'u32, 619_259_812'u32),
+                      (2_477_039_246'u32, 5_526_844'u32),
+                      (2_805_600_799'u32, 4_879_600'u32)]:
+  doAssert rfcModemXtalConfig(hz, RfcXtalConfigTable[xtalIndex(hz)]).xtalDividerConfig ==
+    divider
 ''')
 
 

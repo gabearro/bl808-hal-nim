@@ -54,7 +54,8 @@ for vif in 0'u8 .. 1:
           doAssert me.activeMask == (otherMask or (1'u32 shl vif))
           doAssert me.psDisableMask ==
             (if psOn == 0: otherMask else: otherMask or (1'u32 shl vif))
-          doAssert allocated.len == 6 and vifs[vif].state == 1
+          expectApRollbackReserve()
+          doAssert vifs[vif].state == 1
           doAssert apmVifRunning(vif)
 """
 

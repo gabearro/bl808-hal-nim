@@ -16,14 +16,13 @@
 ## block encryption (so the block cipher of GCM) on SEC_ENG; the P-256
 ## multiplications of ECDHE and of ECDSA signature checks, and the RSA
 ## public-key operation of RSA signature checks up to 2048 bits, on the PKA;
-## entropy from the TRNG. Each of these checks itself against the software
-## implementation on first use and falls back to it for good if they differ,
-## or just for one call while its engine is in use elsewhere. AES-GCM records
-## go to the chip whole (AES in counter mode, GHASH on the GMAC block). In
-## software stay: ChaCha20-Poly1305, X25519 and P-384, multiples of the P-256
-## base point (the built-in table is faster), RSA keys above 2048 bits, MD5, and
-## SHA-1 unless the image is built with the Wi-Fi provider
-## (-d:bl808WifiMbedTlsSha1Hardware). TLS handshakes here do not use SHA-1.
+## entropy from the TRNG. RSA and P-256 share a PKA lease and check the
+## accelerator with known-answer vectors on first use. Supported PKA
+## operations return an error if the lease expires or the hardware fails.
+## Standard M0 Wi-Fi flash builds use DMA for AES, GHASH, MD5 and SHA, and
+## report DMA ownership conflicts and hardware faults to Mbed TLS.
+## Software handles ChaCha20-Poly1305, X25519, P-384, P-256 base-point
+## multiplication, and RSA parameters outside the accelerator's limits.
 ##
 ## Certificates are not verified unless `verifyPeer` is set, and then against
 ## the anchors given to `tlsAddTrustAnchor` and the date given by

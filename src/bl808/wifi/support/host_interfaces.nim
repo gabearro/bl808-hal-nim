@@ -9,7 +9,6 @@ proc tlsf_get_used(): csize_t {.importc, cdecl.}
 proc tlsf_get_total(): csize_t {.importc, cdecl.}
 proc tlsf_get_largest_free(): csize_t {.importc, cdecl.}
 proc tlsf_get_alloc_fail_count(): csize_t {.importc, cdecl.}
-proc hw_validation_log_byte(b: uint8) {.importc, cdecl.}
 
 proc bl808_register_trap_handler(irq: uint32; handler: IrqHandler) {.importc, cdecl.}
 proc bl808_enable_peripheral_irq(irq: uint32; level: uint8) {.importc, cdecl.}

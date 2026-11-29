@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from test_wifi_disconnect_tx import procedure
+from test_wifi_message_allocation import WIFI_WORD_LAYOUT
 
 ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "src/bl808/wifi/fw"
@@ -412,7 +413,7 @@ def test_rate_trial(mode: str, scenario: str, tmp_path: Path) -> None:
     layout = (FW / "layout_types.nim").read_text()
     helpers = (FW / "runtime_helpers.nim").read_text()
     source = (FW / "rate_control.nim").read_text()
-    code = layout.split("# Linked list node", 1)[0] + PLATFORM
+    code = WIFI_WORD_LAYOUT + layout.split("# Linked list node", 1)[0] + PLATFORM
     code += "\ntype\n  RcRateEntryView" + layout.split("  RcRateEntryView", 1)[1].split("  TxFrameEnvView", 1)[0]
     code += "\ntemplate rcRateEntryAt" + helpers.split("template rcRateEntryAt", 1)[1].split("proc rcClearRateEntryTransientStats", 1)[0]
     if "proc rc_install_trial(" in source:

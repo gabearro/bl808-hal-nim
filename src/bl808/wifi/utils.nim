@@ -5,6 +5,8 @@
 ## lwIP is enabled with -d:bl808WifiRxPbufInput; lower-layer DMA descriptors
 ## remain separate from both kinds of copied packet.
 
+include size_options
+
 when defined(bl808m0) and defined(bl808WifiNimFw):
   import sdk_headers
   import host_table_layout

@@ -7,7 +7,7 @@ import pytest
 from test_wifi_auth_frames import layouts
 from test_wifi_channel_control import OP_STUBS, PLATFORM as CHANNEL_PLATFORM
 from test_wifi_switch_request import run_case as run_switch_case
-from test_wifi_disconnect_tx import FW, procedure
+from test_wifi_disconnect_tx import FAKE_EVENT_DISPATCH, FW, procedure
 from test_wifi_mac_state_poll import source as polling_source
 from test_wifi_message_allocation import run_program
 from test_wifi_tx_reset_owner import source as tx_reset_source
@@ -177,7 +177,7 @@ proc lowerEvent(p: pointer) {.cdecl.} =
   inc lowerEvents
   eventField = 0
 '''
-    code = source() + event_support
+    code = source() + event_support + FAKE_EVENT_DISPATCH
     code += "".join(procedure(kernel, name) for name in (
         "eventIndex32", "keDispatchEvent", "ke_evt_schedule"))
     run_program(tmp_path, mode, code + r'''

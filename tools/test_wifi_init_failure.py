@@ -9,6 +9,7 @@ from test_wifi_disconnect_tx import FW, procedure
 from test_wifi_main_startup import backend_source, source as main_source
 from test_wifi_message_allocation import run_program
 from test_wifi_mm_reset import source as reset_source
+from test_wifi_rf_power_replay import register_program_source
 
 
 MAC_PLATFORM = r'''
@@ -16,6 +17,7 @@ import std/tables
 var
   registers = initTable[uint, uint32]()
   writes: seq[tuple[address: uint, value: uint32]]
+  accesses: seq[tuple[writing: bool, address: uint]]
   calls: seq[string]
   ready: bool
   pending: uint32
@@ -36,10 +38,17 @@ proc configPrintf(format: cstring; nVap, endIdx, startIdx: cint) {.cdecl.} =
   calls.add("config-log")
 proc blOpsFunc(offset: int): pointer =
   if offset == 4 and configLogEnabled: cast[pointer](configPrintf) else: nil
-proc regRead(address: uint): uint32 = registers.getOrDefault(address)
+proc regRead(address: uint): uint32 =
+  accesses.add((false, address))
+  registers.getOrDefault(address)
 proc regWrite(address: uint; value: uint32) =
+  accesses.add((true, address))
   registers[address] = value
   writes.add((address, value))
+proc volatileLoad(reg: ptr uint32): uint32 = regRead(cast[uint](reg))
+proc volatileStore(reg: ptr uint32; value: uint32) = regWrite(cast[uint](reg), value)
+proc updateReg32(reg: ptr uint32; keep, bits: uint32) =
+  volatileStore(reg, (volatileLoad(reg) and keep) or bits)
 proc waitMacSoftResetClear(): bool = ready
 proc txControlEnv(): ptr typeof(tx) = addr tx
 proc ke_evt_set(mask: uint32) = pending = pending or mask
@@ -77,6 +86,7 @@ proc setupMac(success: bool) =
   ready = success
   calls.setLen(0)
   writes.setLen(0)
+  accesses.setLen(0)
   registers.clear()
   registers[MACHW_BASE + 0xE4] = 40
   registers[MACHW_BASE + 0xD8] = 0x0C000000'u32
@@ -97,7 +107,10 @@ def mac_source() -> str:
     interrupt_constants = re.findall(r"^  MACHW_INTC_.*$", kernel, re.M)
     code = registers + "\nconst\n" + "\n".join(interrupt_constants) + "\n"
     code += MAC_PLATFORM + procedure(kernel, "hal_machw_disable_int")
+    code += procedure(kernel, "queueMacResetRetry")
+    code += register_program_source()
     code += procedure(kernel, "snapshotMacTimingRegisters")
+    code += procedure(kernel, "rescaleMacTiming")
     code += procedure(kernel, "hal_machw_init") + procedure(kernel, "mm_init")
     return code + procedure((FW / "platform_bl.nim").read_text(), "bl_init")
 
@@ -288,41 +301,18 @@ API_PLATFORM = r'''
 type
   WifiConf = object
     country: array[8, uint8]
-  WifiMgmr = object
-    bytes: array[128, uint8]
-const
-  WifiConfCountryOff = 0
-  MgmrReadyOff = 0
-  MgmrApBcnIntOff = 2
-  MgmrApInfoTtlOff = 4
-  MgmrScanItemTimeoutOff = 8
-  MgmrScanItemsLockOff = 16
-  MgmrStatInfoOff = 24
-  StatDiagnoseLockOff = 0
-  StatDiagnoseGetLockOff = 8
-  WifiMgmrConfigScanItemTimeout = 1000
+  WifiWlanIface = object
+    marker: uint32
+const WifiConfCountryOff = 0
 var
-  manager: WifiMgmr
+  staInterface, apInterface: WifiWlanIface
   wifiStarted, fwStarted, hostPollEnabled, fwReady, wifiInitialized: bool
   connectCb, disconnectCb, beaconCb, eventCb: pointer
   calls: seq[string]
-  readyByte: uint8
   pmRegisterStatus, pmAffairStatus: cint
-proc mgmrRaw(): pointer = addr manager
-proc zero(p: pointer; size: uint) =
-  zeroMem(p, size.int)
-  if p == (addr manager): readyByte = 0
+proc zero(p: pointer; size: uint) = zeroMem(p, size.int)
 proc loadU8(p: pointer; offset: int): uint8 =
   cast[ptr UncheckedArray[uint8]](p)[offset]
-proc storeU8(p: pointer; offset: int; value: uint8) =
-  if p == (addr manager) and offset == MgmrReadyOff: readyByte = value
-proc storeU16(p: pointer; offset: int; value: uint16) = discard
-proc storeI32(p: pointer; offset: int; value: int32) = discard
-proc storePtr(p: pointer; offset: int; value: pointer) = discard
-proc ptrAt(p: pointer; offset: int): pointer = cast[pointer](cast[uint](p) + offset.uint)
-proc osMutexCreate(): pointer =
-  calls.add("mutex")
-  nil
 proc setupBlOps() = discard
 proc setupHosal() = discard
 proc bl808WifiBackendTrace(message: cstring) = discard
@@ -372,17 +362,19 @@ def test_public_backend_rejects_failed_firmware_start(tmp_path: Path, mode: str)
     run_program(tmp_path, mode, API_PLATFORM + implementation + facade + r'''
 fwReady = false
 hostPollEnabled = true
-readyByte = 1
+staInterface.marker = 1
+apInterface.marker = 2
 wifiInitialized = true
 doAssert wifi_mgmr_init(nil) != 0
 doAssert not fwStarted and not wifiStarted and not hostPollEnabled and not wifiInitialized
-doAssert readyByte == 0 and calls == @["firmware"]
+doAssert staInterface.marker == 0 and apInterface.marker == 0
+doAssert calls == @["firmware"]
 fwReady = true
 calls.setLen(0)
 doAssert wifi_mgmr_init(nil) == 0
-doAssert fwStarted and wifiStarted and hostPollEnabled and readyByte == 1 and wifiInitialized
-doAssert calls == @["firmware", "host", "phy", "poll", "pm-register", "pm-affair", "mutex", "mutex",
-                   "mutex", "connect", "disconnect", "beacon", "event"]
+doAssert fwStarted and wifiStarted and hostPollEnabled and wifiInitialized
+doAssert calls == @["firmware", "host", "phy", "poll", "pm-register", "pm-affair",
+                   "connect", "disconnect", "beacon", "event"]
 let before = calls
 doAssert wifi_mgmr_init(nil) == 0 and calls == before
 ''')
@@ -403,13 +395,12 @@ fwReady = true
 pmRegisterStatus = -1
 doAssert wifi_mgmr_init(nil) == -1
 doAssert not wifiStarted and not wifiInitialized and not hostPollEnabled
-doAssert readyByte == 0
 doAssert calls == @["firmware", "host", "phy", "poll", "pm-register"]
 pmRegisterStatus = 0
 calls.setLen(0)
 doAssert wifi_mgmr_init(nil) == 0
-doAssert wifiStarted and wifiInitialized and hostPollEnabled and readyByte == 1
+doAssert wifiStarted and wifiInitialized and hostPollEnabled
 doAssert calls == @["firmware", "host", "phy", "poll", "pm-register",
-  "pm-affair", "mutex", "mutex", "mutex", "connect", "disconnect",
+  "pm-affair", "connect", "disconnect",
   "beacon", "event"]
 ''')

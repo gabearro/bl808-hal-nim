@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from test_wifi_disconnect_tx import FW, procedure
+from test_wifi_disconnect_tx import FW, procedure, tx_completion_event_source, tx_host_completion_source
 from test_wifi_flush_recovery import integrated_source
 from test_wifi_message_allocation import run_program
 from test_wifi_rate_confirmation import PLATFORM as RATE_PLATFORM
@@ -20,7 +20,7 @@ proc me_tx_cfm_singleton(p: pointer) =
   if onRate != nil: onRate()
 ''', 1)
     tx = (FW / "tx_layer.nim").read_text()
-    body = procedure(tx, "txlCfmPending") + procedure(tx, "txl_cfm_evt")
+    body = tx_completion_event_source(tx).replace(tx_host_completion_source(tx), "", 1)
     existing = set(re.findall(r"\bnimFwDbg\w+", code))
     declarations = "\nvar\n" + "".join(
         f"  {name}: uint32\n" for name in sorted(set(re.findall(r"\bnimFwDbg\w+", body)) - existing)

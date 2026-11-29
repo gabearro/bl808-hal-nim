@@ -14,7 +14,7 @@ IRQ_STATE = r'''
 var
   interruptsEnabled = true
   printfInterruptsEnabled, teardownInterruptsEnabled: bool
-  onIrqRestore: proc()
+  onIrqRestore: proc() {.raises: [].}
 '''
 
 
@@ -381,7 +381,8 @@ def rx_ownership_source() -> str:
     identity = "type\n"
     for name in ("RxMgtProtection", "RxStationIdentity", "RxMgtIdentityNode"):
         identity += "  " + name + layout.split("  " + name, 1)[1].split("\n\n", 1)[0] + "\n"
-    return (identity + "\nvar rxMgtIdentities: ptr RxMgtIdentityNode\n"
+    return ((FW / "message_identity.nim").read_text() + identity
+            + "\nvar rxMgtIdentities: ptr KeMsgIdentity\n"
             + procedure(rx, "rxIdentityCurrent") + procedure(rx, "rxMgtMessageCurrent"))
 
 
@@ -442,7 +443,7 @@ proc txlFrameLeaseMatches(p: ptr HostTxDescView; generation: uint32): bool =
 
 def platform() -> str:
     layout = (FW / "layout_types.nim").read_text()
-    declarations = "type\n"
+    declarations = "type\n  MacDataFrameHeaderView = Header\n"
     for name in ["SmSaQueryFrameView", "SmDeauthFrameView"]:
         declarations += "  " + name + layout.split("  " + name, 1)[1].split("\n\n  ", 1)[0] + "\n"
     source = (FW / "scan_station_ap_me.nim").read_text()
@@ -490,7 +491,8 @@ proc seedSaQuery(vif: uint8; armed = false) =
 
 def test_sa_query_tx_contract(tmp_path: Path) -> None:
     source = (FW / "scan_station_ap_me.nim").read_text()
-    run_nim(tmp_path, platform() + procedure(source, "smTrySubmitSaQuery")
+    run_nim(tmp_path, platform() + procedure(source, "copyTxMacHeaderAddresses")
+            + procedure(source, "smTrySubmitSaQuery")
             + procedure(source, "sm_send_sa_query") + TX_BASELINE)
 
 
@@ -498,7 +500,7 @@ def exchange_source() -> str:
     source = (FW / "scan_station_ap_me.nim").read_text()
     tasks = (FW / "task_handlers.nim").read_text()
     procedures = "".join(procedure(source, name) for name in [
-        "smTrySubmitSaQuery", "sm_send_sa_query", "sm_issue_sa_query_request", "sm_sa_query_handler",
+        "copyTxMacHeaderAddresses", "smTrySubmitSaQuery", "sm_send_sa_query", "sm_issue_sa_query_request", "sm_sa_query_handler",
     ])
     procedures += procedure(tasks, "sm_sa_query_timeout_ind_handler")
     procedures += procedure(source, "sm_deauth_handler")
@@ -731,10 +733,10 @@ def test_retired_queued_management_is_not_readmitted(tmp_path: Path) -> None:
 for kind in 0 .. 3:
   for replaced in 0 .. 2:
     setupSA(1, 4)
-    var ticket = RxMgtIdentityNode(message: addr messageHeader,
+    var ticket = RxMgtIdentityNode(link: KeMsgIdentity(header: addr messageHeader),
       identity: RxStationIdentity(captured: true, associated: true, station: 4,
         vif: 1, epoch: stationEpochs[4], vifEpochs: rxVifEpochs))
-    rxMgtIdentities = addr ticket
+    rxMgtIdentities = addr ticket.link
     doAssert rxMgtMessageCurrent(addr messageHeader) # Scheduler admitted it.
     case replaced
     of 1: inc rxVifEpochs[1]
@@ -867,17 +869,17 @@ for protection in [rxMgtProtectionUnknown, rxMgtVerifiedCcmp, rxMgtVerifiedBip, 
   var msg = SmDeauthFrameView(vifIdx: 1, staIdx: 4, frameFlags: viaQuery.uint8,
     sa: vifs[1].macAddr, bssid: vifs[1].bssid, reason: 7)
   setFrameLen(addr msg, 26)
-  var ticket = RxMgtIdentityNode(message: addr messageHeader,
+  var ticket = RxMgtIdentityNode(link: KeMsgIdentity(header: addr messageHeader),
     identity: RxStationIdentity(captured: true, associated: true, station: 4, vif: 1,
       epoch: stationEpochs[4], vifEpochs: rxVifEpochs, mgmtProtection: protection))
-  rxMgtIdentities = if protection == rxMgtProtectionUnknown: nil else: addr ticket
+  rxMgtIdentities = if protection == rxMgtProtectionUnknown: nil else: addr ticket.link
   sm_deauth_handler(addr msg)
   rxMgtIdentities = nil
   if viaQuery:
     doAssert nimFwDbgPeerDisconnect[0] == 0
     # Another indication can reuse the storage before the query expires.
     ticket.identity.mgmtProtection = rxMgtVerifiedBip
-    rxMgtIdentities = addr ticket
+    rxMgtIdentities = addr ticket.link
     for _ in 0 .. 2:
       macNow = smSaQuery.deadline
       deliverSaExpiry()

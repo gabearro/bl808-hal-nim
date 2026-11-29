@@ -8,6 +8,7 @@ from test_wifi_disconnect_tx import FW, procedure
 from test_wifi_message_allocation import run_program
 from test_wifi_rx_channel_capture import source as channel_source
 from test_wifi_rx_chain import PLATFORM as CHAIN_PLATFORM, CHECKS as CHAIN_CHECKS
+from test_wifi_rx_chain import rx_payload_chain_source
 
 
 def source() -> str:
@@ -169,8 +170,7 @@ for variant in 0 .. 3:
 def test_retained_frame_release_returns_payload_chain(tmp_path: Path, mode: str) -> None:
     code = CHAIN_PLATFORM
     lower = (FW / "rx_layer.nim").read_text()
-    for name in ("rxPayloadDescIndex", "rxPayloadChainBounds", "rxl_mpdu_free"):
-        code += procedure(lower, name)
+    code += rx_payload_chain_source(lower) + procedure(lower, "rxl_mpdu_free")
     code += procedure((FW / "mac_config_debug.nim").read_text(), "bl60x_firmwre_mpdu_free")
     code += CHAIN_CHECKS.split("\nfor count in 1 .. 41:", 1)[0]
     run_program(tmp_path, mode, code + r'''

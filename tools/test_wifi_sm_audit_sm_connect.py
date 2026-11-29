@@ -882,9 +882,9 @@ proc staInfoForIdx(index: uint8): ptr Station =
   addr stations[index]
 proc vif_mgmt_set_ap_bcn_int(vif: pointer; interval: uint16) = inc apIntervals
 proc beaconInterval(msgBody: pointer): uint16 =
-  var cfmBasicId: uint16
+  var sendBasicCfm: bool
 ''' + body + r'''
-  cfmBasicId
+  if sendBasicCfm: MM_SET_BEACON_INT_CFM else: 0'u16
 vifs[1] = Vif(vifType: 0, staIdx: 2)
 var request = MmSetBeaconIntReqPayload(interval: 100, vifIdx: 1)
 doAssert beaconInterval(addr request) == MM_SET_BEACON_INT_CFM

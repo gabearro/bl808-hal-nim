@@ -1,5 +1,7 @@
 proc bl_main_apm_start*(ssid, password: cstring; channel: cint; hiddenSsid: uint8;
                         bcnInt: uint16): cint {.exportc, cdecl.} =
+  when defined(bl808WifiStationOnly):
+    return -1
   var cfm: array[SizeApmStartCfm, uint8]
   let apVif = vifAt(BlVifAp)
   if loadU8(apVif, BlVifUpOff) == 0: return -Eio
@@ -27,17 +29,23 @@ proc bl_main_apm_start*(ssid, password: cstring; channel: cint; hiddenSsid: uint
     storeU8(sta, BlStaQosOff, 1'u8)
 
 proc bl_main_apm_stop*(): cint {.exportc, cdecl.} =
+  when defined(bl808WifiStationOnly):
+    return -1
   let apVif = vifAt(BlVifAp)
   if loadU8(apVif, BlVifUpOff) == 0: return -Eio
   bl_send_apm_stop_req(hwPtr(), loadU8(apVif, BlVifVifIdxOff))
 
 proc bl_main_apm_sta_cnt_get*(staCnt: ptr uint8): cint {.exportc, cdecl.} =
+  when defined(bl808WifiStationOnly):
+    return -1
   if staCnt == nil:
     return -1
   staCnt[] = NxRemoteStaStoreMax.uint8
   0
 
 proc bl_main_apm_sta_info_get*(apmStaInfo: pointer; idx: uint8): cint {.exportc, cdecl.} =
+  when defined(bl808WifiStationOnly):
+    return -1
   if apmStaInfo == nil or idx.uint >= NxRemoteStaStoreMax:
     return -1
   let sta = staAt(idx.uint)
@@ -53,6 +61,8 @@ proc bl_main_apm_sta_info_get*(apmStaInfo: pointer; idx: uint8): cint {.exportc,
   0
 
 proc bl_main_apm_sta_delete*(staIdx: uint8): cint {.exportc, cdecl.} =
+  when defined(bl808WifiStationOnly):
+    return -1
   if staIdx.uint >= NxRemoteStaStoreMax:
     return -1
   let sta = staAt(staIdx.uint)
@@ -69,10 +79,14 @@ proc bl_main_apm_sta_delete*(staIdx: uint8): cint {.exportc, cdecl.} =
   0
 
 proc bl_main_apm_remove_all_sta*(): cint {.exportc, cdecl.} =
+  when defined(bl808WifiStationOnly):
+    return -1
   for remoteStaStoreIndex in 0'u ..< NxRemoteStaStoreMax:
     if loadU8(staAt(remoteStaStoreIndex), BlStaIsUsedOff) == 1'u8:
       discard bl_main_apm_sta_delete(remoteStaStoreIndex.uint8)
   0
 
 proc bl_main_conf_max_sta*(maxStaSupported: uint8): cint {.exportc, cdecl.} =
+  when defined(bl808WifiStationOnly):
+    return -1
   bl_send_apm_conf_max_sta_req(hwPtr(), maxStaSupported)

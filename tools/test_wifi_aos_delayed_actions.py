@@ -10,6 +10,19 @@ from test_wifi_message_allocation import run_program
 
 
 CASES = {
+    "deadline_crosses_low_word_boundary": r'''
+var calls = 0
+proc action(arg: pointer) {.cdecl.} = inc calls
+clock = (1'u64 shl 32) * 1000 - 2000
+doAssert aos_post_delayed_action(5, cast[pointer](action), nil) == 0
+clock += 4000
+doAssert aosNextDelayedDelayUs(clock) == 1000
+aosPollDelayedActions()
+doAssert calls == 0
+clock += 1000
+aosPollDelayedActions()
+doAssert calls == 1
+''',
     "negative_delay_precedes_zero": r'''
 var seen: seq[int]
 proc action(arg: pointer) {.cdecl.} = seen.add(cast[ptr int](arg)[])

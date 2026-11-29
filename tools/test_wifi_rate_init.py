@@ -8,19 +8,19 @@ import subprocess
 import pytest
 
 from test_wifi_disconnect_tx import procedure
-from test_wifi_message_allocation import run_program
+from test_wifi_message_allocation import WIFI_WORD_LAYOUT, run_program
 
 ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "src/bl808/wifi/fw"
 
 PLATFORM = r"""
 const
-  MAX_STAS = 10
+  STA_MGMT_FREE_STAS = 5
   MAX_VIFS = 2
   VIF_TYPE_STA = 0'u8
   MACHW_TIMLO_REG = 0x24B00120'u
 var
-  rcStaStatsPool: array[2000, uint8]
+  rcStaStatsPool: array[STA_MGMT_FREE_STAS * RC_STATS_SIZE, uint8]
   me_env: array[34, uint32]
   rcPrngState: uint32
   rxVifEpochs: array[2, uint32]
@@ -343,7 +343,7 @@ def source() -> str:
     layout = (FW / "layout_types.nim").read_text()
     helpers = (FW / "runtime_helpers.nim").read_text()
     source = (FW / "rate_control.nim").read_text()
-    code = "import std/bitops\n" + (FW.parent / "fw_constants/rate_control.nim").read_text()
+    code = WIFI_WORD_LAYOUT + "import std/bitops\n" + (FW.parent / "fw_constants/rate_control.nim").read_text()
     code += layout.split("# Linked list node", 1)[0]
     code += PLATFORM + "\ntype\n  RcRateEntryView" + layout.split("  RcRateEntryView", 1)[1].split("  TxFrameEnvView", 1)[0]
     code += "\ntype\n  MeEnvView" + layout.split("  MeEnvView", 1)[1].split("\n\n", 1)[0]

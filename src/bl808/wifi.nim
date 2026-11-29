@@ -40,7 +40,7 @@ when defined(bl808m0):
   import wifi/tx
   import wifi/utils
   import wifi/wpa2_pmk
-  when defined(bl808WifiMbedTlsSha1Hardware):
+  when defined(bl808WifiMbedTlsSha1Hardware) and not defined(bl808MbedTlsSharedSha):
     import wifi/mbedtls_sha1_alt
 
 include wifi/facade_parts/public_types

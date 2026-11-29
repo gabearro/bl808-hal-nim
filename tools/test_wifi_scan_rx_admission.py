@@ -1,12 +1,12 @@
 """Check scan RX admission and bounded vendor-IE matching."""
 
 from pathlib import Path
-import re
 import shutil
 import subprocess
 
 import pytest
 
+from test_wifi_auth_frames import layouts
 from test_wifi_disconnect_tx import procedure, scanu_request_current
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,10 +40,15 @@ type
     filterBssid: array[6, uint8]
   WpaParsedInfoView = object
     caps: uint16
+  WpaParsedInfoBuffer = object
+    view: WpaParsedInfoView
+  ScanuCachedSsid = object
+    generation: uint32
   Result = object
     valid: uint8
     cachedRxuMgtInd: pointer
     rssi: int8
+  ScanuResultEntry = Result
   Callbacks = object
     parseSecurityIe: pointer
   Ds = object
@@ -56,7 +61,7 @@ var
   scanu_env: Env
   resultEntry: Result
   state: uint16
-  parses, lookups, forwards, notifications, logs: int
+  lookups, forwards, notifications, logs: int
   nimFwDbgScanFrameSeen: uint32
   callbacks: Callbacks
   wpa_cbs: pointer
@@ -64,8 +69,7 @@ var
   allocation: pointer
   allocated: uint32
   scanuOwn: tuple[op: tuple[serial: uint32]]
-  cachedSsid: tuple[generation: uint32]
-  exposeSecurityIe: bool
+  cachedSsid: ScanuCachedSsid
   callbackCalls: int
 proc rxuMgtIndAt(p: pointer): ptr RxuMgtIndView = cast[ptr RxuMgtIndView](p)
 proc rxuMgtIndMsgAt(p: pointer): ptr RxuMgtIndMsgView = cast[ptr RxuMgtIndMsgView](p)
@@ -98,14 +102,6 @@ proc ke_msg_forward_and_change_id(p: pointer; id: uint16; dest, source: uint8) =
 proc ke_msg_send_basic(id: uint16; dest, source: uint8) =
   doAssert id == 76 and dest == 1 and source == 2
   inc notifications
-proc find_wpa_rsn_ie(data: pointer; length: uint32; wpa, rsn: ptr pointer) =
-  inc parses
-  wpa[] = nil
-  rsn[] = nil
-  if exposeSecurityIe and length >= 2:
-    let ie = cast[ptr MacIeView](data)
-    if ie.id == 48: rsn[] = data
-    elif ie.id == 221: wpa[] = data
 proc parseSecurity(data: pointer; length: uint8; output: pointer): pointer {.cdecl.} =
   inc callbackCalls
   nil
@@ -135,12 +131,10 @@ proc setup(length: uint32 = 68; subtype: uint16 = 0x80) =
   scanu_env = Env(paramPtr: addr request,
     filterBssid: [2'u8, 3, 4, 5, 6, 7])
   resultEntry = default(Result)
-  parses = 0
   lookups = 0
   forwards = 0
   notifications = 0
   logs = 0
-  exposeSecurityIe = false
   callbackCalls = 0
   wpa_cbs = nil
   callbacks.parseSecurityIe = cast[pointer](parseSecurity)
@@ -154,12 +148,20 @@ proc putIes(ies: openArray[uint8]) =
   for i, value in ies: dest[i] = value
 """
 
+def scan_frame_ies_type(scan: str) -> str:
+    return "type ScanFrameIes" + scan.split("type ScanFrameIes", 1)[1].split("\nproc ", 1)[0]
+
+
 CHECKS = r"""
+proc scanuRxFrameValid(frame: pointer; length: uint32): bool =
+  var ies: ScanFrameIes
+  scanuReadFrameIes(frame, length, ies)
+
 for length in 0'u32 .. 67:
   setup(length)
   doAssert not scanuRxFrameValid(allocation, length)
   doAssert rxu_mgt_ind_handler_scanu(allocation) == KeMsgConsumed
-  doAssert parses == 0 and forwards == 0 and lookups == 0
+  doAssert forwards == 0 and lookups == 0
 doAssert rxu_mgt_ind_handler_scanu(nil) == KeMsgConsumed
 
 # The physical buffer has slack, but it is outside the message's owned extent.
@@ -168,7 +170,7 @@ setup(70)
 header.paramLen = 69
 doAssert not scanuRxFrameValid(allocation, header.paramLen)
 doAssert rxu_mgt_ind_handler_scanu(allocation) == KeMsgConsumed
-doAssert parses == 0 and lookups == 0 and forwards == 0
+doAssert lookups == 0 and forwards == 0
 
 for frameLength in [0, 1, 35, 36, 37, 65535]:
   setup()
@@ -176,7 +178,7 @@ for frameLength in [0, 1, 35, 36, 37, 65535]:
   let valid = frameLength == 36
   doAssert scanuRxFrameValid(allocation, allocated) == valid
   doAssert rxu_mgt_ind_handler_scanu(allocation) == (if valid: KeMsgNoFree else: KeMsgConsumed)
-  doAssert parses == valid.int
+  doAssert lookups == valid.int
 
 for subtype in [0x00, 0x10, 0x50, 0x51, 0x80, 0x84, 0xB0, 0xD0, 0x2080]:
   setup(68, subtype.uint16)
@@ -184,21 +186,22 @@ for subtype in [0x00, 0x10, 0x50, 0x51, 0x80, 0x84, 0xB0, 0xD0, 0x2080]:
 
 for join in [0'u8, 1]:
   for byteIndex in 0 ..< 6:
-    setup()
+    putIes([48'u8, 0])
+    wpa_cbs = addr callbacks
     scanu_env.bssidFilterEnabled = join
     rxuMgtIndAt(allocation).bssid[byteIndex] = rxuMgtIndAt(allocation).bssid[byteIndex] xor 2
     doAssert rxu_mgt_ind_handler_scanu(allocation) == KeMsgNoFree
-    doAssert forwards == 1 and parses == 0 and lookups == 0,
-      "a directed scan admitted the wrong BSSID before parsing"
+    doAssert forwards == 1 and callbackCalls == 0 and lookups == 0,
+      "a directed scan parsed security for the wrong BSSID"
   setup()
   scanu_env.bssidFilterEnabled = join
   doAssert rxu_mgt_ind_handler_scanu(allocation) == KeMsgNoFree
-  doAssert parses == 1 and lookups == 1
+  doAssert lookups == 1
   setup()
   scanu_env.filterBssid = [0xFF'u8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
   scanu_env.bssidFilterEnabled = join
   discard rxu_mgt_ind_handler_scanu(allocation)
-  doAssert parses == 1 and lookups == 1
+  doAssert lookups == 1
 
 for badField in 0 .. 2:
   setup()
@@ -206,7 +209,7 @@ for badField in 0 .. 2:
   elif badField == 1: request.scanType = 2
   else: request.ssid.length = 33
   discard rxu_mgt_ind_handler_scanu(allocation)
-  doAssert forwards == 1 and parses == 0 and lookups == 0
+  doAssert forwards == 1 and lookups == 0
 
 for id in [0'u8, 3, 32, 42, 45, 221]:
   for length in 0 .. 33:
@@ -224,7 +227,7 @@ for id in [0'u8, 3, 32, 42, 45, 221]:
       else: length < 5 or length >= 24
     doAssert scanuRxFrameValid(allocation, allocated) == valid
     doAssert rxu_mgt_ind_handler_scanu(allocation) == (if valid: KeMsgNoFree else: KeMsgConsumed)
-    if not valid: doAssert parses == 0 and lookups == 0 and forwards == 0
+    if not valid: doAssert lookups == 0 and forwards == 0
     if ie.len > 2:
       # Remove the last byte without changing the advertised TLV size.
       putIes(ie[0 ..< ie.high])
@@ -252,7 +255,7 @@ for ies in [@[0'u8, 0, 0, 1, 120],
   putIes(ies)
   doAssert not scanuRxFrameValid(allocation, allocated)
   doAssert rxu_mgt_ind_handler_scanu(allocation) == KeMsgConsumed
-  doAssert parses == 0 and lookups == 0 and forwards == 0
+  doAssert lookups == 0 and forwards == 0
 
 for ies in [@[48'u8, 0, 48, 0],
             @[221'u8, 4, 0, 0x50, 0xF2, 1,
@@ -260,11 +263,17 @@ for ies in [@[48'u8, 0, 48, 0],
   putIes(ies)
   doAssert not scanuRxFrameValid(allocation, allocated)
   doAssert rxu_mgt_ind_handler_scanu(allocation) == KeMsgConsumed
-  doAssert parses == 0 and lookups == 0 and forwards == 0
+  doAssert lookups == 0 and forwards == 0
 putIes([221'u8, 4, 0, 0x50, 0xF2, 1, 48, 0])
-doAssert scanuRxFrameValid(allocation, allocated)
+var parsedIes: ScanFrameIes
+doAssert scanuReadFrameIes(allocation, allocated, parsedIes)
+let ieStart = cast[uint](rxuMgtIndIeStart(allocation))
+doAssert parsedIes.wpa == macIeAt(ieStart)
+doAssert parsedIes.rsn == macIeAt(ieStart + 6)
+doAssert parsedIes.ssid == nil and parsedIes.dsParam == nil
 putIes([221'u8, 4, 1, 2, 3, 4, 221, 4, 1, 2, 3, 4])
-doAssert scanuRxFrameValid(allocation, allocated)
+doAssert scanuReadFrameIes(allocation, allocated, parsedIes)
+doAssert parsedIes.wpa == nil and parsedIes.rsn == nil
 
 # The security parser callback length is uint8; payloads 254 and 255 would wrap.
 for id in [48'u8, 221'u8]:
@@ -272,12 +281,11 @@ for id in [48'u8, 221'u8]:
     var ie = newSeq[uint8](claimed + 2)
     ie[0] = id
     ie[1] = claimed.uint8
+    if id == 221: ie[2..5] = [0'u8, 0x50, 0xF2, 1]
     putIes(ie)
-    exposeSecurityIe = true
     wpa_cbs = addr callbacks
     doAssert scanuRxFrameValid(allocation, allocated)
     discard rxu_mgt_ind_handler_scanu(allocation)
-    doAssert parses == 1
     doAssert callbackCalls == (if claimed == 253: 1 else: 0)
     doAssert lookups == (if claimed == 253: 1 else: 0)
     doAssert forwards == (if claimed == 253: 0 else: 1)
@@ -306,6 +314,39 @@ allocation = nil
 """
 
 
+def scanu_frame_owner_type(scan: str) -> str:
+    return scan[scan.index("type ScanuFrameOwner"):scan.index("proc scanuFrameOwnerCurrent")]
+
+
+def scanu_forward_frame(scan: str) -> str:
+    return procedure(scan, "scanuForwardFrame").split("type ScanuFrameOwner", 1)[0]
+
+
+def scanu_prepare_frame(scan: str, *, prefix_only: bool = False) -> str:
+    prepared = scan[scan.index("type ScanuPreparedFrame"):scan.index("proc scanuPrepareFrameResult")]
+    body = procedure(scan, "scanuPrepareFrameResult")
+    if prefix_only:
+        tail = body[body.index("  prepared = ScanuPreparedFrame("):]
+        body = body.split("  # Security info\n", 1)[0] + tail
+    return prepared + body
+
+
+def scanu_receive_prefix(scan: str) -> str:
+    return procedure(scan, "scanuReceiveFrame").split("  # A directed scan belongs", 1)[0]
+
+
+def scanu_admission_support(scan: str) -> str:
+    return (
+        (FW / "op.nim").read_text()
+        + "\nvar smOwn: tuple[op: Op]\n"
+        + scanu_frame_owner_type(scan)
+        + scanu_forward_frame(scan)
+        + "".join(procedure(scan, name) for name in (
+            "scanuFrameOwnerCurrent", "scanuParseSecurityIe",
+        ))
+    )
+
+
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 @pytest.mark.parametrize("mutation", [None, "capacity", "bssid", "ssid", "ds",
                                       "ssid_duplicate", "ds_duplicate",
@@ -318,7 +359,7 @@ def test_scan_rx_admission(tmp_path: Path, mode: str, mutation: str | None) -> N
     scan = (FW / "scan_station_ap_me.nim").read_text()
     tasks = (FW / "task_handlers.nim").read_text()
     mac = (FW / "mac_config_debug.nim").read_text()
-    names = ["scanuRxFrameValid", "scanuFrameMatchesBssid"]
+    names = ["scanuReadFrameIes", "scanuFrameMatchesBssid"]
     parts = {name: procedure(scan, name).split("\n{.emit:", 1)[0] for name in names}
     if mutation == "capacity":
         parts[names[0]] = parts[names[0]].replace(" or frameLength > payloadLength - headerLength", "")
@@ -328,37 +369,33 @@ def test_scan_rx_admission(tmp_path: Path, mode: str, mutation: str | None) -> N
         condition = {"ssid": "ie.len > 32", "ds": "ie.len != 1", "ht": "ie.len < 26"}[mutation]
         parts[names[0]] = parts[names[0]].replace(condition, "false")
     elif mutation == "ssid_duplicate":
-        parts[names[0]] = parts[names[0]].replace("seenSsid or ie.len > 32", "ie.len > 32")
+        parts[names[0]] = parts[names[0]].replace("ies.ssid != nil or ie.len > 32", "ie.len > 32")
     elif mutation == "ds_duplicate":
-        parts[names[0]] = parts[names[0]].replace("seenDsParam or ie.len != 1", "ie.len != 1")
+        parts[names[0]] = parts[names[0]].replace("ies.dsParam != nil or ie.len != 1", "ie.len != 1")
     elif mutation == "rsn_duplicate":
-        parts[names[0]] = parts[names[0]].replace("if seenRsn: return false", "if false: return false")
+        parts[names[0]] = parts[names[0]].replace("if ies.rsn != nil: return false", "if false: return false")
     elif mutation == "wpa_duplicate":
-        parts[names[0]] = parts[names[0]].replace("if seenWpa: return false", "if false: return false")
+        parts[names[0]] = parts[names[0]].replace("if ies.wpa != nil: return false", "if false: return false")
     elif mutation == "wmm":
-        parts[names[0]] = parts[names[0]].replace("body[4] == 1 and ie.len < 24", "false")
         parts[names[0]] = parts[names[0]].replace(
-            "body[3] == 2 and body[4] == 1:\n          var seenAccessCategories",
-            "false:\n          var seenAccessCategories")
+            "elif body[3] == 2 and ie.len >= 5 and body[4] == 1:",
+            "elif false:")
     dispatch = procedure(tasks, "rxu_mgt_ind_handler_scanu")
     if mutation == "dispatch":
-        dispatch = dispatch.replace("scanu_frame_handler(param, payloadLength)", "scanu_frame_handler(param, 0)")
+        dispatch = dispatch.replace("scanuReceiveFrame(param, payloadLength)", "scanuReceiveFrame(param, 0)")
     vsie = procedure(mac, "mac_vsie_find")
     # Compile the real entry path through cache lookup/notification. The later
     # directed-VIF/security/WPS population is intentionally not modeled here.
-    full_entry = procedure(scan, "scanu_frame_handler")
+    full_entry = procedure(scan, "scanuReceiveFrame")
     assert "c_strlen" not in full_entry and "rxuMgtIndSsidLogPtr" not in full_entry
-    entry = full_entry.split("  # Security info\n", 1)[0]
-    layout = (FW / "layout_types.nim").read_text()
-    types = ""
-    for name in ["MacIeView", "RxuMgtIndView", "RxuMgtIndMsgView"]:
-        types += re.search(rf"(?ms)^  {name}[^\n]*\n.*?(?=\n\n)", layout).group(0) + "\n"
+    entry = scanu_prepare_frame(scan, prefix_only=True) + scanu_receive_prefix(scan)
     program = tmp_path / "admission.nim"
-    program.write_text("type\n" + types + PLATFORM + procedure(mac, "mac_ie_find") + vsie
-                       + procedure(scan, "readLegacyRateIe") + "\n".join(parts.values())
+    program.write_text(layouts("MacIeView", "RxuMgtIndView", "RxuMgtIndMsgView")
+                       + PLATFORM + procedure(mac, "mac_ie_find") + vsie
+                       + scan_frame_ies_type(scan) + procedure(scan, "readLegacyRateIe") + "\n".join(parts.values())
                        + scanu_request_current()
                        + "\nproc scanEarlyEndRequest() = ke_msg_send_basic(0x4C, 1, 2)\n"
-                       + entry + dispatch + CHECKS)
+                       + scanu_admission_support(scan) + entry + dispatch + CHECKS)
     flags = {"checked": [], "release": ["-d:release", "--assertions:on"],
              "asan": ["--cc:clang", "--passC:-fsanitize=address", "--passL:-fsanitize=address"]}
     result = subprocess.run([nim, "c", "-r", "--skipParentCfg:on", "--skipProjCfg:on", "--skipUserCfg:on",

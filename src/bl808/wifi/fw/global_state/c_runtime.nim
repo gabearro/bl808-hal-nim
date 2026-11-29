@@ -1,8 +1,9 @@
 # Type alias for the platform log function used throughout the firmware.
 # SDK log-write ABI; printf and puts have separate operation slots.
+# The installed OS adapter logs and returns through the C ABI.
 type
   PlatformLogFunc* = proc(level: uint32; tag, file: cstring; line: cint;
-                         format: cstring) {.cdecl, varargs, raises: [Exception].}
+                         format: cstring) {.cdecl, varargs, raises: [].}
 
 # Helper: get a platform operation function pointer from g_bl_ops_funcs.
 proc blOpsFunc(operationSlotByteOffset: int): pointer {.inline.} =

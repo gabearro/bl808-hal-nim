@@ -261,7 +261,7 @@ def test_state_10_is_entered_only_by_the_teardown() -> None:
 
 def sm_handlers() -> list[str]:
     tables = (FW / "dispatch_tables.nim").read_text()
-    block = tables.split("var sm_default_state*", 1)[1].split("\n]\n", 1)[0]
+    block = tables.split("const sm_default_state*", 1)[1].split("\n]\n", 1)[0]
     return re.findall(r"keMsgHandlerAddress\((\w+)\)", block)
 
 

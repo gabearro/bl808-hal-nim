@@ -40,11 +40,12 @@ type
 var smCleanup {.wifiCtrl.}: SmCleanupOperation
 
 const
-  SmCleanupRequests = [ME_SET_PS_DISABLE_REQ, MM_SET_VIF_STATE_REQ,
-                       MM_STA_DEL_REQ, ME_SET_ACTIVE_REQ]
-  SmCleanupTasks = [TASK_ME, TASK_MM, TASK_MM, TASK_ME]
-  SmCleanupLengths = [MeSetPsDisableReqPayloadSize, MmSetVifStateReqPayloadSize,
-                      MmStaDelReqPayloadSize, MeSetActiveReqPayloadSize]
+  SmCleanupRequests = [
+    macRequestSpec(ME_SET_PS_DISABLE_REQ, TASK_ME, MeSetPsDisableReqPayloadSize),
+    macRequestSpec(MM_SET_VIF_STATE_REQ, TASK_MM, MmSetVifStateReqPayloadSize),
+    macRequestSpec(MM_STA_DEL_REQ, TASK_MM, MmStaDelReqPayloadSize),
+    macRequestSpec(ME_SET_ACTIVE_REQ, TASK_ME, MeSetActiveReqPayloadSize)
+  ]
   SmCleanupRetryUs = 10_000'u32
 
 proc smCleanupOwnsStation(station, vif: uint8; epoch: uint32): bool =
@@ -101,8 +102,7 @@ proc smCleanupNext() =
     indication.reason = smCleanup.reason
     indication.vifIdx = smCleanup.vif
     smCleanup.indication = message
-  let request = ke_msg_try_alloc(SmCleanupRequests[index], SmCleanupTasks[index],
-                                 TASK_SM, SmCleanupLengths[index])
+  let request = macAllocRequest(SmCleanupRequests[index], TASK_SM, recover = false)
   if request == nil:
     smCleanupRetry()
     return

@@ -1,3 +1,7 @@
+const MgmrProgressLog = not defined(bl808m0) or
+  defined(bl808WifiVerboseConnect) or defined(bl808WifiConnectTrace) or
+  defined(bl808WifiNimFwDiag)
+
 proc wifi_mgmr_prepare_join_after_scan(): cint =
   wifi_mgmr_recover_terminal_connect_failure(true)
 
@@ -20,7 +24,6 @@ proc wifi_mgmr_scan*(data: pointer; cb: ScanCompleteCb): cint {.exportc, cdecl.}
   scanDoneCount = 0
   scanItemCount = 0
   scanConfirmationStatus = high(uint32) # No firmware confirmation yet.
-  scanDiagReset()
   when defined(bl808WifiConnectCacheHint):
     scanCacheReset()
     scanCacheHintArmed = true
@@ -29,13 +32,15 @@ proc wifi_mgmr_scan*(data: pointer; cb: ScanCompleteCb): cint {.exportc, cdecl.}
                         ScanActive, 0)
   when defined(bl808WifiConnectCacheHint):
     if result != 0: scanCacheHintArmed = false
-  vendorPutsRaw("[WIFI] scan start rc=")
-  if result < 0:
-    vendorPutsRaw("-")
-    vendorPrintU32(uint32(-result), 10)
-  else:
-    vendorPrintU32(result.uint32, 10)
-  vendorPutsRaw("\r\n")
+  when MgmrProgressLog or defined(bl808WifiVerboseScan) or
+      defined(bl808WifiScanTrace):
+    vendorPutsRaw("[WIFI] scan start rc=")
+    if result < 0:
+      vendorPutsRaw("-")
+      vendorPrintU32(uint32(-result), 10)
+    else:
+      vendorPrintU32(result.uint32, 10)
+    vendorPutsRaw("\r\n")
 
 proc wifi_mgmr_sta_connect*(iface: ptr pointer; ssid, psk, pmk: cstring; mac: ptr uint8;
                             band: uint8; chanId: uint8): cint {.exportc, cdecl.} =
@@ -47,16 +52,19 @@ proc wifi_mgmr_sta_connect*(iface: ptr pointer; ssid, psk, pmk: cstring; mac: pt
   nimfwDbgStaConnectStage = 1
   nimfwDbgStaConnectResult = 0xFFFF_FFFF'u32
   nimfwDbgStaConnectState = sm_state.uint32
-  vendorPutsRaw("[WIFI] sta_connect enter\r\n")
+  when MgmrProgressLog:
+    vendorPutsRaw("[WIFI] sta_connect enter\r\n")
   nimfwDbgStaConnectStage = 2
   result = wifi_mgmr_prepare_join_after_scan()
   if result != 0:
-    vendorPutsRaw("[WIFI] sta_connect prepare fail\r\n")
+    when MgmrProgressLog:
+      vendorPutsRaw("[WIFI] sta_connect prepare fail\r\n")
     nimfwDbgStaConnectStage = 3
     nimfwDbgStaConnectState = sm_state.uint32
     nimfwDbgStaConnectResult = cast[uint32](result)
     return
-  vendorPutsRaw("[WIFI] sta_connect prepare ok\r\n")
+  when MgmrProgressLog:
+    vendorPutsRaw("[WIFI] sta_connect prepare ok\r\n")
   nimfwDbgStaConnectStage = 4
   nimfwDbgStaConnectState = sm_state.uint32
   let ssidLen = c_strlen(ssid)
@@ -75,7 +83,8 @@ proc wifi_mgmr_sta_connect*(iface: ptr pointer; ssid, psk, pmk: cstring; mac: pt
     scanCacheHintArmed = false
     if mayPin and scanCacheFind(ssid, ssidLen, mac, chanId, addr selectedBssid,
                      addr selectedChannel, addr selectedRssi):
-      vendorPutsRaw("[WIFI] sta_connect cache hit\r\n")
+      when MgmrProgressLog:
+        vendorPutsRaw("[WIFI] sta_connect cache hit\r\n")
       # Pin the join to the cache-selected BSSID. Letting the SM perform a
       # second SSID-only selection can make VIF/BSSID state diverge from the
       # auth frame target across retries when multiple APs share the SSID.
@@ -85,12 +94,14 @@ proc wifi_mgmr_sta_connect*(iface: ptr pointer; ssid, psk, pmk: cstring; mac: pt
       nimfwDbgStaConnectFreq = freq.uint32 or (selectedChannel.uint32 shl 16)
     else:
       if not mayPin: scanCacheClearSelection()
-      vendorPutsRaw("[WIFI] sta_connect cache miss\r\n")
+      when MgmrProgressLog:
+        vendorPutsRaw("[WIFI] sta_connect cache miss\r\n")
   connectDone = -1
   lastStatusCode = -1
   disconnectDone = 0
   const flags = WifiConnectDefault or WifiConnectPmfCapable
-  vendorPutsRaw("[WIFI] sta_connect dispatch\r\n")
+  when MgmrProgressLog:
+    vendorPutsRaw("[WIFI] sta_connect dispatch\r\n")
   nimfwDbgStaConnectStage = 5
   if connectBssid != nil:
     nimfwDbgStaConnectBssidLo = loadU32(cast[pointer](connectBssid), 0)
@@ -112,7 +123,8 @@ proc wifi_mgmr_sta_connect*(iface: ptr pointer; ssid, psk, pmk: cstring; mac: pt
   nimfwDbgStaConnectStage = 6
   nimfwDbgStaConnectResult = cast[uint32](result)
   nimfwDbgStaConnectState = sm_state.uint32
-  vendorPutsRaw("[WIFI] sta_connect dispatched\r\n")
+  when MgmrProgressLog:
+    vendorPutsRaw("[WIFI] sta_connect dispatched\r\n")
   discard mac
 
 proc wifi_mgmr_sta_disconnect*(): cint {.exportc, cdecl.} =

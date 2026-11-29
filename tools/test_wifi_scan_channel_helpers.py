@@ -93,12 +93,12 @@ def test_firmware_phy_conversion_boundaries(tmp_path: Path, mode: str) -> None:
 for sample in [(0'u8, 0xffff'u16), (1'u8, 2412'u16),
                (13'u8, 2472'u16), (14'u8, 2484'u16),
                (15'u8, 0xffff'u16)]:
-  doAssert phy_channel_to_freq(0'u8, sample[0]) == sample[1]
+  doAssert phy_channel_to_freq(0'u8, sample[0].cint) == sample[1]
 for sample in [(0'u8, 0xffff'u16), (1'u8, 5005'u16),
                (164'u8, 5820'u16), (165'u8, 5825'u16),
                (166'u8, 0xffff'u16)]:
-  doAssert phy_channel_to_freq(1'u8, sample[0]) == sample[1]
-doAssert phy_channel_to_freq(2'u8, 1'u8) == 0xffff'u16
+  doAssert phy_channel_to_freq(1'u8, sample[0].cint) == sample[1]
+doAssert phy_channel_to_freq(2'u8, 1.cint) == 0xffff'u16
 for sample in [(5000'u16, 0'u8), (5004'u16, 0'u8),
                (5005'u16, 1'u8), (5006'u16, 0'u8),
                (5009'u16, 0'u8), (5010'u16, 2'u8),
@@ -115,9 +115,9 @@ for sample in [(2411'u16, 0'u8), (2412'u16, 1'u8),
   doAssert phy_freq_to_channel(0'u8, sample[0]) == sample[1]
 doAssert phy_freq_to_channel(2'u8, 2412'u16) == 0'u8
 for channel in 1'u8 .. 14'u8:
-  doAssert phy_freq_to_channel(0'u8, phy_channel_to_freq(0'u8, channel)) == channel
+  doAssert phy_freq_to_channel(0'u8, phy_channel_to_freq(0'u8, channel.cint)) == channel
 for channel in 1'u8 .. 165'u8:
-  doAssert phy_freq_to_channel(1'u8, phy_channel_to_freq(1'u8, channel)) == channel
+  doAssert phy_freq_to_channel(1'u8, phy_channel_to_freq(1'u8, channel.cint)) == channel
 ''')
 
 

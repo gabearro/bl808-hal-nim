@@ -58,6 +58,15 @@ SECTIONS
         _esddma = .;
     } > RAMFUNC
 
+    /* Uncached SEC_ENG descriptors and scratch, cleared at boot. */
+    .sec_dma (NOLOAD) : ALIGN(16)
+    {
+        __sec_dma_start = .;
+        *(.sec_dma .sec_dma.*)
+        . = ALIGN(4);
+        __sec_dma_end = .;
+    } > RAMFUNC
+
     /* Initialized data: stored in flash, copied to RAM at startup */
     _sidata = LOADADDR(.data);
 

@@ -6,6 +6,7 @@ import pytest
 
 from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
+from test_wifi_rf_modem_late_init import synth_defaults_source
 from test_wifi_rf_power_replay import RF, object_type
 
 
@@ -40,6 +41,7 @@ proc rfBankHasBl808WlanCal(): bool = true
     code += procedure((RF.parents[3] / "radio_phy.nim").read_text(), "updateReg32")
     code += procedure(rf, "waitRfRfcUs")
     code += procedure(rf, "rfc_rc_fsm_force")
+    code += synth_defaults_source(rf)
     code += f'include "{RF.with_name("rf_bl808_rfc_tail.nim")}"\n'
     run_program(tmp_path, mode, code + r'''
 const

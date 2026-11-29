@@ -125,7 +125,8 @@ def source() -> str:
     interrupt_constants = re.findall(r"^  MACHW_INTC_.*$", kernel, re.M)
     code = constants + "\nconst\n" + "\n".join(interrupt_constants) + "\n"
     code += layouts("PsEnvView", "MmEnvView") + PLATFORM
-    for name in ["hal_machw_idle_req", "hal_machw_disable_int", "hal_machw_reset", "hal_machw_gen_handler",
+    for name in ["hal_machw_idle_req", "hal_machw_disable_int", "queueMacResetRetry",
+                 "hal_machw_reset", "hal_machw_gen_handler",
                  "hal_machw_monitor_mode", "mm_rx_filter_set"]:
         code += procedure(kernel, name)
     return code

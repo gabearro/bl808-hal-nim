@@ -9,6 +9,11 @@
 ## This module provides the init call and stats API.
 
 # Compile C sources alongside this module
+when defined(bl808WifiNimFw) and not (defined(bl808HeapFreeHistory) or
+    defined(bl808AllcoreWasmHttp)):
+  {.passC: "-DTLSF_NO_FREE_HISTORY".}
+when defined(bl808Wifi64KiBHeap):
+  {.passC: "-DTLSF_ARENA_LIMIT_LOG2=16".}
 {.compile: "tlsf.c".}
 {.compile: "baremetal_libc.c".}
 

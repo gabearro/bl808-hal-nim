@@ -67,8 +67,8 @@ for board in [false, true]:
           bl808RfChannelPowerComp[channel - 1].int64)
         let value = bl808RfTxGainComp.int64 + clamp(total.int64, -16'i64, 16'i64)
         let beforeCal = calibration
-        let beforeTable = bl808RfTxPowerTable
-        let beforeIndex = bl808RfTxPowerTableIndex
+        let beforeTable = powerRows()
+        let beforeIndex = powerIndices()
         var wanted = registerStorage
         wanted[0x704 div 4] = (wanted[0x704 div 4] and 0x00FFFFFF'u32) or
           (((value and 255).uint32) shl 24)
@@ -78,8 +78,8 @@ for board in [false, true]:
         doAssert registerStorage == wanted, "total power compensation changed the wrong RF fields or was skipped"
         doAssert mmioWrites == @[(cast[uint](addr rf70.txPowerComp704), wanted[0x704 div 4]),
           (cast[uint](addr rf70.txPowerComp7ac), wanted[0x7AC div 4])]
-        doAssert calibration == beforeCal and bl808RfTxPowerTable == beforeTable
-        doAssert bl808RfTxPowerTableIndex == beforeIndex
+        doAssert calibration == beforeCal and powerRows() == beforeTable
+        doAssert powerIndices() == beforeIndex
 ''')
 
 
@@ -91,9 +91,7 @@ for delta in -40 .. 40:
     setup()
     randomizeHardware()
     wb03 = true
-    for row in bl808RfTxPowerTable.mitems:
-      for value in row.mitems: value = signedHalf(randomWord().int64)
-    for index in bl808RfTxPowerTableIndex.mitems: index = -123
+    rfPriTxPowerAdjustment = (7'u8, signedHalf(randomWord().int64), 57'i16, -123'i16)
     bl808RfChipVersion = 1
     rf_pri_input_chip_ver(0)
     doAssert bl808RfChipVersion == 1
@@ -122,7 +120,7 @@ for delta in -40 .. 40:
       index = signedHalf(index.int64 - quotient)
       valid = valid and index >= 0 and index < rows.len.int16
     rf_pri_set_channel_total_pwr_comp(6)
-    doAssert bl808RfTxPowerTable == rows and bl808RfTxPowerTableIndex == indices,
+    doAssert powerRows() == rows and powerIndices() == indices,
       "chip-99 total compensation did not reset and adjust all rows and indices"
     doAssert calibration == beforeCal and bl808RfLowPowerTableDelta == beforeDelta
     var wanted = before

@@ -9,6 +9,7 @@ import textwrap
 import pytest
 
 from test_wifi_disconnect_tx import procedure
+from test_wifi_scan_rx_admission import scanu_forward_frame
 from test_wifi_message_allocation import run_program
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +22,8 @@ def test_sdk_wpa_parser_cipher_offsets() -> None:
         pytest.skip("clang is required")
     source = r'''
 #include "build/bl_iot_sdk_b773b3f/components/network/wifi/include/supplicant_api.h"
+_Static_assert(sizeof(wifi_wpa_ie_t) == 32, "RV32 WPA parser result size");
+_Static_assert(_Alignof(wifi_wpa_ie_t) == 4, "RV32 WPA parser result alignment");
 _Static_assert(offsetof(wifi_wpa_ie_t, pairwise_cipher) == 4, "pairwise cipher ABI");
 _Static_assert(offsetof(wifi_wpa_ie_t, group_cipher) == 8, "group cipher ABI");
 _Static_assert(offsetof(wifi_connect_parm_t, pairwise_cipher) == 56, "connect pairwise ABI");
@@ -28,7 +31,8 @@ _Static_assert(offsetof(wifi_connect_parm_t, group_cipher) == 57, "connect group
 _Static_assert(offsetof(wifi_connect_parm_t, pmf_required) == 123, "PMF required ABI");
 _Static_assert(offsetof(wifi_connect_parm_t, mgmt_group_cipher) == 124, "mgmt group ABI");
 '''
-    result = subprocess.run([clang, "-std=c11", "-fshort-enums", "-fsyntax-only", "-x", "c", "-"],
+    result = subprocess.run([clang, "--target=riscv32-unknown-elf", "-ffreestanding",
+                             "-std=c11", "-fshort-enums", "-fsyntax-only", "-x", "c", "-"],
                             input=source, cwd=ROOT, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert result.returncode == 0, result.stdout
@@ -114,9 +118,6 @@ proc c_memcpy(dest, source: pointer; length: csize_t): pointer =
   copyMem(dest, source, length.int)
   dest
 proc totalLen(ie: ptr MacIeView): uint = ie.len.uint + 2
-proc find_wpa_rsn_ie(data: pointer; length: uint32; wpa, rsn: ptr pointer) =
-  wpa[] = if protocol == "wpa": addr informationElement[0] else: nil
-  rsn[] = if protocol == "rsn": addr informationElement[0] else: nil
 proc parseSecurity(data: pointer; length: uint8; output: pointer): pointer {.cdecl.} =
   doAssert data == (addr informationElement[0]) and length == parserLength
   inc parserCalls
@@ -180,6 +181,7 @@ proc setup(keyLength: int; privacy: bool) =
 
 WRAPPER = r"""
 proc exercise() =
+  var parsedSec: WpaParsedInfoBuffer
   let securityState = addr security
   let stationManager = addr station
   let connectInfoPtr = station.connectInfo
@@ -191,6 +193,8 @@ proc exercise() =
   let bssInfoOut = cast[pointer](addr ap)
   let ieStart = cast[pointer](addr informationElement[0])
   let ieLen = informationElement.len.uint32
+  let wpaIePtr = if protocol == "wpa": ieStart else: nil
+  let rsnIePtr = if protocol == "rsn": ieStart else: nil
   let directedConnection = connectInfoPtr
   template requireFrameOwner() = discard
 """
@@ -385,6 +389,10 @@ for prepared in [false, true]:
 """
 
 
+def scan_security_helpers(scan: str) -> str:
+    return scanu_forward_frame(scan) + procedure(scan, "scanuParseSecurityIe")
+
+
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 @pytest.mark.parametrize("mutation", [None, "extent", "key_capacity", "wep", "open",
                                       "auth", "publish", "parse", "reset_acceptance", "hex"])
@@ -395,9 +403,10 @@ def test_scan_credentials(tmp_path: Path, mode: str, mutation: str | None) -> No
     scan = (FW / "scan_station_ap_me.nim").read_text()
     reader = procedure(scan, "scanuConnectionKeyLength")
     legacy = procedure(scan, "scanuApplyLegacyCredentialPolicy").split("\n{.emit:", 1)[0]
-    body = procedure(scan, "scanu_frame_handler")
-    section = "      securityState.connected = connectInfo.authRetryGate\n" + body.split(
-        "      securityState.connected = connectInfo.authRetryGate\n", 1)[1].split("\n  # WPS callback", 1)[0]
+    body = procedure(scan, "scanuConfigureDirected")
+    section = "    securityState.connected = connectInfo.authRetryGate\n" + body.split(
+        "    securityState.connected = connectInfo.authRetryGate\n", 1)[1].split("\n  true", 1)[0]
+    section = section.replace("              return false", "              scanuForwardFrame(frame)\n              return")
     if mutation == "extent":
         reader = reader.replace("min(payloadLength - keyOffset, credentials.keyString.len.uint32)", "credentials.keyString.len.uint32")
     elif mutation == "key_capacity":
@@ -411,19 +420,23 @@ def test_scan_credentials(tmp_path: Path, mode: str, mutation: str | None) -> No
     elif mutation == "hex":
         legacy = legacy.replace("if keyLength == 10 or keyLength == 26:", "if false:")
     elif mutation == "publish":
-        section = section.replace("      if securityAccepted:", "      if true:")
+        section = section.replace("    if securityAccepted:", "    if true:")
     elif mutation == "parse":
         section = section.replace("if securityParsed and selectedAuth != 0 and pmfCompatible:",
                                   "if selectedAuth != 0 and pmfCompatible:")
     elif mutation == "reset_acceptance":
-        section = section.replace("        securityAccepted = false\n", "")
+        section = section.replace("      securityAccepted = false\n", "")
     layout = (FW / "layout_types.nim").read_text()
     types = ""
     for name in ["ConnectInfoView", "ConnectInfoCredentialOverlay", "VifSecurityOverlay"]:
         types += re.search(rf"(?ms)^  {name}[^\n]*\n.*?(?=\n\n)", layout).group(0) + "\n"
     program = tmp_path / "credentials.nim"
-    program.write_text("const WifiKeyMgmtSae = 1024'u32\nconst WifiAuthMaskSae = 1024'u32\n" + "type\n" + types + PLATFORM + FORWARD_STUB + reader + legacy + WRAPPER
-                       + textwrap.indent(textwrap.dedent(section), "  ") + "\n" + CHECKS)
+    program.write_text(
+        "const WifiKeyMgmtSae = 1024'u32\nconst WifiAuthMaskSae = 1024'u32\n"
+        + "{.pragma: wifiWordLayout, packed.}\ntype\n" + types + PLATFORM + FORWARD_STUB + reader + legacy
+        + scan_security_helpers(scan) + WRAPPER
+        + textwrap.indent(textwrap.dedent(section), "  ") + "\n" + CHECKS
+    )
     flags = {"checked": [], "release": ["-d:release", "--assertions:on"],
              "asan": ["--cc:clang", "--passC:-fsanitize=address", "--passL:-fsanitize=address"]}
     result = subprocess.run([nim, "c", "-r", "--skipParentCfg:on", "--skipProjCfg:on", "--skipUserCfg:on",
@@ -443,10 +456,11 @@ def test_scan_akm_selection_with_real_preference(tmp_path: Path, mode: str,
     scan = (FW / "scan_station_ap_me.nim").read_text()
     layout = (FW / "layout_types.nim").read_text()
     rsn = (FW / "rsn_parse.nim").read_text()
-    body = procedure(scan, "scanu_frame_handler")
-    section = "      securityState.connected = connectInfo.authRetryGate\n" + body.split(
-        "      securityState.connected = connectInfo.authRetryGate\n", 1)[1].split(
-            "\n  # WPS callback", 1)[0]
+    body = procedure(scan, "scanuConfigureDirected")
+    section = "    securityState.connected = connectInfo.authRetryGate\n" + body.split(
+        "    securityState.connected = connectInfo.authRetryGate\n", 1)[1].split(
+            "\n  true", 1)[0]
+    section = section.replace("              return false", "              scanuForwardFrame(frame)\n              return")
     types = "".join(re.search(
         rf"(?ms)^  {name}[^\n]*\n.*?(?=\n\n)", layout).group(0) + "\n"
         for name in ["ConnectInfoView", "ConnectInfoCredentialOverlay", "VifSecurityOverlay",
@@ -481,7 +495,7 @@ def test_scan_akm_selection_with_real_preference(tmp_path: Path, mode: str,
             procedure(layout, "keyMgmtLe") +
             procedure(scan, "scanuConnectionKeyLength") +
             procedure(scan, "scanuApplyLegacyCredentialPolicy").split("\n{.emit:", 1)[0] +
-            WRAPPER + textwrap.indent(textwrap.dedent(section), "  ") + "\n")
+            scan_security_helpers(scan) + WRAPPER + textwrap.indent(textwrap.dedent(section), "  ") + "\n")
     if force_pmf_capable:
         code = "{.define: bl808WifiForcePmfCapable.}\n" + code
     run_program(tmp_path, mode, code + r'''
@@ -547,10 +561,11 @@ def test_scan_security_trace_handles_unaligned_short_ie(tmp_path: Path) -> None:
     scan = (FW / "scan_station_ap_me.nim").read_text()
     layout = (FW / "layout_types.nim").read_text()
     rsn = (FW / "rsn_parse.nim").read_text()
-    body = procedure(scan, "scanu_frame_handler")
-    section = "      securityState.connected = connectInfo.authRetryGate\n" + body.split(
-        "      securityState.connected = connectInfo.authRetryGate\n", 1)[1].split(
-            "\n  # WPS callback", 1)[0]
+    body = procedure(scan, "scanuConfigureDirected")
+    section = "    securityState.connected = connectInfo.authRetryGate\n" + body.split(
+        "    securityState.connected = connectInfo.authRetryGate\n", 1)[1].split(
+            "\n  true", 1)[0]
+    section = section.replace("              return false", "              scanuForwardFrame(frame)\n              return")
     types = "".join(re.search(
         rf"(?ms)^  {name}[^\n]*\n.*?(?=\n\n)", layout).group(0) + "\n"
         for name in ["ConnectInfoView", "ConnectInfoCredentialOverlay", "VifSecurityOverlay"])
@@ -559,8 +574,6 @@ def test_scan_security_trace_handles_unaligned_short_ie(tmp_path: Path) -> None:
         "  informationElement: array[257, uint8]\n",
         "  informationElement: array[257, uint8]\n"
         "  unalignedStorage: array[3, uint32]\n  traceWord: uint32\n")
-    platform = platform.replace("addr informationElement[0] else: nil",
-                                f"{unaligned} else: nil")
     platform = platform.replace(
         "data == (addr informationElement[0]) and length == parserLength",
         f"data == {unaligned} and length == parserLength")
@@ -570,10 +583,11 @@ def test_scan_security_trace_handles_unaligned_short_ie(tmp_path: Path) -> None:
     platform = platform.replace(procedure(platform, "wifiPreferredKeyMgmtFromMask"), "")
     platform = platform.replace("  WifiRsnAkmInfo = object\n    bipCmac128: bool\n", "")
     platform = platform.replace(procedure(platform, "wifiRsnAkmInfoFromIe"), "")
+    wrapper = WRAPPER.replace("cast[pointer](addr informationElement[0])", unaligned)
     code = (rsn + "\ntype\n" + types + platform + FORWARD_STUB +
             procedure(scan, "scanuConnectionKeyLength") +
             procedure(scan, "scanuApplyLegacyCredentialPolicy").split("\n{.emit:", 1)[0] +
-            WRAPPER + textwrap.indent(textwrap.dedent(section), "  ") + "\n")
+            scan_security_helpers(scan) + wrapper + textwrap.indent(textwrap.dedent(section), "  ") + "\n")
     run_program(tmp_path, "checked",
                 '{.passC: "-fsanitize=alignment -fno-sanitize-recover=alignment".}\n'
                 '{.passL: "-fsanitize=alignment".}\n' + code + r'''

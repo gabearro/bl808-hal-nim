@@ -7,18 +7,18 @@ import pytest
 from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
 from test_wifi_rf_lo_search import lo_source
-from test_wifi_rf_power_replay import RF, source
+from test_wifi_rf_power_replay import RF, source, full_calibration_sequence_source
 
 
 def roscal_source() -> str:
     rf = RF.read_text()
-    code = lo_source()
+    code = "{.define: bl808WifiRfTraceHistory.}\n" + lo_source()
     constants = (
         "RfMeasureTriggerClearMask", "RfMeasureModeKeepMask", "RfMeasureRoscalMode",
         "RfMeasureStartMask", "RfMeasureReadyMask", "RfRoscalCapabilityMask",
         "RfRoscalModeMask", "RfRoscalStartMode", "RfRoscalDoneMode",
-        "RfRoscalCodeMask", "RfRoscalIRegMask", "RfRoscalQRegMask",
-        "RfRoscalRegisterKeepMask", "RfRoscalWaitLimit", "RfCalibRccalReplayWordIndex",
+        "RfRoscalCodeMask",
+        "RfRoscalRegisterKeepMask", "RfMeasureWaitLimit", "RfCalibRccalReplayWordIndex",
     )
     code += "const\n" + "".join(
         next(line for line in rf.splitlines() if line.startswith("  " + name + " = ")) + "\n"
@@ -56,9 +56,9 @@ var
         1,
     )
     for name in (
-        "rfCalibSetWord", "signedRfAverageMeasurement", "waitRfRoscalMeasurementReady",
-        "writeRfRoscalCandidate", "sampleRfRoscalMeasurement", "logRfRoscalSearch",
-        "chooseRfRoscalCode", "applyRfRoscalCodes", "applyRfRoscalCode",
+        "rfCalibSetWord", "signedRfAverageMeasurement", "waitRfMeasurementReady", "waitRfRoscalMeasurementReady",
+        "sampleRfRoscalMeasurement", "logRfRoscalSearch", "searchRfRoscalCode",
+        "chooseRfRoscalCode", "storeRfRoscalCode", "applyRfRoscalCode",
         "prepareRfPriRoscal", "runRfPriRoscal",
     ):
         if f"proc {name}(" in rf:
@@ -133,7 +133,7 @@ for delay in [5001, 0, 1, 10010, 20017]:
       doAssert sample.measurementWord == (cast[uint32](value) and 0x1FFFFFF)
       doAssert adcIndex == 1 and delays.len == 0
       doAssert nim_wifi_rf_roscal_wait_timeout_count ==
-        previousStalls + (delay div RfRoscalWaitLimit).uint32
+        previousStalls + (delay div RfMeasureWaitLimit).uint32
       doAssert (rf70.measureCtrl618 and 0x20100000'u32) == 0
 ''')
 
@@ -354,7 +354,7 @@ proc rfPriApplyWb03RxcalTosdacLatch() = discard
 '''
     if "proc rfPriSeedRxcalRestoreLowHalves(" in rf:
         code += procedure(rf, "rfPriSeedRxcalRestoreLowHalves")
-    code += procedure(rf, "runRfPriFullCalRestoreBaseline")
+    code += full_calibration_sequence_source(rf)
     return code
 
 

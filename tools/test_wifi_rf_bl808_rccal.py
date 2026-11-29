@@ -6,7 +6,7 @@ import pytest
 
 from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
-from test_wifi_rf_power_replay import RF, object_type
+from test_wifi_rf_power_replay import RF, object_type, register_program_source
 
 
 NATIVE = RF.with_name("rf_bl808_rccal.nim")
@@ -153,9 +153,9 @@ def harness():
     rf = RF.read_text()
     code = object_type(rf, "RfRegBlock") + object_type(rf, "RfDfeInitBlock")
     for name in ("RfRccalModeMask", "RfRccalStartMode", "RfRccalDoneMode",
-                 "RfRccalFailMode", "RfRccalCapabilityMask", "RfRccalCodeMask",
+                 "RfRccalFailMode", "RfRccalCapabilityMask", "RfRccalCodeMask", "RfRccalInitialStep",
                  "RfCalibRccalReplayWordIndex", "RfMeasureRccalTriggerMask",
-                 "RfMeasureStartMask", "RfMeasureReadyMask", "RfRccalWaitLimit"):
+                 "RfMeasureStartMask", "RfMeasureReadyMask", "RfMeasureWaitLimit"):
         code += "const " + next(s.strip() for s in rf.splitlines() if s.startswith(f"  {name} = ")) + "\n"
     code += r'''
 import std/strutils
@@ -193,8 +193,11 @@ proc waitBl808RfCalUs(us: uint32) = doAssert take("D", 0) == us
 '''
     for name in ("programRfPriModeRegisters", "startRfPriTxDfeForCal",
                  "signedRfPowerMeasurement", "squareRfSample", "saturatingRfUint32",
-                 "waitRfRccalMeasurementReady", "sampleRfRccalPower", "logRfRccalSearch"):
+                 "waitRfMeasurementReady", "waitRfRccalMeasurementReady", "sampleRfRccalPower",
+                 "logRfRccalSearch", "clearRfRccalSearchLog", "writeRfRccalSearchCode",
+                 "searchRfRccalLanes", "storeRfRccalLanes"):
         code += procedure(rf, name)
+    code += register_program_source()
     code += RF.with_name("rf_bl808_calibration_snapshot.nim").read_text()
     return code + f'include "{NATIVE}"\n' + r'''
 proc replay(path: string; storage, ran: bool; target: uint32) =
@@ -210,7 +213,8 @@ proc replay(path: string; storage, ran: bool; target: uint32) =
 
 
 @pytest.mark.parametrize("mode", ["checked", "firmware"])
-def test_native_rccal_trace(tmp_path: Path, mode: str) -> None:
+@pytest.mark.parametrize("history", [False, True])
+def test_native_rccal_trace(tmp_path: Path, mode: str, history: bool) -> None:
     code = harness()
     for seed in (0, ALL):
         for case in ("disabled", "no-buffer", "lock-5", "lock-10", "walk-low", "walk-high"):
@@ -221,4 +225,5 @@ def test_native_rccal_trace(tmp_path: Path, mode: str) -> None:
             storage = str(case != "no-buffer").lower()
             ran = str(target is not None).lower()
             code += f'replay("{path}", {storage}, {ran}, {target or 0}\'u32)\n'
-    run_program(tmp_path, mode, code)
+    defines = ("bl808WifiRfTraceHistory",) if history else ()
+    run_program(tmp_path, mode, code, defines=defines)

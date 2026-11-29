@@ -69,7 +69,10 @@ proc checkTable(expected: openArray[uint16]; originalIndexes: openArray[int]) =
     doAssert entry.attempts == (100 + originalIndexes[i]).uint16
     doAssert entry.successes == (50 + originalIndexes[i]).uint16
     doAssert entry.sampleSkipped == (0xA0 + originalIndexes[i]).uint8
-    doAssert entry.probability == 0 and entry.oldProbAvailable == 0 and entry.retryCount == 0
+    if (config and 127) < 4:
+      doAssert entry.probability == 0 and entry.oldProbAvailable == 0 and entry.retryCount == 0
+    else:
+      doAssert entry.probability == 0xFFFF and entry.oldProbAvailable == 1 and entry.retryCount == 8
     for j in 0 ..< i: doAssert rcRateStats(stats, j).rateConfig != config
   for step in 0 ..< 4: doAssert rcRetryStep(stats, step).rateIdx.int < expected.len
   doAssert errors == 0

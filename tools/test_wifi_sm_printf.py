@@ -103,6 +103,7 @@ def test_handshake_timeout_before_transmission(tmp_path: Path, mode: str) -> Non
     code = "import strutils\n" + with_printf(supplicant.SUPPLICANT_PLATFORM + supplicant.DEAUTH_WAIT +
                                               supplicant.EXTENSION)
     code += "proc sm_supplicant_deauth_cfm(p: pointer; status: uint32) {.cdecl.} = discard\n"
+    code += procedure(scan, "copyTxMacHeaderAddresses")
     code += procedure(scan, "me_build_deauthenticate")
     code += supplicant.established_path(scan)
     code += procedure(scan, "sm_handle_supplicant_result")

@@ -72,6 +72,9 @@ extern unsigned long __wifi_cached_hot_src, __wifi_cached_hot_dst;
 extern unsigned long _sp;
 extern unsigned long __wifi_bss_start __attribute__((weak));
 extern unsigned long __wifi_bss_end __attribute__((weak));
+#ifdef BL808_MBEDTLS_PLAIN_DMA
+extern unsigned long __sec_dma_start, __sec_dma_end;
+#endif
 """.}
 
 when defined(bl808m0):
@@ -96,6 +99,11 @@ void __clear_bss(void) {
       *dst++ = 0;
     }
   }
+#ifdef BL808_MBEDTLS_PLAIN_DMA
+  for (dst = &__sec_dma_start; dst < &__sec_dma_end; ++dst) {
+    *dst = 0;
+  }
+#endif
 }
 """.}
 
@@ -662,6 +670,13 @@ when defined(bl808d0):
   }
   """.}
 elif defined(bl808m0):
+  when defined(bl808WifiSmallData):
+    # Keep this load PC-relative. Relaxed accesses require gp to be set first.
+    {.emit: """
+    #define BL808_M0_INIT_GP ".option push\n.option norelax\nla gp, __global_pointer$\n.option pop\n"
+    """.}
+  else:
+    {.emit: "#define BL808_M0_INIT_GP \"\"".}
   when defined(bl808directtrap):
     {.emit: """
     __attribute__((naked, section(".init")))
@@ -669,6 +684,7 @@ elif defined(bl808m0):
       asm volatile(
         /* Disable interrupts */
         "csrci mstatus, 0x8\n"
+        BL808_M0_INIT_GP
         /* Install a basic exception vector before touching implementation CSRs. */
         "la sp, _sp\n"
         "csrw mscratch, sp\n"
@@ -700,6 +716,7 @@ elif defined(bl808m0):
       asm volatile(
         /* Disable interrupts */
         "csrci mstatus, 0x8\n"
+        BL808_M0_INIT_GP
         /* Match Bouffalo startup: enable T-Head ISA/MM extensions before C code. */
         "li t0, (1 << 13)\n"
         "csrs mstatus, t0\n"

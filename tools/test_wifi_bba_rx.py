@@ -8,7 +8,7 @@ import re
 import pytest
 
 from test_wifi_disconnect_tx import FW, ROOT, procedure
-from test_wifi_sta_tx_channel import object_type
+from test_wifi_rf_power_replay import object_type
 
 
 def implementation(source: str, name: str) -> str:

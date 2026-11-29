@@ -7,6 +7,8 @@ import subprocess
 
 import pytest
 
+from test_wifi_message_allocation import AP_CONTROL_RESERVE_STUB
+
 from test_wifi_disconnect_tx import procedure
 from test_wifi_tim import source as bitmap_source
 
@@ -29,7 +31,7 @@ type
 var
   stas: array[7, Sta]
   stationEpochs: array[5, uint32]
-  mmTimIdentities: ptr MmTimIdentityNode
+  mmTimIdentities: ptr KeMsgIdentity
   keMsgQueueSent: CoList
   events: uint32
   allocations: int
@@ -58,7 +60,7 @@ proc heapAlloc(size: uint32): pointer {.cdecl.} =
 proc heapFree(p: pointer) {.cdecl.} =
   var node = mmTimIdentities
   while node != nil:
-    doAssert node.message != p, "freed message retains lifetime metadata"
+    doAssert node.header != p, "freed message retains lifetime metadata"
     node = node.next
   let index = allocated.find(keMsgPayload(cast[ptr KeMsgHdr](p)))
   doAssert index >= 0, "message freed twice"
@@ -347,7 +349,7 @@ def test_tim_message_lifetime(tmp_path: Path, mode: str, mutation: str | None) -
     layout = (FW / "layout_types.nim").read_text()
     node = "type\n  ApmPsSession = object" + layout.split(
         "  ApmPsSession = object", 1)[1].split("\n  StaQueueIdentity", 1)[0]
-    base = bitmap_source()
+    base = bitmap_source() + AP_CONTROL_RESERVE_STUB
     for name, declaration in [
         ("newMessage", "proc newMessage(aid: uint16; setFlag, vif: uint8; size = 4'u32; src = 9'u8): pointer\n"),
         ("ke_msg_free", "proc ke_msg_free*(param: pointer) {.exportc, cdecl.}\n"),
@@ -355,7 +357,7 @@ def test_tim_message_lifetime(tmp_path: Path, mode: str, mutation: str | None) -
     ]:
         base = base.replace(procedure(base, name), declaration)
     insertion = base.index("proc mm_bcn_update")
-    base = base[:insertion] + node + PLATFORM + base[insertion:]
+    base = base[:insertion] + (FW / "message_identity.nim").read_text() + node + PLATFORM + base[insertion:]
     functions = "".join(procedure(kernel, name) for name in [
         "mmTimAllocationSize", "mmTimRegisterAllocation", "mmTimFindStation",
         "mmTimCaptureMessage", "mmTimMessageCurrent", "mmTimForget",
@@ -374,15 +376,15 @@ def test_tim_message_lifetime(tmp_path: Path, mode: str, mutation: str | None) -
     elif mutation == "kernel":
         base = base.replace("mmBcnStopping or not mmTimMessageCurrent(keMsgHdrFromPayload(msgBody))", "mmBcnStopping")
     elif mutation == "recapture":
-        functions = functions.replace("      if node.captured:\n        return\n", "")
+        functions = functions.replace("  if node == nil or node.captured:\n", "  if node == nil:\n")
     elif mutation == "forget":
-        functions = functions.replace("  mmTimForget(param)\n", "")
+        functions = functions.replace("    mmTimForget(param)\n", "")
     elif mutation == "publication":
         line = '    nimFwTrace2U32("[WIFI-NIMFW] ke_msg_send internal ", messageId, destTask.uint32)\n'
         assert line in functions
         functions = functions.replace(line, "").replace("    block:\n", line + "    block:\n")
     elif mutation == "payload":
-        functions = functions.replace("      if req.vifIdx != node.vif or req.aid != node.aid or req.setFlag != node.setFlag:", "      if false:")
+        functions = functions.replace("  if req.vifIdx != node.vif or req.aid != node.aid or req.setFlag != node.setFlag:", "  if false:")
     elif mutation == "free_before_send":
         old = "    ke_msg_send_basic(0x30, sender, TASK_MM)\n    ke_msg_free(msgHdr)"
         assert old in base

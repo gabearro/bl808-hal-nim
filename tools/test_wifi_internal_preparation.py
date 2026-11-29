@@ -278,9 +278,11 @@ def test_internal_preparation(tmp_path: Path, mode: str, mutation: str | None) -
         push = push.replace("      txl_payload_handle_backup(param)\n",
             "      txl_payload_handle_backup(param)\n      nimFwTrace2U32(\"late\", 0, pointerAddrU32(desc.hwDesc))\n")
     elif mutation == "postpone_count":
-        old = "  frameEnv.postponedCount = frameEnv.postponedCount + 1\n  apm_tx_int_ps_postpone(param, staEntry)"
-        assert old in push
-        push = push.replace(old, "  apm_tx_int_ps_postpone(param, staEntry)\n  frameEnv.postponedCount = frameEnv.postponedCount + 1")
+        increment = "  frameEnv.postponedCount = frameEnv.postponedCount + 1\n"
+        postpone = "  apm_tx_int_ps_postpone(param, staEntry)\n"
+        assert push.count(increment) == push.count(postpone) == 1
+        assert push.index(increment) < push.index(postpone)
+        push = push.replace(increment, "", 1).replace(postpone, postpone + increment, 1)
     elif mutation == "irq":
         push = push.replace("  let saved = irqSave()\n", "  let saved = 8'u32\n", 1)
     elif mutation == "fake_callout":

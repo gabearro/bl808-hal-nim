@@ -17,8 +17,8 @@ type
   Phase = enum scan
   Kind = enum ok
   ScanDiagItem = object
-    used, ssidLen: uint8
-    ssid: array[33, uint8]
+    ssidLen: uint8
+    ssid: array[32, uint8]
     bssid: array[6, uint8]
     channel: uint8
     rssi: int8
@@ -108,4 +108,44 @@ for unbound in [[0'u8, 0, 0, 0, 0, 0], [0xFF'u8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]]:
 joinedBssid = peer
 scanItemCount = 0
 doAssert not scanDiagHasFreshResult(before, "Bench")
+
+var resultSsid: array[33, uint8]
+var resultLength: uint8
+doAssert bl808_wifi_backend_scan_diag_get(0, nil, nil, nil, nil, nil, nil, nil) < 0
+observe("0123456789abcdef0123456789abcdef", peer, 6)
+resultSsid[^1] = 0xFF
+doAssert bl808_wifi_backend_scan_diag_get(0, addr resultLength, addr resultSsid[0],
+  nil, nil, nil, nil, nil) == 0
+doAssert resultLength == 32 and resultSsid[31] == 'f'.uint8 and resultSsid[32] == 0
+
+scanItemCount = 0
+observe("b", peer, 6)
+doAssert bl808_wifi_backend_scan_diag_get(0, addr resultLength, addr resultSsid[0],
+  nil, nil, nil, nil, nil) == 0
+doAssert resultLength == 1 and resultSsid[0] == 'b'.uint8
+for i in 1 ..< resultSsid.len: doAssert resultSsid[i] == 0
 ''')
+
+
+def test_radio_scan_count_without_history(tmp_path: Path) -> None:
+    diag = (ROOT / "src/bl808/wifi/support/scan_diag.nim").read_text()
+    handlers = "".join(procedure(diag, name) for name in (
+        "scanDiagStore", "bl808_wifi_backend_scan_diag_count",
+        "bl808_wifi_backend_scan_diag_get",
+    ))
+    run_program(tmp_path, "release", r'''
+const WifiBeaconSsidLenOff = 0'u
+var scanItemCount: uint32
+proc loadI32(p: pointer; offs: uint): int32 =
+  cast[ptr int32](cast[uint](p) + offs)[]
+''' + handlers + r'''
+var valid = 4'i32
+scanDiagStore(addr valid)
+doAssert scanItemCount == 1
+var invalid = 33'i32
+scanDiagStore(addr invalid)
+scanDiagStore(nil)
+doAssert scanItemCount == 1
+doAssert bl808_wifi_backend_scan_diag_count() == 0
+doAssert bl808_wifi_backend_scan_diag_get(0, nil, nil, nil, nil, nil, nil, nil) == -1
+''', defines=("radioNoScanHistory",))

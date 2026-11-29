@@ -3,7 +3,6 @@ proc blRxSmDisconnectInd(blHw, cmd, msg: pointer): cint {.cdecl.} =
   inc nimFwDbgRxSmDisc
   var indNew: array[WifiDiscEventSize.int, uint8]
   var transition: StationRxTransition
-  var addrAny: uint32
   block:
     let saved = callbackIrqSave()
     defer: callbackIrqRestore(saved)
@@ -39,13 +38,19 @@ proc blRxSmDisconnectInd(blHw, cmd, msg: pointer): cint {.cdecl.} =
       (loadU8(discSta, BlStaVifIdxOff).uint32 shl 16) or
       (loadU8(discSta, BlStaQosOff).uint32 shl 24)
 
-  let event = addr indNew[0]
-  bl_os_printf("[RX]   sm_disconnect_ind\r\n       status_code %u\r\n       802.11 reason_code %u\r\n",
-               loadU16(event, WifiDiscStatusOff).cuint, loadU16(event, WifiDiscReasonOff).cuint)
-  bl_os_printf("[RX]   disconnect reason: %s\r\n", smStatusStr(loadU16(event, WifiDiscStatusOff)))
-  bl_os_printf("[RX]   vif_idx %u\r\n", BlVifSta.cuint)
-  bl_os_printf("[RX]   ft_over_ds %u\r\n", loadU32(event, WifiDiscFtOverDsOff).cuint)
-  bl_os_printf("[RX]   tlv_ptr first %p\r\n", loadPtr(event, WifiDiscDiagnoseOff))
+  when not defined(bl808m0) or defined(bl808WifiNimFwDiag) or
+      defined(bl808WifiConnectTrace) or defined(bl808WifiPreserveCallSites):
+    let event = addr indNew[0]
+    bl_os_printf("[RX]   sm_disconnect_ind\r\n       status_code %u\r\n       802.11 reason_code %u\r\n",
+                 loadU16(event, WifiDiscStatusOff).cuint, loadU16(event, WifiDiscReasonOff).cuint)
+    bl_os_printf("[RX]   disconnect reason: %s\r\n", smStatusStr(loadU16(event, WifiDiscStatusOff)))
+    bl_os_printf("[RX]   vif_idx %u\r\n", BlVifSta.cuint)
+    bl_os_printf("[RX]   ft_over_ds %u\r\n", loadU32(event, WifiDiscFtOverDsOff).cuint)
+    bl_os_printf("[RX]   tlv_ptr first %p\r\n", loadPtr(event, WifiDiscDiagnoseOff))
+  else:
+    bl_os_printf("[WIFI] disconnected status %u, reason %u\r\n",
+                 loadU16(addr indNew[0], WifiDiscStatusOff).cuint,
+                 loadU16(addr indNew[0], WifiDiscReasonOff).cuint)
   block:
     let saved = callbackIrqSave()
     defer: callbackIrqRestore(saved)
@@ -71,6 +76,6 @@ proc blRxSmDisconnectInd(blHw, cmd, msg: pointer): cint {.cdecl.} =
   if stationRxNetifCurrent(transition):
     netifapi_netif_set_link_down(cast[ptr Netif](transition.netif))
   if stationRxNetifCurrent(transition):
-    addrAny = 0
+    var addrAny = Ip4Addr(address: 0)
     discard netifapi_netif_set_addr(cast[ptr Netif](transition.netif), addr addrAny, addr addrAny, addr addrAny)
   0

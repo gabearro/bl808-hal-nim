@@ -7,11 +7,11 @@ proc vendorNotifyWork() =
   if hook != nil:
     hook()
 
-proc bl808_wifi_backend_set_work_hook*(hook: proc() {.cdecl.})
+proc bl808_wifi_backend_set_work_hook*(hook: proc() {.cdecl, raises: [].})
     {.exportc, cdecl.} =
   let saved = osEnterCritical()
   wifiSchedulerWorkHook = hook
   osExitCritical(saved)
 
-proc bl808_wifi_backend_signal_work*() {.exportc, cdecl.} =
+proc bl808_wifi_backend_signal_work*() {.exportc, cdecl, raises: [].} =
   vendorNotifyWork()

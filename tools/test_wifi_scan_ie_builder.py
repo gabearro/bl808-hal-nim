@@ -345,7 +345,8 @@ def test_scan_ie_builder(tmp_path: Path, mode: str, mutation: str | None) -> Non
     elif mutation == "length":
         functions = functions.replace("msg.ieBodyLen = ies.len", "msg.ieBodyLen = ies.len - 1")
     layout = (FW / "layout_types.nim").read_text()
-    types = "type\n"
+    # The extracted firmware views use this host-side layout pragma.
+    types = "{.pragma: wifiWordLayout, packed.}\ntype\n"
     for name in ["ScanChannelEntry", "ScanSsidSlotView", "ScanStartReqPayload", "ScanuStartReqPayload", "MacIeView"]:
         types += "  " + name + layout.split("  " + name, 1)[1].split("\n\n", 1)[0] + "\n"
     program = tmp_path / "scan_ies.nim"

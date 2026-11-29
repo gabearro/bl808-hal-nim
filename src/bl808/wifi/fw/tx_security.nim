@@ -6,9 +6,14 @@ type TxSecurityReservation = object
   descriptor: pointer
   key: ptr VifKeySlotView
   revision, clock: uint64
-  keyIndex: int
+  keyIndex: int8
   vif, station, cipher, keyId, hwKeyIdx: uint8
   bip: bool
+
+static:
+  doAssert STA_INFO_TAB_ENTRIES + MAX_VIFS * 6 <= 32
+  when sizeof(pointer) == 4:
+    doAssert sizeof(TxSecurityReservation) == 32
 
 var txSecurityReservations {.wifiCtrl.}: array[TxSecurityReservationCount, TxSecurityReservation]
 var txSecurityUpdating {.wifiCtrl.}: uint32
@@ -82,7 +87,7 @@ proc txSecurityBind(desc: ptr HostTxDescView; key: ptr VifKeySlotView; bip: bool
       index = i
   if index < 0:
     return false
-  var binding = TxSecurityReservation(descriptor: desc, key: key, keyIndex: keyIndex,
+  var binding = TxSecurityReservation(descriptor: desc, key: key, keyIndex: keyIndex.int8,
     vif: desc.vifIdx, station: desc.staInfoIdx, bip: bip, clock: rxKeyRevision)
   if key != nil:
     binding.revision = rxKeyLastChanged[keyIndex]

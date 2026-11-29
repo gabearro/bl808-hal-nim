@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from test_wifi_disconnect_tx import procedure
+from test_wifi_message_allocation import WIFI_WORD_LAYOUT
 
 ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "src/bl808/wifi/fw"
@@ -254,7 +255,7 @@ def prelude() -> tuple[str, str, str]:
     helpers = (FW / "runtime_helpers.nim").read_text()
     source = (FW / "rate_control.nim").read_text()
     layout = (FW / "layout_types.nim").read_text()
-    code = PLATFORM
+    code = WIFI_WORD_LAYOUT + PLATFORM
     storage = (FW / "global_state/storage.nim").read_text()
     seed = next(line.strip() for line in storage.splitlines() if line.lstrip().startswith("rcPrngState* "))
     code += f"\nvar {seed}\n"

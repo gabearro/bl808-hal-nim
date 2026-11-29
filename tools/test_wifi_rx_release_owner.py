@@ -6,7 +6,7 @@ import pytest
 
 from test_wifi_disconnect_tx import FW, procedure
 from test_wifi_message_allocation import run_program
-from test_wifi_rx_chain import PLATFORM
+from test_wifi_rx_chain import PLATFORM, rx_payload_chain_source
 
 
 def source() -> str:
@@ -18,6 +18,7 @@ var onEnter, onLeave: proc()
 var replacedLeave, missingEnter, missingLeave: bool
 var wrongLeaves: int
 var rxUploadEpochs: array[1, uint32]
+var rxCapturedChannels: array[1, bool]
 proc invoke(hook: var proc()) =
   if hook != nil:
     let action = hook
@@ -54,8 +55,8 @@ proc blOpsFunc(offset: int): pointer =
 proc rxMpduDescIndex(p: pointer): int =
   if p == addr desc: 0 else: -1
 '''
-    for name in ("rxUploadGeneration", "rxUploadCurrent", "rxInvalidateUpload",
-                 "rxPayloadDescIndex", "rxPayloadChainBounds", "rxl_mpdu_free"):
+    code += rx_payload_chain_source(lower)
+    for name in ("rxUploadGeneration", "rxUploadCurrent", "rxInvalidateUpload", "rxl_mpdu_free"):
         code += procedure(lower, name)
     return code + r'''
 var otherHeader: RxSwDescView

@@ -15,7 +15,7 @@ from test_wifi_sta_tx_channel import source as sta_source
 def rf_procedure(text: str, name: str) -> str:
     starts = list(re.finditer(rf"^proc {name}\*?\(", text, re.M))
     body = procedure(text[starts[-1].start():], name)
-    return re.split(r"^(?:var|type|const|let)\b", body, maxsplit=1, flags=re.M)[0] + "\n"
+    return re.split(r"^(?:var|type|const|let|include)\b", body, maxsplit=1, flags=re.M)[0] + "\n"
 
 
 def modem_source() -> str:

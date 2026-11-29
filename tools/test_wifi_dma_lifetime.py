@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from test_wifi_disconnect_tx import procedure
+from test_wifi_disconnect_tx import procedure, tx_host_completion_source
 from test_wifi_frame_ownership import DMA_INVALIDATION_STUBS
 from test_wifi_tx_backup import PLATFORM as BACKUP_PLATFORM, CHECKS as BACKUP_CHECKS
 from test_wifi_vif_tx_drain import PLATFORM as VIF_PLATFORM
@@ -353,11 +353,12 @@ def test_dma_notification_routes(tmp_path: Path, mode: str, mutation: bool) -> N
     platform = platform.replace("var\n", "var\n  txActiveDmaOwner, txActiveTriggerOwner: ptr TxDmaOwner\n", 1)
     platform = platform.replace("proc hostTxDescAt", helpers + "proc hostTxDescAt", 1)
     bodies = procedure((FW / "tx_upper.nim").read_text(), "txu_cntrl_cfm")
+    bodies += tx_host_completion_source(tx)
     for name in [
         "txlStationAdmits", "txl_frame_release", "txl_frame_cfm", "txl_cfm_push", "txlFrameConfirmPending",
         "txl_frame_evt", "txl_cfm_flush", "txl_cntrl_halt_ac", "txlDetachAc",
-        "txlQueueReferencesStation", "txlQueueReferencesVif", "txlHaltVifQueues", "txlHaltStationQueues", "txlDrainRetiredPostponed",
-        "txlVifIsRetiring", "txl_retire_vif", "txl_cntrl_flush_ac", "txl_retire_station",
+        "txlQueueReferencesPeer", "txlHaltPeerQueues", "txlHaltVifQueues", "txlHaltStationQueues", "txlDrainRetiredPostponed",
+        "txlVifIsRetiring", "txlRetirePeer", "txl_retire_vif", "txl_cntrl_flush_ac", "txl_retire_station",
         "txl_cntrl_push_int_force",
     ]:
         bodies += procedure(tx, name)
@@ -388,7 +389,7 @@ def test_dma_notification_routes(tmp_path: Path, mode: str, mutation: bool) -> N
     ("txl_frame_init", "txlInvalidateDmaPool()", "co_list_init("),
     ("txlDetachAc", "txlInvalidateDmaAc(ac)", "regRead("),
     ("txl_retire_vif", "txlInvalidateDmaVif(vifIdx)", "txRetiringVifMask ="),
-    ("txl_retire_station", "txlInvalidateDmaStation(staIdx)", "ipcEmbEnvView()"),
+    ("txl_retire_station", "txlInvalidateDmaStation(staIdx)", "txlRetirePeer("),
     ("txl_frame_cfm", "txlInvalidateDmaFrame(param)", "noteMgmtTxConfirm("),
     ("txl_cfm_push", "txlInvalidateDmaFrame(desc)", "noteMgmtTxConfirm("),
     ("txl_frame_release", "txlInvalidateDmaFrame(param)", "txlCaptureFrameCallback("),

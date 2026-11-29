@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def irq_assembly(boundary: str = "firmware") -> tuple[str, str]:
-    if boundary == "firmware":
+    if boundary in ("firmware", "firmware-callsite"):
         path, save_name, restore_name, variable = (
             "fw/runtime_helpers.nim", "irqSave", "irqRestore", "irqPrev")
     else:
@@ -25,15 +25,28 @@ def irq_assembly(boundary: str = "firmware") -> tuple[str, str]:
     save, restore = save.split(f"template {restore_name}", 1)
     restore = restore.split("\nproc ", 1)[0]
     save_emit = re.search(r'\{\.emit: \["(.*?)", ' + variable + r', "(.*?)"\]\.\}', save)
-    restore_emit = re.search(r'\{\.emit: \["(.*?)"\]\.\}', restore)
-    assert save_emit and restore_emit
     decode = lambda text: json.loads('"' + text + '"')
-    return (decode(save_emit[1]) + "saved" + decode(save_emit[2]),
-            decode(restore_emit[1]))
+    assert save_emit
+    save_assembly = decode(save_emit[1]) + "saved" + decode(save_emit[2])
+    if boundary == "firmware":
+        mask = re.search(r"let (\w+) \{\.gensym\.\} = prev and (\d+)'u32", restore)
+        assert mask
+        restore_emit = re.search(
+            r'\{\.emit: \["(.*?)", ' + mask[1] + r', "(.*?)"\]\.\}', restore)
+        assert restore_emit
+        restore_assembly = (f"uint32_t {mask[1]} = saved & {mask[2]}u;\n"
+                            + decode(restore_emit[1]) + mask[1] + decode(restore_emit[2]))
+    else:
+        if boundary == "firmware-callsite":
+            restore = restore.split("\n  else:\n", 1)[1]
+        restore_emit = re.search(r'\{\.emit: \["(.*?)"\]\.\}', restore)
+        assert restore_emit
+        restore_assembly = f"if (saved & 8u) {{ {decode(restore_emit[1])} }}"
+    return save_assembly, restore_assembly
 
 
 @pytest.mark.parametrize("optimization", ["-Os", "-O2", "-O3"])
-@pytest.mark.parametrize("boundary", ["firmware", "mac-service"])
+@pytest.mark.parametrize("boundary", ["firmware", "firmware-callsite", "mac-service"])
 def test_irq_boundaries_reload_shared_memory(
     tmp_path: Path, optimization: str, boundary: str
 ) -> None:
@@ -64,6 +77,6 @@ uint32_t irq_barrier_probe(uint32_t *shared) {{
     reads = [i for i, line in enumerate(lines) if re.match(r"\s*lw\s", line)]
     writes = [i for i, line in enumerate(lines) if re.match(r"\s*sw\s", line)]
     disabled = next(i for i, line in enumerate(lines) if "csrrci" in line)
-    enabled = next(i for i, line in enumerate(lines) if "csrsi" in line)
+    enabled = next(i for i, line in enumerate(lines) if re.match(r"\s*csrsi?\s", line))
     assert len(reads) == 3 and len(writes) == 1, text
     assert reads[0] < disabled < reads[1] < writes[0] < enabled < reads[2], text

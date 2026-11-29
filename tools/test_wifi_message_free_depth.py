@@ -6,7 +6,7 @@ import re
 import pytest
 
 from test_wifi_disconnect_tx import FW, procedure
-from test_wifi_message_allocation import run_program
+from test_wifi_message_allocation import AP_CONTROL_RESERVE_STUB, run_program
 from test_wifi_registration_exchange import source as exchange_source
 
 
@@ -14,7 +14,7 @@ def source() -> str:
     code = exchange_source()
     original = procedure(code, "ke_msg_free")
     body = procedure((FW / "kernel_mac_channel.nim").read_text(), "ke_msg_free")
-    callbacks = re.findall(r"^  (\w+Forget)\(param\)$", body, re.M)
+    callbacks = re.findall(r"^    (\w+Forget)\(param\)$", body, re.M)
     stubs = "".join(f"proc {name}(p: pointer) = discard\n" for name in callbacks)
     instrumentation = r'''
 var
@@ -32,13 +32,14 @@ proc observedFree(p: pointer) =
   inc frees
   dealloc(p)
 '''
-    body = body.replace("  mmTimForget(param)\n", """  inc freeDepth
+    depth = """  inc freeDepth
   peakFreeDepth = max(peakFreeDepth, freeDepth)
   defer: dec freeDepth
-  mmTimForget(param)
-""", 1).replace("  platformFree(param)\n", "  observedFree(param)\n", 1)
-    assert "platformFree(param)" not in body
-    code = code.replace(original, instrumentation + stubs + body, 1)
+"""
+    body = body.replace("  var allocation = param\n", depth + "  var allocation = param\n", 1)
+    body = body.replace("platformFree(allocation)", "observedFree(allocation)", 1)
+    assert "platformFree(" not in body
+    code = code.replace(original, AP_CONTROL_RESERVE_STUB + instrumentation + stubs + body, 1)
     return code + r'''
 proc prepare(incoming: bool) =
   setup()

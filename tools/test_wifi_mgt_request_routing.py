@@ -44,7 +44,8 @@ for request in [0x0000'u16, 0x0020, 0x00B0]:
     for vif in 0'u8 .. 1:
       reset(request or flags, vif, 255, 2)
       env.vifIdx = 255
-      # reset() uses a foreign BSSID in Addr3.
+      # Exercise a request addressed to us with a foreign BSSID in Addr3.
+      frame.addr3[5] = frame.addr1[5] xor 1
       doAssert frame.addr3 != frame.addr1
       discard rxu_mgt_frame_check(addr desc, 255)
       doAssert policyVif == 255 and sent == 0 and uploads == 0

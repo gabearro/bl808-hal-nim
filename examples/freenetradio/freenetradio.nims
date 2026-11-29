@@ -8,6 +8,19 @@
 # time. `tcpconn.nim` sizes its buffers from the same number.
 switch("passC", "-DTCP_WND=10240")
 
+# Hardware validation supplies an explicit capacity when it captures over JTAG.
+if not defined(HwValidationLogCapacity) and not defined(bl808WifiHwValidationLog) and
+    not defined(bl808WifiConnectTrace):
+  switch("define", "HwValidationLogCapacity=0")
+
+# The radio does not query the optional 64-entry scan history. Keep the scan
+# count for connection/status handling without copying every beacon into it.
+switch("define", "radioNoScanHistory")
+
+# FreeNetRadio only creates a station interface. Omit AP task handlers from
+# this image while retaining AP support in the general native Wi-Fi build.
+switch("define", "bl808WifiStationOnly")
+
 # Leave Wi-Fi SRAM headroom for the TX pools.
 if not defined(WifiRxRingSlots):
   switch("define", "WifiRxRingSlots=8")
@@ -16,14 +29,15 @@ if not defined(WifiRxRingSlots):
 if defined(bl808WifiCombinedTxSlots):
   quit("FreeNetRadio requires separate host TX slots and MAC DMA records")
 switch("define", "bl808WifiSplitTxSlots")
+let useDefaultTxPools =
+  not defined(WifiTxHostSlotCount) and not defined(WifiTxDmaRecordCount)
 if not defined(WifiTxHostSlotCount):
   switch("define", "WifiTxHostSlotCount=16")
 if not defined(WifiTxDmaRecordCount):
   switch("define", "WifiTxDmaRecordCount=16")
-
-# WPA2 key derivation (4096 rounds of HMAC-SHA-1 when joining) on the chip's
-# SHA engine, like the rest of this firmware's hashing.
-switch("define", "bl808WifiMbedTlsSha1Hardware")
+if useDefaultTxPools and not defined(WifiTxPacketBufferCount):
+  # Bursty playback replays peaked at 16 live packets with the 16/16 TX pools.
+  switch("define", "WifiTxPacketBufferCount=24")
 
 # The DAC queue: 12288 frames (279 ms at 44.1 kHz) instead of upstream's 4096.
 # On this chip the Wi-Fi stack is polled from the same scheduler as the audio
@@ -38,12 +52,15 @@ switch("define", "radioRingFrames=12288")
 # and upstream's wired Ethernet did not.
 switch("define", "radioPipeBytes=65536")
 
+# Playback, TLS, and Wi-Fi peaked at 243,568 heap bytes in the Ox64 memory
+# probe. Reserve over twice that amount in PSRAM for the radio; other app
+# images retain the linker's 1 MiB default.
+switch("passL", "-Wl,--defsym=__bl808_app_heap_bytes=524288")
+
 # The stack. The linker profile guards 8 KB at the top of on-chip RAM, which
-# a TLS handshake comes close to. This firmware leaves about 27 KB between
-# the end of .bss and the top, so the stack gets 20 KB of it; 12 KB when AES
-# is in software, whose tables take 8.5 KB of that RAM. Without TLS the
-# profile's 8 KB is plenty. The profile refuses to link if .bss ever grows
-# into the stack.
+# a TLS handshake comes close to. Reserve 20 KB for the default TLS build
+# and 12 KB for the software AES profile. Both use flash-resident AES tables.
+# Without TLS the profile uses 8 KB. The linker checks the stack guard.
 if not defined(radioNoTls):
   switch("passL", "-Wl,--defsym=__bl808_app_stack_bytes=" &
     (if defined(bl808MbedTlsSoftware) or defined(bl808MbedTlsAesSoftware): "12288"

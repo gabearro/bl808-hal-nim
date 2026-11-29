@@ -17,18 +17,17 @@
 # takes no IRQ lock.
 
 type SmDisconnectStamp = object
-  next: ptr SmDisconnectStamp
-  header: ptr KeMsgHdr
+  link: KeMsgIdentity
   stamped: bool     ## ke_msg_send has recorded the fields below
   vif: uint8        ## the STA VIF the request named then, or 0xFF
   vifEpoch: uint32  ## that VIF's generation then
 
-var smDisconnectStamps {.wifiCtrl.}: ptr SmDisconnectStamp
+var smDisconnectStamps {.wifiCtrl.}: ptr KeMsgIdentity
 
 proc smIsDisconnectRequest(id: uint16; destination: uint8): bool {.inline.} =
   id == SM_DISCONNECT_REQ and destination == TASK_SM
 
-proc smDisconnectStorageLength(id: uint16; destination: uint8; length: uint32): uint32 =
+proc smDisconnectStorageLength(id: uint16; destination: uint8; length: uint32): uint32 {.raises: [].} =
   ## ke_msg_try_alloc: the storage a request needs, with room for its stamp.
   if not smIsDisconnectRequest(id, destination) or length == 0:
     return length
@@ -38,28 +37,22 @@ proc smDisconnectStorageLength(id: uint16; destination: uint8; length: uint32): 
   ((length + KeMsgTailSlack + alignment - 1) and not (alignment - 1)) +
     sizeof(SmDisconnectStamp).uint32
 
-proc smDisconnectRegister(header: ptr KeMsgHdr) =
+proc smDisconnectRegister(header: ptr KeMsgHdr) {.raises: [].} =
   ## ke_msg_try_alloc: list the new request's stamp, not yet recorded.
   if not smIsDisconnectRequest(header.id, header.destId) or header.paramLen == 0:
     return
   const alignment = alignof(SmDisconnectStamp).uint32
   let offset = (header.paramLen + KeMsgTailSlack + alignment - 1) and not (alignment - 1)
   let stamp = cast[ptr SmDisconnectStamp](cast[uint](keMsgPayload(header)) + offset.uint)
-  stamp[] = SmDisconnectStamp(next: smDisconnectStamps, header: header)
-  smDisconnectStamps = stamp
+  stamp[] = SmDisconnectStamp(link: KeMsgIdentity(next: smDisconnectStamps, header: header))
+  smDisconnectStamps = addr stamp.link
 
 proc smDisconnectForget(header: pointer) =
   ## ke_msg_free.
-  var link = addr smDisconnectStamps
-  while link[] != nil:
-    if link[].header == header:
-      link[] = link[].next
-      return
-    link = addr link[].next
+  discard keMsgRemoveIdentity(smDisconnectStamps, header)
 
 proc smDisconnectFind(header: ptr KeMsgHdr): ptr SmDisconnectStamp =
-  result = smDisconnectStamps
-  while result != nil and result.header != header: result = result.next
+  cast[ptr SmDisconnectStamp](keMsgFindIdentity(smDisconnectStamps, header))
 
 proc smDisconnectStamp(header: ptr KeMsgHdr) =
   ## ke_msg_send: record, once, the STA VIF the request names and its

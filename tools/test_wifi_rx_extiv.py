@@ -56,24 +56,18 @@ def test_extiv_before_key_selection(tmp_path: Path, mode: str, kind: int, eapol:
 
 @pytest.mark.parametrize("mode", MODES)
 def test_ccmp_management_extiv_before_replay(tmp_path: Path, mode: str) -> None:
-    code = dispatch_source().replace(
-        "proc rxu_mgt_frame_check(p: pointer; sta: uint8): uint32 = 0",
-        "var managementCalls: int\nproc rxu_mgt_frame_check(p: pointer; sta: uint8): uint32 =\n"
-        "  inc managementCalls\n  0")
-    assert "inc managementCalls" in code
-    run_program(tmp_path, mode, code + r'''
+    run_program(tmp_path, mode, dispatch_source() + r'''
 for fc in [0x40A0'u16, 0x40C0, 0x40D0, 0xC0D0]:
   for octet in 0'u16 .. 255'u16:
     prepareProtected(fc, 28, (octet shr 6).uint8, false, false)
     bytes[rxMacHeaderLen(fc).int + 3] = octet.uint8
-    managementCalls = 0
     let before = bytes
     let beforeKey = key
     let beforeSequences = stations[0].sequences
     doAssert rxu_cntrl_frame_handle(addr mpdu) == 0
     let accepted = (octet and 0x20) != 0
     doAssert keySelections == accepted.int, "management ExtIV gate changed key selection"
-    doAssert replayCalls == accepted.int and managementCalls == accepted.int
+    doAssert replayCalls == accepted.int and mgmtCalls == accepted.int
     doAssert micCalls == 0 and transferred == 0 and prepared == 0 and eapolCalls == 0
     doAssert bytes == before and key == beforeKey and stations[0].sequences == beforeSequences
 ''')

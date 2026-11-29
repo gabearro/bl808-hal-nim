@@ -1,19 +1,37 @@
+const TxCopyQuantum = 256'u16
+
+proc txCopyPbuf(txBuffer, source: pointer; mayYield: bool; saved: uint32;
+                scope: var hostIpc.IpcHostDispatchScope): bool =
+  # Each chunk owns the reserved buffer until either publication or IPC reset.
+  # A reset between chunks can recycle its address, so recheck before writing.
+  let target = txbufHostBuf(txBuffer)
+  var chainedPbuf = source
+  var offset = PbufLinkEncapsulationHlen
+  var targetOffset = offset
+  while chainedPbuf != nil:
+    let pbuf = pbufView(chainedPbuf)
+    while offset < pbuf.len:
+      let count = min(TxCopyQuantum, pbuf.len - offset)
+      copyMem(bufferAt(target, targetOffset.uint),
+              bufferAt(pbuf.payload, offset.uint), count.uint)
+      offset += count
+      targetOffset += count
+      if mayYield and (offset < pbuf.len or pbuf.next != nil):
+        hostIpc.ipcHostIrqRestore(saved)
+        discard hostIpc.ipcHostIrqSave()
+        if not hostIpc.ipcHostDispatchCurrent(scope, hwView().ipcEnv):
+          return false
+    offset = 0
+    chainedPbuf = pbuf.next
+  true
+
 proc txPush(station, hostTxDescStorage, txBuffer, txHeaderPtr: pointer) =
   # The caller owns the descriptor and buffer until publication with IRQs masked.
   zero(txdescHostPad(hostTxDescStorage), 208)
   let txPayloadStorage = txbufHostBuf(txBuffer)
-  var sourcePbuf: pointer = nil
-  var ethernetFramePtr: pointer
-
-  if txHdrView(txHeaderPtr).pbuf != txBuffer:
-    sourcePbuf = txHdrView(txHeaderPtr).pbuf
-    ethernetFramePtr = bufferAt(pbufView(sourcePbuf).payload, PbufLinkEncapsulationHlen.uint)
-  else:
-    ethernetFramePtr = bufferAt(txPayloadStorage, PbufLinkEncapsulationHlen.uint)
-
   let stationState = staView(station)
   let hostTxDesc = txdescUpperHost(hostTxDescStorage)
-  let ethernetHeader = ethernetHeaderAt(ethernetFramePtr)
+  let ethernetHeader = ethernetHeaderAt(bufferAt(txPayloadStorage, PbufLinkEncapsulationHlen.uint))
   copyMem(addr hostTxDesc.ethDest[0], addr ethernetHeader.dst[0], EthAlen)
   copyMem(addr hostTxDesc.ethSrc[0], addr ethernetHeader.src[0], EthAlen)
   hostTxDesc.ethertype = ethernetHeader.ethertype
@@ -26,33 +44,14 @@ proc txPush(station, hostTxDescStorage, txBuffer, txHeaderPtr: pointer) =
   hostTxDesc.flags = 0
 
   var pushedTxHeaderPtr = txHeaderPtr
-  var totalLen: uint16
   if txHdrView(txHeaderPtr).pbuf != txBuffer:
     let targetPayloadAlignOffset = alignPads(txPayloadStorage)
     pushedTxHeaderPtr = bufferAt(txPayloadStorage, targetPayloadAlignOffset.uint)
-    var chainedPbuf = sourcePbuf
-    var chainIndex = 0
-    totalLen = 0
-    while chainedPbuf != nil:
-      let chainedPbufView = pbufView(chainedPbuf)
-      let chainedPayload = chainedPbufView.payload
-      let chainedLen = chainedPbufView.len
-      if chainIndex == 0:
-        copyMem(bufferAt(txPayloadStorage, PbufLinkEncapsulationHlen.uint),
-                bufferAt(chainedPayload, PbufLinkEncapsulationHlen.uint),
-                (chainedLen - PbufLinkEncapsulationHlen).uint)
-      else:
-        copyMem(bufferAt(txPayloadStorage, totalLen.uint), chainedPayload, chainedLen.uint)
-      totalLen = totalLen + chainedLen
-      inc chainIndex
-      chainedPbuf = chainedPbufView.next
     copyMem(pushedTxHeaderPtr, txHeaderPtr, TxHdrSize)
     txHdrView(pushedTxHeaderPtr).pbuf = txBuffer
-  else:
-    totalLen = txHdrLen(pushedTxHeaderPtr)
 
   hostTxDesc.pbufChainedPtr = cast[uint](bufferAt(txPayloadStorage, LinkOffsetLen.uint)).uint32
-  hostTxDesc.pbufChainedLen = (totalLen - LinkOffsetLen).uint32
+  hostTxDesc.pbufChainedLen = (txHdrLen(pushedTxHeaderPtr) - LinkOffsetLen).uint32
   hostTxDesc.statusAddr = cast[uint](addr txHdrView(pushedTxHeaderPtr).status).uint32
   hostTxDesc.pbufAddr = cast[uint](txBuffer).uint32
   ipc_host_txdesc_push(hwView().ipcEnv, txBuffer)

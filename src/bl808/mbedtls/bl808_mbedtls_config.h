@@ -60,9 +60,20 @@ long long bl808_mbedtls_time(long long *timer);
 #define MBEDTLS_BIGNUM_C
 #define MBEDTLS_ECP_C
 #define MBEDTLS_ECP_DP_SECP256R1_ENABLED
+#define MBEDTLS_ECP_NIST_OPTIM
+#if !defined(BL808_MBEDTLS_SAE) || defined(BL808_MBEDTLS_FULL_ECP)
 #define MBEDTLS_ECP_DP_SECP384R1_ENABLED
 #define MBEDTLS_ECP_DP_CURVE25519_ENABLED
-#define MBEDTLS_ECP_NIST_OPTIM
+#else
+/* The pinned supplicant uses group 19. Build its small point table at run
+ * time for the Wi-Fi-only profile. */
+#ifndef MBEDTLS_ECP_FIXED_POINT_OPTIM
+#define MBEDTLS_ECP_FIXED_POINT_OPTIM 0
+#endif
+#ifndef MBEDTLS_ECP_WINDOW_SIZE
+#define MBEDTLS_ECP_WINDOW_SIZE 3
+#endif
+#endif
 #define MBEDTLS_ECDH_C
 #define MBEDTLS_ECDSA_C
 #define MBEDTLS_RSA_C               /* server signatures: public operations */
@@ -131,7 +142,12 @@ long long bl808_mbedtls_time(long long *timer);
 #if defined(BL808_MBEDTLS_HW_SHA512)
 #define MBEDTLS_SHA512_PROCESS_ALT
 #endif
-#if defined(BL808_MBEDTLS_HW_AES)
+#if defined(BL808_MBEDTLS_DMA_AES)
+#define MBEDTLS_AES_SETKEY_ENC_ALT
+#define MBEDTLS_AES_SETKEY_DEC_ALT
+#define MBEDTLS_AES_ENCRYPT_ALT
+#define MBEDTLS_AES_DECRYPT_ALT
+#elif defined(BL808_MBEDTLS_HW_AES)
 #define MBEDTLS_AES_ENCRYPT_ALT
 /* Software AES is then the key schedule, decryption and the fallback: keep
  * its tables small and in flash instead of generating 8.5 KiB of them in RAM. */

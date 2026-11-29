@@ -23,13 +23,15 @@ type
   RxHostLease = object
 var
   wifi_hw, iface: Netif
-  outstanding, allocCalls, failAlloc, takeCalls, failTake, inputFail: int
+  outstanding, allocCalls, failAlloc, malformedAlloc, inputFail: int
+  linkAllocations: int
   received: seq[seq[uint8]]
   wire: seq[uint8]
   expectedOffset, headerFlags: uint32
   splitAt: int
   mpduCalls: int
 const
+  PbufLink = 62.cint
   PbufRaw = 0.cint
   PbufRam = 0x0280.cint
   RxStatusForward = 1'u32
@@ -39,11 +41,13 @@ const
   RxFlagStaIdxMask = 255'u32
   BlVifDevOff = 8'u
   BlRxStatusAmsdu = 1'u32
+  WifiPktFragCount = 4
 proc pbuf_alloc(layer: cint; length: uint16; kind: cint): ptr Pbuf =
   inc allocCalls
+  if layer == PbufLink: inc linkAllocations
   if failAlloc != 0 and allocCalls == failAlloc: return nil
   result = cast[ptr Pbuf](alloc0(sizeof(Pbuf)))
-  result.len = length
+  result.len = if allocCalls == malformedAlloc: length - 1 else: length
   result.tot_len = length
   result.payload = alloc0(max(length.int, 1))
   inc outstanding
@@ -56,12 +60,6 @@ proc pbuf_free(p: ptr Pbuf): uint8 =
     dec outstanding
     inc result
     current = next
-proc pbuf_take_at(p: ptr Pbuf; data: pointer; length, offset: uint16): int8 =
-  inc takeCalls
-  if failTake != 0 and takeCalls == failTake: return -1
-  doAssert offset.uint32 + length.uint32 <= p.len.uint32
-  copyMem(cast[pointer](cast[uint](p.payload) + offset.uint), data, length.int)
-  0
 proc pbuf_copy_partial(p: ptr Pbuf; dst: pointer; length, offset: uint16): uint16 =
   var current = p
   var skip = offset.int
@@ -75,29 +73,16 @@ proc pbuf_copy_partial(p: ptr Pbuf; dst: pointer; length, offset: uint16): uint1
       result += count.uint16
       skip = 0
     current = current.next
-proc packet(data: seq[uint8]; split = 0): ptr Pbuf =
-  let first = if split > 0 and split < data.len: split else: data.len
-  result = pbuf_alloc(0, first.uint16, 0)
-  doAssert result != nil
-  if first > 0: copyMem(result.payload, unsafeAddr data[0], first)
-  if first < data.len:
-    result.next = pbuf_alloc(0, (data.len - first).uint16, 0)
-    doAssert result.next != nil
-    copyMem(result.next.payload, unsafeAddr data[first], data.len - first)
-    result.tot_len = data.len.uint16
-proc chunkedPacket(data: seq[uint8]; chunkSize: int): ptr Pbuf =
-  var tail: ptr Pbuf
-  var offset = 0
-  while offset < data.len:
-    let count = min(chunkSize, data.len - offset)
-    let node = pbuf_alloc(0, count.uint16, 0)
-    doAssert node != nil
-    copyMem(node.payload, unsafeAddr data[offset], count)
-    node.tot_len = (data.len - offset).uint16
-    if tail == nil: result = node
-    else: tail.next = node
-    tail = node
-    offset += count
+proc pbuf_cat(head, tail: ptr Pbuf) =
+  var current = head
+  while current.next != nil:
+    current.tot_len += tail.tot_len
+    current = current.next
+  current.tot_len += tail.tot_len
+  current.next = tail
+proc pbuf_take(p: ptr Pbuf; data: pointer; length: uint16): int8 =
+  copyMem(p.payload, data, length)
+  0
 proc bl808_nim_netif_input_call(p: ptr Pbuf; netif: ptr Netif): int8 {.cdecl.} =
   if inputFail != 0: return -1
   var data = newSeq[uint8](p.tot_len.int)
@@ -114,12 +99,6 @@ proc disableInterrupts() = discard
 proc enableInterrupts() = discard
 proc captureRxHostLease(desc: pointer; lease: var RxHostLease): bool = true
 proc rxHostLeaseCurrent(lease: RxHostLease): bool = true
-proc allocFramePbuf(offset: uint32; pkt: pointer): ptr Pbuf =
-  doAssert offset == expectedOffset, "descriptor offset was changed"
-  packet(wire, splitAt)
-proc allocMpduEthernetPbuf(offset: uint32; pkt: pointer): ptr Pbuf =
-  inc mpduCalls
-  packet(wire, splitAt)
 proc inputMonitorFrame(header, pkt: pointer; offset: uint32;
                        lease: ptr RxHostLease = nil): cint =
   doAssert false, "Ethernet/A-MSDU test reached monitor delivery"
@@ -133,9 +112,9 @@ proc reset() =
   iface.input = bl808_nim_netif_input_call
   received.setLen(0)
   allocCalls = 0
-  takeCalls = 0
+  linkAllocations = 0
   failAlloc = 0
-  failTake = 0
+  malformedAlloc = 0
   inputFail = 0
   mpduCalls = 0
   splitAt = 0
@@ -190,9 +169,10 @@ for payloadLength in [8, 9, 10, 11, 256, 2304]:
         doAssert tcpip_stack_input(nil, 1, addr iface, 34, addr iface, 1) == 0
         let strip = bridge or protocol notin [0x8137'u16, 0x80F3'u16]
         doAssert received == @[expected(a, strip), b]
+        doAssert allocCalls == 2 and linkAllocations == 2
         doAssert outstanding == 0 and mpduCalls == 0
 
-for firstLength in [1680, 1683, 2304]:
+for firstLength in [1680, 1683, 2256]:
   let first = subframe(firstLength, 0x86DD)
   let second = subframe(2304, 0x80F3, bridge = true)
   let third = subframe(2304, 0, snap = false)
@@ -200,7 +180,7 @@ for firstLength in [1680, 1683, 2304]:
   aggregate.appendFrame(first, false)
   aggregate.appendFrame(second, false)
   aggregate.appendFrame(third, true)
-  for chunkSize in [257, 1736, 2303]:
+  for chunkSize in [1729, 1730, 1736]:
     reset()
     let p = chunkedPacket(aggregate, chunkSize)
     doAssert inputAmsdu(p, addr iface) == 0
@@ -255,16 +235,24 @@ for failure in 1 .. 2:
   failAlloc = allocCalls + failure
   doAssert inputAmsdu(p, addr iface) == -1
   doAssert outstanding == 0
-for failure in 1 .. 4:
+for failure in 1 .. 2:
   reset()
   let p = packet(combined, 13)
-  failTake = failure
+  malformedAlloc = allocCalls + failure
   doAssert inputAmsdu(p, addr iface) == -1
-  doAssert outstanding == 0
+  doAssert outstanding == 0 and received.len == failure - 1
 reset()
 inputFail = 1
 doAssert inputAmsdu(packet(combined), addr iface) == 0
 doAssert outstanding == 0 and received.len == 0
+
+# Exercise longer aggregates with ten subframes.
+reset()
+var many: seq[uint8]
+for i in 0 .. 9: many.appendFrame(valid, i == 9)
+doAssert inputAmsdu(chunkedPacket(many, 170), addr iface) == 0
+doAssert received.len == 10 and allocCalls == 10 and linkAllocations == 10
+doAssert outstanding == 0
 """
 
 
@@ -275,7 +263,28 @@ def test_amsdu_delivery_and_upload_offset(release_mode: bool, address_sanitizer:
     nim = shutil.which("nim")
     if nim is None:
         pytest.skip("nim is not installed")
-    source = (UTILS / "rx_delivery.nim").read_text()
+    frame = (UTILS / "tcpip_pbuf_alloc_parts/frame_pbuf.nim").read_text()
+    source = frame.split("proc snapshotRxFrame", 1)[0] + """
+proc addFragment(frame: var RxFrameSpans; data: seq[uint8]; offset, length: int) =
+  frame.fragments[frame.count] = (cast[pointer](unsafeAddr data[offset]), length.uint16)
+  frame.length += length.uint16
+  inc frame.count
+proc packet(data: seq[uint8]; split = 0): RxFrameSpans =
+  let first = if split > 0 and split < data.len: split else: data.len
+  if first != 0: result.addFragment(data, 0, first)
+  if first < data.len: result.addFragment(data, first, data.len - first)
+proc chunkedPacket(data: seq[uint8]; chunkSize: int): RxFrameSpans =
+  var offset = 0
+  while offset < data.len:
+    let count = min(chunkSize, data.len - offset)
+    result.addFragment(data, offset, count)
+    offset += count
+proc snapshotRxFrame(offset: uint32; pkt: pointer; frame: var RxFrameSpans): bool =
+  doAssert offset == expectedOffset, "descriptor offset was changed"
+  frame = packet(wire, splitAt)
+  frame.count != 0
+""" + "proc allocFramePbuf" + frame.split("proc allocFramePbuf", 1)[1]
+    source += (UTILS / "rx_delivery.nim").read_text()
     source += """
 proc fixtureDelivery(): RxNetifDelivery =
   RxNetifDelivery(vif: addr iface, netif: addr iface,

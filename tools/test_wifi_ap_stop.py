@@ -42,7 +42,8 @@ for vif in 0'u8 .. 1:
         copyMem(addr specification, request, sizeof(specification))
         doAssert dispatchStart() == KeMsgNoFree
         drainStartup()
-        doAssert cfms.len == 1 and cfms[0].status == 0 and allocated.len == 6
+        doAssert cfms.len == 1 and cfms[0].status == 0
+        expectApRollbackReserve()
         vifs[vif].beaconEnabled = 1
         for value in apm.securityIe.mitems: value = 0xA5
         let p = stopRequest(vif, 10)
@@ -72,7 +73,8 @@ for vif in 0'u8 .. 1:
         cfms.setLen(0)
         doAssert dispatchStart() == KeMsgNoFree
         drainStartup()
-        doAssert cfms.len == 1 and cfms[0].status == 0 and allocated.len == 6
+        doAssert cfms.len == 1 and cfms[0].status == 0
+        expectApRollbackReserve()
         doAssert me.activeMask == (otherMask or (1'u32 shl vif))
 '''
 
@@ -172,19 +174,18 @@ doAssert apm_stop_req_handler(nil) == KeMsgConsumed
 apm_stop(nil)
 
 # A manually established AP without a retained reserve can retry allocation.
-for failure in 1 .. 6:
-  reset(1, false)
-  ke_msg_free(keMsgHdrFromPayload(request))
-  vifs[1].beaconEnabled = 1
-  let p = stopRequest(1)
-  failAt = failure
-  doAssert consumeStop(p) == KeMsgSaved
-  doAssert allocated == @[p] and cancelled.len == 0 and beaconStops == 0
-  doAssert not apmStopActive
-  failAt = 0
-  doAssert consumeStop(p) == KeMsgNoFree
-  drainStartup()
-  expectStopped(1, 0)
+reset(1, false)
+ke_msg_free(keMsgHdrFromPayload(request))
+vifs[1].beaconEnabled = 1
+let p = stopRequest(1)
+failAt = 1
+doAssert consumeStop(p) == KeMsgSaved
+doAssert allocated == @[p] and cancelled.len == 0 and beaconStops == 0
+doAssert not apmStopActive
+failAt = 0
+doAssert consumeStop(p) == KeMsgNoFree
+drainStartup()
+expectStopped(1, 0)
 
 for taskState in [1'u16, 2, 7]:
   reset(0, false)

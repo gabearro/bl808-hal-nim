@@ -94,7 +94,8 @@ def source() -> str:
     code += SUPPORT
     code += procedure(kernel, "blmac_soft_reset_getf")
     code += procedure((FW / "global_state/late_forward_decls.nim").read_text(), "waitMacSoftResetClear")
-    code += procedure(kernel, "hal_machw_disable_int") + stop
+    code += procedure(kernel, "hal_machw_disable_int")
+    code += procedure(kernel, "queueMacResetRetry") + stop
     code += procedure((FW / "platform_bl.nim").read_text(), "bl_reset_evt")
     return code
 

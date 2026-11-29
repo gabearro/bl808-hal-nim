@@ -69,7 +69,8 @@ def source() -> str:
     for name in ["waitRegLowNibbleClear", "waitRegLowNibbleEquals"]:
         code += procedure(polling, name)
     return (code + "\nproc mmConfigCancelIdle() = discard\n"
-            + procedure(kernel, "hal_machw_disable_int") + procedure(kernel, "hal_machw_reset"))
+            + procedure(kernel, "hal_machw_disable_int") + procedure(kernel, "queueMacResetRetry")
+            + procedure(kernel, "hal_machw_reset"))
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])

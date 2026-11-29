@@ -3,6 +3,8 @@
 ## This module owns the netif init and TX forwarding ABI used by the remaining
 ## SDK WiFi manager/supplicant scaffolding.
 
+include size_options
+
 when defined(bl808m0) and defined(bl808WifiNimFw):
   include driver/sdk_includes
   include driver/layout

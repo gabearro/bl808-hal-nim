@@ -7,6 +7,8 @@ import subprocess
 
 import pytest
 
+from test_wifi_auth_frames import layouts
+
 
 ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "src/bl808/wifi/fw/rx_upper.nim"
@@ -34,9 +36,7 @@ type
   FourAddr {.packed.} = object
     header: MacDataFrameHeaderView
     addr4: array[6, uint8]
-  LlcSnapHeaderView {.packed.} = object
-    prefix: array[6, uint8]
-    ethertype: uint16
+""" + layouts("LlcSnapHeaderView").removeprefix("type\n") + r"""
   Msdu {.packed.} = object
     snap: LlcSnapHeaderView
   Ethernet {.packed.} = object
@@ -130,10 +130,6 @@ proc rxAddrPtr(p: pointer): pointer = p
 proc rxCopyAddr(dst, src: pointer) = copyMem(dst, src, 6)
 proc rxEthernetRewriteHeader(p: pointer; offset: uint8): ptr Ethernet =
   cast[ptr Ethernet](rxFrameCursor(p, offset.uint))
-proc rxSnapIsRfc1042(p: ptr LlcSnapHeaderView): bool =
-  p.prefix == [0xAA'u8, 0xAA, 3, 0, 0, 0]
-proc rxSnapIsBridgeTunnel(p: ptr LlcSnapHeaderView): bool =
-  p.prefix == [0xAA'u8, 0xAA, 3, 0, 0, 0xF8]
 proc rxSnapTraceLo(p: ptr LlcSnapHeaderView): uint32 = 0
 proc rxSnapTraceHi(p: ptr LlcSnapHeaderView): uint32 = 0
 proc staInfoForIdx(i: uint8): ptr StaInfoView = addr stations[i]
@@ -270,7 +266,10 @@ proc setup(fc: uint16; headerLen, payloadLen: int; secure = false) =
 
 proc snapAt(offset: int; etherType: uint16; bridge = false) =
   let p = rxMsdu(addr bytes[0], offset.uint8)
-  p.prefix = [0xAA'u8, 0xAA, 3, 0, 0, (if bridge: 0xF8'u8 else: 0'u8)]
+  p.dsap = 0xAA
+  p.ssap = 0xAA
+  p.control = 3
+  p.oui = [0'u8, 0, (if bridge: 0xF8'u8 else: 0'u8)]
   p.ethertype = ((etherType shr 8) or (etherType shl 8))
   if etherType == 0x888E:
     bytes[offset + 8] = 2
@@ -408,6 +407,14 @@ for length in 24 ..< 32:
   doAssert transferred == 0 and replayCalls == 0
 """
 
+# The host fixture uses one modeled RX descriptor and generation.
+RX_CURRENT_MPDU = """
+proc rxCurrentMpdu(p: pointer; generation: uint32): ptr RxSwDescView =
+  if rxUploadCurrent(p, generation) and rxStationCurrent(p):
+    return rxMpduHeader(p)
+  nil
+"""
+
 
 def procedure(source: str, name: str) -> str:
     match = re.search(rf"^proc {name}\*?\(", source, re.M)
@@ -416,13 +423,18 @@ def procedure(source: str, name: str) -> str:
     return source[match.start():match.end() + end.start() if end else len(source)]
 
 
+def snap_source(layout: str) -> str:
+    return layout[layout.index("type RxSnapKind = enum"):layout.index("proc rxSnapTraceLo")]
+
+
 def dispatch_source() -> str:
     source = FW.read_text()
-    handler = procedure(source, "rxu_cntrl_frame_handle")
+    handler = procedure(source, "rxuDispatchMpdu")
     variables = sorted(set(re.findall(r"\bnimFwDbg\w+\b(?!\s*\()", handler)))
     diagnostic_vars = "\nvar\n" + "\n".join(f"  {name}: uint32" for name in variables) + "\n"
-    test_source = PLATFORM + diagnostic_vars
+    test_source = PLATFORM + RX_CURRENT_MPDU + diagnostic_vars
     layout = (ROOT / "src/bl808/wifi/fw/layout_types.nim").read_text()
+    test_source += snap_source(layout)
     for name in ["RxEapolHeaderView", "RxAmsduSubframeHeaderView"]:
         test_source += "\ntype\n  " + name + layout.split(
             "  " + name, 1
@@ -434,15 +446,17 @@ def dispatch_source() -> str:
                              "mfp_is_robust_frame")
     for name in ["rxu_cntrl_machdr_len_get", "rxuQosSeqCachePtr",
                  "rxuCipherIsCcmp", "rxuFindSnapOffset", "rxuTrySoftwareCcmpDecrypt",
+                 "rxuPrepareCurrentUpload", "rxuRawUploadClaim",
                  "rxuCopyFrameBytes", "rxuPortAllows", "rxuAmsduValid"]:
         if re.search(rf"^proc {name}\*?\(", source, re.M):
             # Allows the same test to demonstrate the pre-fix runtime mismatch.
             test_source += procedure(source, name)
-    return test_source + handler
+    return test_source + handler + procedure(source, "rxu_cntrl_frame_handle")
 
 
 def run_dispatch_checks(release_mode: bool, tmp_path: Path, checks: str,
-                        address_sanitizer: bool = False) -> None:
+                        address_sanitizer: bool = False,
+                        station_only: bool = False) -> None:
     nim = shutil.which("nim")
     if nim is None:
         pytest.skip("nim is not installed")
@@ -451,6 +465,8 @@ def run_dispatch_checks(release_mode: bool, tmp_path: Path, checks: str,
     command = [nim, "c", "-r", "--skipParentCfg:on", "--skipProjCfg:on", "--skipUserCfg:on",
                f"--nimcache:{tmp_path / 'nimcache'}", f"-o:{tmp_path / 'check'}"]
     command += ["-d:release", "--checks:off"] if release_mode else ["--checks:on"]
+    if station_only:
+        command.append("-d:bl808WifiStationOnly")
     if address_sanitizer:
         command += ["--cc:clang", "--passC:-fsanitize=address", "--passL:-fsanitize=address"]
     result = subprocess.run(
@@ -458,6 +474,21 @@ def run_dispatch_checks(release_mode: bool, tmp_path: Path, checks: str,
         cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     assert result.returncode == 0, result.stdout
+
+
+@pytest.mark.parametrize("release_mode", [False, True])
+def test_station_only_rx_routes_eapol_without_ap_handler(
+        release_mode: bool, tmp_path: Path) -> None:
+    checks = CHECKS.split("proc checkFrame(", 1)[0] + r"""
+for vifType in [0'u8, 2'u8]:
+  setup(0x0208, 24, 40, secure = true)
+  vifs[0].vifType = vifType
+  snapAt(24, 0x888E)
+  doAssert rxu_cntrl_frame_handle(addr mpdu) == 0
+  doAssert eapolCalls == (if vifType == 0'u8: 1 else: 0)
+  doAssert transferred == 0
+"""
+    run_dispatch_checks(release_mode, tmp_path, checks, station_only=True)
 
 
 @pytest.mark.parametrize("release_mode", [False, True])

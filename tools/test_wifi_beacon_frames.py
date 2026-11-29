@@ -329,7 +329,7 @@ def program_source(checks: str = CHECKS) -> str:
                  "me_add_ie_ext_supp_rates", "me_add_ie_ds", "me_add_ie_erp", "me_add_ie_ht_capa",
                  "me_add_ie_ht_oper", "me_add_ie_rsn", "me_add_ie_wpa", "me_add_ie_tim",
                  "writeWpaPskVendorIe", "writeCsaIe", "writeWmmParameterIe",
-                 "meBeaconFrameLength", "me_build_beacon", "meProbeResponseLength",
+                 "appendApCapabilityIes", "meBeaconFrameLength", "me_build_beacon", "meProbeResponseLength",
                  "meBuildProbeResponse", "me_build_probe_rsp"]:
         if re.search(r"^proc " + name + r"\*?\b", scan, re.M):
             bodies += procedure(scan, name)

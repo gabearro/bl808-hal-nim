@@ -16,7 +16,7 @@ def rxcal_source(names: tuple[str, ...]) -> str:
         "RfRxcalModeMask", "RfRxcalStartMode", "RfRxcalDoneMode",
         "RfRxcalSearchLowMask", "RfRxcalSearchHighMask", "RfRxcalSearchHighEnable",
         "RfRxcalMeasureClearMask", "RfRxcalMeasureSetupMask", "RfMeasureReadyMask",
-        "RfRxcalWaitLimit", "RfCalibRf70ReplayLowBandWordIndex", "RfCtrlTuneEnableMask",
+        "RfMeasureWaitLimit", "RfCalibRf70ReplayLowBandWordIndex", "RfCtrlTuneEnableMask",
         "WlRfCfgRxcalA8Offset", "WlRfCfgRxcalAcOffset",
     )
     code += "const\n" + "".join(
@@ -81,13 +81,18 @@ proc rfPriApplyWb03RxcalTosdacLatch() = inc workarounds
 proc rfPriConfigChannelForCal(channel: int) = events.add((1'u, channel.uint32))
 '''
     for name in (
-        "rfCalibRf70ReplayLowBandWord", "rfPriRf70ReplayWindow0Nibble",
+        "rfCalibRf70ReplayLowBandWord", "rfPriRf70ReplayWindow0Nibble", "waitRfMeasurementReady",
         *names,
     ):
         if f"proc {name}(" in rf:
             body = procedure(rf, name)
             if name == "rfPriRf70ReplayWindow0Nibble":
                 body = body.replace(" {.inline.}", "")
+            if name == "prepareRfPriRxcal":
+                body = body.replace(
+                    "rfPriDefaultWlanPowerRow(rfPriTxPowerIndex(8).int)",
+                    "fixturePowerRows[rfPriTxPowerIndex(8).int]",
+                )
             code += body
     return code + r'''
 proc rxcalSetup() =
@@ -114,10 +119,10 @@ def test_setup_uses_saved_txcal_active_gain_and_exact_mmio(tmp_path: Path, mode:
 for rowIndex in 0 ..< 18:
   for vector in 0 ..< 40:
     rxcalSetup()
-    bl808RfTxPowerTableIndex[8] = rowIndex.int16
-    bl808RfTxPowerTable[rowIndex][0] = cast[int16]((randomWord() and 65535).uint16)
-    bl808RfTxPowerTable[rowIndex][3] = cast[int16]((randomWord() and 65535).uint16)
-    let row = bl808RfTxPowerTable[rowIndex]
+    setFixturePowerIndex(8, rowIndex.int16)
+    fixturePowerRows[rowIndex][0] = cast[int16]((randomWord() and 65535).uint16)
+    fixturePowerRows[rowIndex][3] = cast[int16]((randomWord() and 65535).uint16)
+    let row = fixturePowerRows[rowIndex]
     let savedCalibration = calibration
     let savedConfig = wlCfgStorage
     var expected = registerStorage
@@ -219,7 +224,7 @@ for delay in [10001, 0, 1, 20017]:
   doAssert waitRfRxcalMeasurementReady(), "RXCAL wait returned before READY"
   doAssert polls == delay + 1 and events.len == 0
   doAssert registerStorage == before
-  doAssert nim_wifi_rf_rxcal_wait_timeout_count == previousStalls + (delay div RfRxcalWaitLimit).uint32
+  doAssert nim_wifi_rf_rxcal_wait_timeout_count == previousStalls + (delay div RfMeasureWaitLimit).uint32
 ''')
 
 
@@ -262,7 +267,7 @@ for delay in [0, 1, 10001, 20017]:
       doAssert adcIndex == 1 and not pending
       doAssert registerStorage == expected and events == trace,
         "RXCAL sampling setup, trigger, delay, or completion fields differ"
-      doAssert nim_wifi_rf_rxcal_wait_timeout_count == previousStalls + (delay div RfRxcalWaitLimit).uint32
+      doAssert nim_wifi_rf_rxcal_wait_timeout_count == previousStalls + (delay div RfMeasureWaitLimit).uint32
 ''')
 
 

@@ -33,9 +33,10 @@ proc rxlHandleApPowerSave(vif: ptr VifChannelView; sta: ptr StaInfoView;
         "td_pck_ind": '''
 proc td_pck_ind(vif, sta, count: uint8) = boundary("traffic")
 ''',
-        "mm_check_beacon": '''
-proc mm_check_beacon(p, vif, sta: pointer; tim: ptr uint32): uint32 =
-  tim[] = 0x1234
+        "mmCheckBeaconFrame": '''
+proc mmCheckBeaconFrame(identity: RxFrameIdentity; vif, sta, data: pointer;
+                        tim: var pointer): uint32 =
+  tim = cast[pointer](0x1234)
   boundary("beacon")
   1
 ''',
@@ -51,8 +52,8 @@ proc chan_tbtt_switch_update(vif: pointer; expiry: uint32) = boundary("channel")
         "ps_check_frame": '''
 proc ps_check_frame(p: pointer; flags: uint32; vif: pointer) = boundary("frame")
 ''',
-        "rxu_cntrl_frame_handle": '''
-proc rxu_cntrl_frame_handle(p: pointer): uint32 =
+        "rxuDispatchMpdu": '''
+proc rxuDispatchMpdu(p: pointer; generation: uint32; sw: ptr RxSwDescView): uint32 =
   boundary("upper")
   0
 ''',
@@ -135,6 +136,15 @@ setup()
 dispatch()
 doAssert steps == @["trace", "clock", "power", "traffic", "beacon", "ps",
                     "received", "channel", "upper"]
+doAssert freed == 1 and interrupts and not rxlControlActive
+
+# A live descriptor may only reach the beacon handler for its captured peer.
+setup()
+stas[3] = stas[4]
+let header = rxHeaderHwDescAt(0)
+header.hwFlags = (header.hwFlags and not (0x3FF'u32 shl 15)) or (11'u32 shl 15)
+dispatch()
+doAssert steps == @["trace", "clock", "power", "traffic"]
 doAssert freed == 1 and interrupts and not rxlControlActive
 ''')
 

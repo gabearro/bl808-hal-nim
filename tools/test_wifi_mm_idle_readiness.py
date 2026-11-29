@@ -41,7 +41,7 @@ const
   HW_ACTIVE = 3'u8
   MM_SET_IDLE_CFM = 27'u16
   MmSetIdleReqPayloadSize = 1'u32
-var onAssert: proc()
+var onAssert: proc() {.raises: [].}
 proc mm_set_idle_req_handler*(param: pointer): cint {.exportc, cdecl.}
 '''
     helpers = r'''

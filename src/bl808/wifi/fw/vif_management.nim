@@ -16,63 +16,39 @@ proc vif_mgmt_entry_init*(vifEntry: pointer): bool {.exportc, cdecl.} =
   vif.chanCtxt = nil
   true
 
+proc vifReturnFree(env: ptr VifMgmtEnvView; vif: ptr VifChannelView) {.noinline.} =
+  discard c_memset(vif, 0, VIF_ENTRY_SIZE.csize_t)
+  vif.vifType = 4
+  vif.txPower = 127
+  vif.maxTxPower = 127
+  vif.beaconTimeoutTimer.callback = cast[pointer](vif_mgmt_bcn_to_evt)
+  vif.beaconTimeoutTimer.env = pointerAddrU32(vif)
+  co_list_push_back(addr env.freeList, cast[ptr CoListHdr](vif))
+
 proc vif_mgmt_init*(): bool {.exportc, cdecl.} =
   ## Initialize VIF management.
-  ## From blob (67 instrs): zeroes vif_mgmt_env, inits two CoLists (free + active),
-  ## zeroes both VIF entries (1512 bytes each), sets default fields, pushes both
-  ## entries onto the free list, then tail-calls co_list_push_back for the second.
+  ## Invalidate old RX ownership before repopulating the free list.
   let env = vifMgmtEnvView()
-  let vifTabBase = cast[uint](addr vif_info_tab[0])
   for vifIdx in 0'u8 ..< MAX_VIFS.uint8:
     if not rxInvalidateVif(vifIdx): return false
 
-  # Zero vif_mgmt_env (20 bytes)
   discard c_memset(env, 0, sizeof(VifMgmtEnvView).csize_t)
 
-  # Init the free VIF list at vif_mgmt_env+0
-  co_list_init(addr env.freeList)
-
-  # Init the active VIF list at vif_mgmt_env+8
-  co_list_init(addr env.activeList)
-
-  # Zero first VIF entry (1512 bytes)
-  discard c_memset(cast[pointer](vifTabBase), 0, VIF_ENTRY_SIZE.csize_t)
-
-  # Set default fields for VIF entry 0
-  let vif0 = vifTabBase
-  let vif0View = vifChannelAt(vif0)
-  vif0View.vifType = 4
-  vif0View.txPower = 127
-  vif0View.maxTxPower = 127
-
-  # Store vif_mgmt_bcn_to_evt callback in the beacon timeout timer.
-  let bcnToEvtAddr = cast[pointer](vif_mgmt_bcn_to_evt)
-  vif0View.beaconTimeoutTimer.callback = bcnToEvtAddr
-  vif0View.beaconTimeoutTimer.env = cast[uint32](vif0)
-
-  # Push VIF entry 0 onto the free list
-  co_list_push_back(addr env.freeList, cast[ptr CoListHdr](vif0))
-
-  # Zero second VIF entry (1512 bytes) at vif_info_tab + 0x5E8
-  let vif1 = vifTabBase + VIF_ENTRY_SIZE.uint
-  discard c_memset(cast[pointer](vif1), 0, VIF_ENTRY_SIZE.csize_t)
-
-  let vif1Entry = vif1
-  let vif1View = vifChannelAt(vif1Entry)
-  vif1View.beaconTimeoutTimer.callback = bcnToEvtAddr
-  vif1View.beaconTimeoutTimer.env = cast[uint32](vif1Entry)
-
-  # Set default fields for VIF entry 1.
-  vif1View.vifType = 4
-  vif1View.txPower = 127
-  vif1View.maxTxPower = 127
-
-  # Push VIF entry 1 onto the free list (tail call in blob)
-  co_list_push_back(addr env.freeList, cast[ptr CoListHdr](vif1Entry))
+  for index in 0'u8 ..< MAX_VIFS.uint8:
+    vifReturnFree(env, vifChannelForIdx(index))
   true
 
 when defined(bl808WifiApHttpSmoke):
   var nimfwApRegisterStage {.exportc: "nimfw_ap_register_stage", wifiCtrl.}: uint32
+
+proc vifDetachedCurrent(vif: ptr VifChannelView; index, ifaceType: uint8;
+                        epoch: uint32): bool {.noinline.} =
+  # Registration and removal both hold a detached VIF across callbacks.
+  let manager = vifMgmtEnvView()
+  let node = cast[ptr CoListHdr](vif)
+  rxVifEpochs[index] == epoch and vif.vifType == ifaceType and
+    not co_list_find(addr manager.freeList, node) and
+    not co_list_find(addr manager.activeList, node)
 
 proc vif_mgmt_register*(macAddr: pointer, vifType: uint8, p2p: bool, vifIdxOut: ptr uint8): uint8 {.exportc, cdecl.} =
   ## Register a new VIF (143 instrs).
@@ -90,6 +66,9 @@ proc vif_mgmt_register*(macAddr: pointer, vifType: uint8, p2p: bool, vifIdxOut: 
   stage(1)
   if txlResetting() or macAddr == nil or vifIdxOut == nil or vifType >= 4'u8:
     return 1
+  when defined(bl808WifiStationOnly):
+    if vifType != VIF_TYPE_STA:
+      return 1
   let env = vifMgmtEnvView()
   # Check if VIF management is initialized (vif_mgmt_env[0] = list head)
   if vifType == VIF_TYPE_AP and (env.apCount != 0 or not mmBeaconPoolIdle()):
@@ -152,9 +131,7 @@ proc vif_mgmt_register*(macAddr: pointer, vifType: uint8, p2p: bool, vifIdxOut: 
   let vif = vifChannelAt(vifEntry)
   let ownerEpoch = rxVifEpochs[vifIdx]
   template claimed(expectedType: uint8): bool =
-    rxVifEpochs[vifIdx] == ownerEpoch and vif.vifType == expectedType and
-      not co_list_find(addr env.freeList, freeVifListNode) and
-      not co_list_find(addr env.activeList, freeVifListNode)
+    vifDetachedCurrent(vif, vifIdx, expectedType, ownerEpoch)
   if platFilter != nil:
     # A compatible additional VIF only extends the shared RX filter.
     let mm = mmEnvView()
@@ -239,14 +216,15 @@ proc vif_mgmt_unregister*(vifIdx: uint8): bool {.exportc, cdecl, discardable.} =
     return true
   if not co_list_find(addr env.activeList, cast[ptr CoListHdr](vifEntry)):
     return true
-  if vifType == VIF_TYPE_AP:
-    let prepared = apmPrepareVifRemoval(vifIdx)
-    # Starting an asynchronous AP stop can itself advance the RX epoch.
-    if not prepared:
-      return false
-    if rxVifEpochs[vifIdx] != entryEpoch or vif.vifType != vifType or
-        not co_list_find(addr env.activeList, cast[ptr CoListHdr](vifEntry)):
-      return true
+  when not defined(bl808WifiStationOnly):
+    if vifType == VIF_TYPE_AP:
+      let prepared = apmPrepareVifRemoval(vifIdx)
+      # Starting an asynchronous AP stop can itself advance the RX epoch.
+      if not prepared:
+        return false
+      if rxVifEpochs[vifIdx] != entryEpoch or vif.vifType != vifType or
+          not co_list_find(addr env.activeList, cast[ptr CoListHdr](vifEntry)):
+        return true
 
   var selected: uint8
   if not txlHaltVifQueues(vifIdx, selected): return false
@@ -261,9 +239,7 @@ proc vif_mgmt_unregister*(vifIdx: uint8): bool {.exportc, cdecl, discardable.} =
     dec env.apCount
   let retiredEpoch = entryEpoch + 1'u32
   template current(): bool =
-    rxVifEpochs[vifIdx] == retiredEpoch and vif.vifType == vifType and
-      not co_list_find(addr env.activeList, cast[ptr CoListHdr](vifEntry)) and
-      not co_list_find(addr env.freeList, cast[ptr CoListHdr](vifEntry))
+    vifDetachedCurrent(vif, vifIdx, vifType, retiredEpoch)
   # A STA VIF is retired from here on, however this returns. Once the rest
   # has run (TX completions, the supplicant's deinit), ME forgets the VIF's
   # mask bits and SM ends what it does on the VIF (smStaVifRetired). The blob
@@ -345,19 +321,7 @@ proc vif_mgmt_unregister*(vifIdx: uint8): bool {.exportc, cdecl, discardable.} =
   if not current():
     return true
 
-  # Zero the entire VIF entry (1512 bytes)
-  discard c_memset(vifEntry, 0, VIF_ENTRY_SIZE.csize_t)
-
-  # Reinitialize entry to free state
-  vif.vifType = 4
-  vif.txPower = 127
-  vif.maxTxPower = 127
-  # Restore bcn-timeout callback. Blob stores &vif_mgmt_bcn_to_evt.
-  vif.beaconTimeoutTimer.callback = cast[pointer](vif_mgmt_bcn_to_evt)
-  vif.beaconTimeoutTimer.env = pointerAddrU32(vifEntry)
-
-  # Push entry back onto free list
-  co_list_push_back(addr env.freeList, cast[ptr CoListHdr](vifEntry))
+  vifReturnFree(env, vif)
   true
 
 proc vifReuseBipKey(param: pointer; hwKeyIdx: uint8): bool =

@@ -9,8 +9,9 @@ var nimFwDbgDhcpTxLen* {.exportc: "nimfw_dbg_dhcp_tx_len".}: uint32
 var nimFwDbgDhcpTxSrcLo* {.exportc: "nimfw_dbg_dhcp_tx_src_lo".}: uint32
 var nimFwDbgDhcpTxSrcHi* {.exportc: "nimfw_dbg_dhcp_tx_src_hi".}: uint32
 var nimFwDbgDhcpTxMsg* {.exportc: "nimfw_dbg_dhcp_tx_msg".}: uint32
-var nimFwDbgDhcpTxRawLen* {.exportc: "nimfw_dbg_dhcp_tx_raw_len".}: uint32
-var nimFwDbgDhcpTxRaw* {.exportc: "nimfw_dbg_dhcp_tx_raw".}: array[384, uint8]
+when defined(bl808WifiDiagDhcpTxFinalSnapshot):
+  var nimFwDbgDhcpTxRawLen* {.exportc: "nimfw_dbg_dhcp_tx_raw_len".}: uint32
+  var nimFwDbgDhcpTxRaw* {.exportc: "nimfw_dbg_dhcp_tx_raw".}: array[384, uint8]
 var nimFwDbgDhcpTxBreakHits* {.exportc: "nimfw_dbg_dhcp_tx_break_hits".}: uint32
 var nimFwDbgDhcpRequestTxBreakHits* {.exportc: "nimfw_dbg_dhcp_request_tx_break_hits".}: uint32
 var nimFwDbgDhcpTxMsgHist* {.exportc: "nimfw_dbg_dhcp_tx_msg_hist".}: array[8, uint32]
@@ -33,9 +34,10 @@ var nimFwDbgDhcpCfmFail* {.exportc: "nimfw_dbg_dhcp_cfm_fail".}: uint32
 var nimFwDbgDhcpCfmAckOk* {.exportc: "nimfw_dbg_dhcp_cfm_ack_ok".}: uint32
 var nimFwDbgDhcpCfmAckFail* {.exportc: "nimfw_dbg_dhcp_cfm_ack_fail".}: uint32
 var nimFwDbgDhcpCfmStatus* {.exportc: "nimfw_dbg_dhcp_cfm_status".}: uint32
-var nimFwDbgDhcpCfmRingIdx* {.exportc: "nimfw_dbg_dhcp_cfm_ring_idx".}: uint32
-var nimFwDbgDhcpCfmStatusLog* {.exportc: "nimfw_dbg_dhcp_cfm_status_log".}: array[8, uint32]
-var nimFwDbgDhcpCfmMetaLog* {.exportc: "nimfw_dbg_dhcp_cfm_meta_log".}: array[8, uint32]
+when defined(bl808WifiPacketSnapshots) or defined(bl808WifiDiagDhcpTxAttempts) or not defined(bl808m0):
+  var nimFwDbgDhcpCfmRingIdx* {.exportc: "nimfw_dbg_dhcp_cfm_ring_idx".}: uint32
+  var nimFwDbgDhcpCfmStatusLog* {.exportc: "nimfw_dbg_dhcp_cfm_status_log".}: array[8, uint32]
+  var nimFwDbgDhcpCfmMetaLog* {.exportc: "nimfw_dbg_dhcp_cfm_meta_log".}: array[8, uint32]
 var nimFwDbgEapolCfmRingIdx {.importc: "nimfw_dbg_eapol_cfm_ring_idx".}: uint32
 var nimFwDbgEapolCfmStatusLog {.importc: "nimfw_dbg_eapol_cfm_status_log".}: array[4, uint32]
 var nimFwDbgEapolCfmMetaLog {.importc: "nimfw_dbg_eapol_cfm_meta_log".}: array[4, uint32]

@@ -18,8 +18,15 @@ proc bl_output*(blHw: ptr BlHw; isSta: cint; txPbuf: ptr Pbuf; customCfm: ptr Bl
   when defined(bl808WifiDiagTcpPath):
     let tcp = observeTcpPath(ethernetHeaderPtr, txPbufView.len.uint, txPbufView.totLen.uint)
     logTcpPath(tcp, tcpTxOutput)
-  noteTxProtocol(txPbufView, etherType)
-  noteDhcpTx(txPbufView, ethernetHeader, etherType)
+  # Full protocol classification and DHCP wire parsing only update JTAG
+  # diagnostics. Keep ordinary TX admission free of those packet reads.
+  when not defined(bl808m0) or defined(bl808WifiPacketSnapshots) or
+      defined(bl808WifiDiagDhcpTxAttempts) or
+      defined(bl808WifiDiagDhcpTxFinalSnapshot) or
+      defined(bl808WifiDiagTcpPath) or defined(bl808WifiConnectTrace) or
+      defined(bl808WifiTxProtocolDiagnostics):
+    noteTxProtocol(txPbufView, etherType)
+    noteDhcpTx(txPbufView, ethernetHeader, etherType)
   if etherType == 0x8e88'u16 or etherType == 0x888e'u16:
     {.emit: """{ extern volatile unsigned int nimfw_dbg_bl_output_eapol;
                  nimfw_dbg_bl_output_eapol++; }""".}

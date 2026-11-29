@@ -261,6 +261,41 @@ def test_tx_output(tmp_path: Path, case: str, mode: str) -> None:
     run_program(tmp_path, mode, source() + CASES[case])
 
 
+@pytest.mark.parametrize("diagnostics", [False, True])
+def test_m0_tx_diagnostics_are_opt_in(tmp_path: Path, diagnostics: bool) -> None:
+    checks = r'''
+reset()
+let frame = allocPacket(286)
+frame[12] = 8
+frame[14] = 0x45
+frame[16] = 1
+frame[17] = 16
+frame[23] = 17
+frame[35] = 68
+frame[37] = 67
+frame[39] = 252
+frame[42] = 1
+frame[278] = 0x63
+frame[279] = 0x82
+frame[280] = 0x53
+frame[281] = 0x63
+frame[282] = 53
+frame[283] = 1
+frame[284] = 3
+frame[285] = 255
+packets[0] = PbufView(payload: frame, len: 286, totLen: 286)
+doAssert bl_output(addr hw, 0, cast[ptr Pbuf](addr packets[0]), nil) == ErrOk
+doAssert enqueued == 1 and protocol == 0x0008
+doAssert nimFwDbgDhcpTx == (if ExpectDiagnostics: 1'u32 else: 0'u32)
+doAssert nimFwDbgTxUdp == (if ExpectDiagnostics: 1'u32 else: 0'u32)
+cFree(frame)
+'''
+    defines = ("bl808m0",) + (("bl808WifiTxProtocolDiagnostics",) if diagnostics else ())
+    run_program(tmp_path, "checked", source() +
+                f"const ExpectDiagnostics = {'true' if diagnostics else 'false'}\n" + checks,
+                defines=defines)
+
+
 def submission_fixture() -> str:
     from test_wifi_tx_submission import CHECKS, source as submission_source
 

@@ -141,7 +141,7 @@ proc pointerAddrU32(p: pointer): uint32 = cast[uint32](cast[uint](p))
     diagnostics, body = decoder_source()
     code = diagnostics + code
     # The dispatcher is already declared; place the real decoder before it.
-    start = code.index("proc rxu_cntrl_frame_handle*")
+    start = code.index("proc rxuDispatchMpdu(")
     code = code[:start] + body + code[start:]
     code += rx.CHECKS.split("proc checkFrame(", 1)[0]
     return code + r'''

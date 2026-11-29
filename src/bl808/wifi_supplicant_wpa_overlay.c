@@ -7,13 +7,19 @@
  * transition APs also need WPA2 clients to advertise MFPC.
  */
 #define wpa_set_bss bl808_vendor_wpa_set_bss
-#define aes_unwrap bl808_wpa_aes_unwrap_nonoverlap
+#define aes_unwrap bl808_wpa_aes_unwrap_bounded
 #include "../../build/bl_iot_sdk_b773b3f/components/security/wpa_supplicant/src/rsn_supp/wpa.c"
 #undef aes_unwrap
 #undef wpa_set_bss
 
+#ifndef BL808_WPA_STORAGE_PRESENT
+#error "Apply tools/bl808_wifi_wpa_storage.patch to the pinned BL808 SDK"
+#endif
 #ifndef BL808_WPA_KEY_RESULT_PRESENT
 #error "Apply tools/bl808_wifi_wpa_key_result.patch to the pinned BL808 SDK"
+#endif
+#if defined(BL808_MBEDTLS_DMA_AES) && !defined(BL808_WPA_AES_RESULT_PRESENT)
+#error "Apply tools/bl808_wifi_wpa_aes_result.patch to the pinned BL808 SDK"
 #endif
 
 uint32_t bl808_wpa_current_state(void)
@@ -23,11 +29,27 @@ uint32_t bl808_wpa_current_state(void)
 
 extern void wpa_sta_connect(wifi_connect_parm_t *parm);
 
-static void bl808_wpa_wipe(u8 *buf, size_t len)
+void bl808_wpa_wipe(u8 *buf, size_t len)
 {
     volatile u8 *dst = buf;
     while (len-- != 0)
         *dst++ = 0;
+}
+
+int bl808_wpa_derive_pmk(const struct wifi_ssid *ssid, const char *passphrase,
+                         size_t capacity, size_t min_len, u8 pmk[PMK_LEN])
+{
+    size_t len = 0;
+    if ((size_t)ssid->len > sizeof ssid->ssid)
+        return -1;
+    while (len < capacity && passphrase[len] != '\0')
+        len++;
+    if (len == capacity || len < min_len || len > 64)
+        return -1;
+    if (len == 64)
+        return hexstr2bin(passphrase, pmk, PMK_LEN);
+    return pbkdf2_sha1(passphrase, (const char *)ssid->ssid, ssid->len,
+                       4096, pmk, PMK_LEN);
 }
 
 int bl808_wpa_sta_connect_result(void *callback, void *params)
@@ -48,17 +70,8 @@ int bl808_wpa_sta_connect_result(void *callback, void *params)
     if (sm->key_mgmt != WPA_KEY_MGMT_SAE &&
         sm->key_mgmt != WPA_KEY_MGMT_IEEE8021X) {
         u8 pmk[PMK_LEN];
-        size_t len = 0;
-        while (len < sizeof parm->passphrase && parm->passphrase[len] != '\0')
-            len++;
-        int rc = -1;
-        if (len < sizeof parm->passphrase && parm->ssid.len <= sizeof parm->ssid.ssid) {
-            if (len == 64)
-                rc = hexstr2bin(parm->passphrase, pmk, sizeof pmk);
-            else
-                rc = pbkdf2_sha1(parm->passphrase, (const char *)parm->ssid.ssid,
-                                 parm->ssid.len, 4096, pmk, sizeof pmk);
-        }
+        int rc = bl808_wpa_derive_pmk(&parm->ssid, parm->passphrase,
+                                      sizeof parm->passphrase, 0, pmk);
         if (rc == 0) {
             memcpy(sm->pmk, pmk, sizeof pmk);
             sm->pmk_len = sizeof pmk;
@@ -84,27 +97,26 @@ extern volatile uint32_t nimfw_dbg_keydata_decrypt_out_len;
 extern volatile uint32_t nimfw_dbg_keydata_decrypt_ok;
 extern volatile uint32_t nimfw_dbg_keydata_decrypt_fail;
 
-int bl808_wpa_aes_unwrap_nonoverlap(const u8 *kek, int n,
+int bl808_wpa_aes_unwrap_bounded(const u8 *kek, int n,
                                     const u8 *cipher, u8 *plain)
 {
-    u8 unwrapped[256];
+    enum { MAX_KEY_DATA_BLOCKS = 32 };
     size_t out_len;
     int rc;
 
     nimfw_dbg_keydata_decrypt_calls++;
-    if (n <= 0 || (size_t)n > (sizeof(unwrapped) / 8)) {
+    if (n <= 0 || n > MAX_KEY_DATA_BLOCKS) {
         nimfw_dbg_keydata_decrypt_fail++;
         return -1;
     }
     out_len = (size_t)n * 8;
     nimfw_dbg_keydata_decrypt_len = (uint32_t)((n + 1) * 8);
     nimfw_dbg_keydata_decrypt_out_len = (uint32_t)out_len;
-    rc = aes_unwrap(kek, n, cipher, unwrapped);
+    rc = aes_unwrap(kek, n, cipher, plain);
     if (rc != 0) {
         nimfw_dbg_keydata_decrypt_fail++;
         return rc;
     }
-    memcpy(plain, unwrapped, out_len);
     nimfw_dbg_keydata_decrypt_ok++;
     return 0;
 }

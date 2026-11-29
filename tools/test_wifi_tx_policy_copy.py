@@ -26,6 +26,7 @@ for protocol in [0x0800'u16, 0x0806, 0x888E, 0x8E88, 0x86DD, 0x88B5, 1500, 1536]
     let frameLen = lmacGateHalfword(protocol)
     frames[0] = HostTxDescView(vifIdx: 1, staInfoIdx: 0, staIdx: 0,
       hdrLen: (if protocol >= 1536: 34'u8 else: 26'u8), frameLen: frameLen,
+      qosExtLen: (if protocol >= 1536: 8'u8 else: 0'u8),
       policy: addr templateBytes, hwDesc: addr hw[0], queueFirst: cast[pointer](1))
     var expectedWords: array[15, uint32]
     for word in 0 ..< expectedWords.len:

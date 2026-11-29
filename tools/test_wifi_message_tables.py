@@ -6,6 +6,7 @@ import re
 import shutil
 import struct
 import subprocess
+import textwrap
 
 import pytest
 
@@ -64,24 +65,33 @@ def vendor_tables(tmp_path: Path, r2: str, ar: str) -> dict[str, list[tuple[int,
 def nim_tables(tmp_path: Path, nim: str) -> dict[str, list[tuple[int, str]]]:
     source = (ROOT / "src/bl808/wifi/fw/dispatch_tables.nim").read_text()
     matches = re.findall(
-        r"(var (\w+)\*[^\n]*: array\[\d+, KeMsgHandler\] = \[.*?\n\])",
-        source, re.S,
+        r"^[ \t]*(const (\w+)\*[^\n]*: array\[\d+, KeMsgHandler\] = \[.*?^[ \t]*\])",
+        source, re.M | re.S,
     )
     # Key by name while retaining the original table expressions for Nim to evaluate.
-    declarations = {name: body for body, name in matches}
+    declarations = {name: textwrap.dedent(body) for body, name in matches}
     assert TABLE_OBJECTS.keys() <= declarations.keys()
     bodies = [declarations[name] for name in TABLE_OBJECTS]
-    handlers = sorted(set(re.findall(r"handler: keMsgHandlerAddress\((\w+)\)", "\n".join(bodies))))
+    table_source = "\n".join(bodies)
+    handlers = sorted(
+        (set(re.findall(r"handler: keMsgHandlerAddress\((\w+)\)", table_source)) |
+         set(re.findall(r"apOnlyMsgHandler\((\w+)\)", table_source))) -
+        {"apOnlyMsgHandler"}
+    )
     header = """import std/json
 import bl808/wifi/fw_messages
-{.pragma: wifiCtrlExport.}
-type KeMsgHandler = object
-  msgId: uint32
-  handler: pointer
+type
+  KeMsgCallback = proc(param: pointer): cint {.cdecl.}
+  KeMsgHandler = object
+    msgId: uint32
+    handler: KeMsgCallback
 """
     helper = re.search(r"(?ms)^template keMsgHandlerAddress\(.*?(?=\n\S|\Z)", source)
     assert helper
     header += helper.group(0) + "\n"
+    ap_helper = re.search(r"(?ms)^template apOnlyMsgHandler\(.*?(?=\n\S|\Z)", source)
+    assert ap_helper
+    header += ap_helper.group(0) + "\n"
     stubs = "\n".join(f"proc {name}(param: pointer): cint {{.cdecl.}} = {index}" for index, name in enumerate(handlers))
     reverse_map = "\n".join(f'  (cast[pointer]({name}), "{name}"),' for name in handlers)
     output = "\nlet names = [\n" + reverse_map + "\n]\nvar result = newJObject()\n"
@@ -90,7 +100,7 @@ type KeMsgHandler = object
 for entry in {name}:
   var target = ""
   for item in names:
-    if item[0] == entry.handler: target = item[1]
+    if item[0] == cast[pointer](entry.handler): target = item[1]
   doAssert target.len != 0
   result["{name}"].add(%*[entry.msgId, target])
 '''

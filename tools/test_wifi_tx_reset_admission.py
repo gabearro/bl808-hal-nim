@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from test_wifi_disconnect_tx import FW, procedure
+from test_wifi_disconnect_tx import FW, procedure, tx_host_completion_source
 from test_wifi_internal_preparation import CHECKS as INTERNAL_CHECKS, platform_source
 from test_wifi_lower_preparation import CHECKS as LOWER_CHECKS, build_program
 from test_wifi_message_allocation import run_program
@@ -53,7 +53,7 @@ proc ipc_emb_txcfm_ind(mask: uint32) = hostIndications.add(mask)
 '''
     tx = (FW / "tx_layer.nim").read_text()
     helper = procedure((FW / "tx_upper.nim").read_text(), "txu_cntrl_cfm")
-    helper += procedure(tx, "txlConfirmUnqueuedHost")
+    helper += tx_host_completion_source(tx) + procedure(tx, "txlConfirmUnqueuedHost")
     return code.replace("proc txuCancelFrame", platform + helper + "proc txuCancelFrame", 1)
 
 

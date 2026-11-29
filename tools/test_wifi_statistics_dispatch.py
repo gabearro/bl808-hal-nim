@@ -16,6 +16,7 @@ var
   interruptsEnabled: bool
   loggerEnabled = true
   allocations, frees: int
+  nimFwDbgRxlFrameSeen, nimFwDbgBlTxCfm, nimFwDbgAssertErrCount: uint32
   logAction: proc(line: cint)
   childAction: proc(name: string)
 proc irqSave(): uint32 =
@@ -48,7 +49,9 @@ proc rxl_cntrl_dump() = observe("rx")
 proc logger(level: uint32; tag, file: cstring; line: cint; format: cstring)
     {.cdecl, varargs.} =
   doAssert level == 2 and tag == nil and file == cstring("ke_event.c")
-  doAssert not interruptsEnabled and cast[uint](format) > 4096
+  when not defined(bl808m0):
+    doAssert not interruptsEnabled
+  doAssert cast[uint](format) > 4096
   var output: array[192, char]
   var size: cint
   {.emit: ["va_list args; va_start(args, ", format, "); ", size,
@@ -163,3 +166,30 @@ def test_statistics_dispatch(tmp_path: Path, mode: str, case: str) -> None:
     code = PLATFORM + procedure(kernel, "bl_fw_statistic_dump")
     code += procedure(kernel, "bl60x_fw_dump_statistic")
     run_program(tmp_path, mode, code + CASES[case])
+
+
+@pytest.mark.parametrize("mode", ["checked", "release", "asan"])
+def test_compact_statistics_dispatch(tmp_path: Path, mode: str) -> None:
+    kernel = (FW / "kernel_mac_channel.nim").read_text()
+    code = PLATFORM + procedure(kernel, "bl_fw_statistic_dump")
+    code += procedure(kernel, "bl60x_fw_dump_statistic")
+    run_program(tmp_path, mode, code + r'''
+for irq in [false, true]:
+  setup(irq)
+  nimFwDbgRxlFrameSeen = 17
+  nimFwDbgBlTxCfm = 19
+  nimFwDbgAssertErrCount = 2
+  logAction = proc(line: cint) =
+    doAssert interruptsEnabled == irq and (events and 0x40) == 0
+    bl60x_fw_dump_statistic(0)
+  bl60x_fw_dump_statistic(1)
+  doAssert calls == @["clear", "lock", "restore", "log:158", "set"]
+  doAssert messages == @[(158.cint,
+    "[WIFI] RX seen 17, TX confirmations 19, assert errors 2\r\n")]
+  doAssert events == 0x140 and interruptsEnabled == irq
+  setup(irq)
+  loggerEnabled = false
+  bl_fw_statistic_dump()
+  doAssert calls == @["clear", "lock", "restore"] and messages.len == 0
+  doAssert events == 0x100 and allocations == 0 and frees == 0
+''', defines=("bl808m0",))

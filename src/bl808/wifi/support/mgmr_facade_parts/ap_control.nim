@@ -38,6 +38,8 @@ proc wifiApRegisterInterface(): cint =
   apRegistered = true
 
 proc wifi_mgmr_ap_start*(iface: ptr pointer; ssid: cstring; hiddenSsid: cint; passwd: cstring; channel: cint): cint {.exportc, cdecl.} =
+  when defined(bl808WifiStationOnly):
+    return -1
   discard iface
   if not staEnabled or ssid == nil or channel <= 0 or
       channel > bl_msg_get_channel_nums(): return -1
@@ -49,7 +51,7 @@ proc wifi_mgmr_ap_start*(iface: ptr pointer; ssid: cstring; hiddenSsid: cint; pa
     if result != 0: return
   result = wifiApRegisterInterface()
   if result != 0: return
-  result = bl_main_apm_start(ssid, passwd, channel, hiddenSsid.uint8, loadU16(mgmrRaw(), MgmrApBcnIntOff))
+  result = bl_main_apm_start(ssid, passwd, channel, hiddenSsid.uint8, WifiApBeaconInterval)
   if result != 0:
     discard wifiApReleaseInterface()
     return
@@ -59,6 +61,8 @@ proc wifi_mgmr_ap_start*(iface: ptr pointer; ssid: cstring; hiddenSsid: cint; pa
   netif_set_link_up(netif)
 
 proc wifi_mgmr_ap_stop*(iface: ptr pointer): cint {.exportc, cdecl.} =
+  when defined(bl808WifiStationOnly):
+    return -1
   discard iface
   if not apRegistered: return -1
   if not beginStationControl(): return -16

@@ -16,6 +16,9 @@ git -C build/bl_iot_sdk_b773b3f checkout --detach \
   b773b3f4bf6154125304a328c72bf2aa7168a715
 git -C build/bl_iot_sdk_b773b3f apply "$PWD/tools/bl808_lwip_dhcp_policy.patch"
 git -C build/bl_iot_sdk_b773b3f apply "$PWD/tools/bl808_wifi_wpa_key_result.patch"
+git -C build/bl_iot_sdk_b773b3f apply "$PWD/tools/bl808_wifi_wpa_aes_result.patch"
+git -C build/bl_iot_sdk_b773b3f apply "$PWD/tools/bl808_wifi_wpa_storage.patch"
+git -C build/bl_iot_sdk_b773b3f apply "$PWD/tools/bl808_wifi_lmac_tlv_type.patch"
 ```
 
 The repository uses its lwIP sources and WPA supplicant together with local
@@ -23,8 +26,15 @@ adapters and overlays.
 [lwIP build](../src/bl808/kernel/lwipcore.nim) ·
 [Wi-Fi SDK configuration](../src/bl808/wifi/facade_parts/sdk_build_config_parts/).
 
-Apply the DHCP policy and WPA key-result patches once per clean checkout.
-The standard FreeNetRadio build checks for both changes at compile time.
+Apply the five patches once per clean checkout. For an existing checkout,
+apply any missing patches from the same list. The LMAC patch turns a
+header-defined temporary object into a struct tag so the linker can
+discard unused globals with `-fno-common`.
+The standard FreeNetRadio build checks these changes at compile time.
+For WPA and EAPOL capture, apply
+[`bl808_wifi_wpa_diagnostics.patch`](../tools/bl808_wifi_wpa_diagnostics.patch)
+to the SDK after the WPA result patches and build with
+`-d:bl808WifiPacketSnapshots`.
 The other trace patches in [tools](../tools/) support focused diagnostics.
 
 ## Reference archives
@@ -48,6 +58,9 @@ python3 tools/validate_rf_symbol_provenance.py \
 ```
 
 The tool checks selected archive and ELF symbols. Device behavior requires
-the corresponding hardware test. See the
+the corresponding hardware test. For legacy `--rf-archive` disassembly
+checks of the `agcmem` symbol, build the Nim object with
+`bl808WifiPreserveCallSites`. Production generates the zero fill while
+loading the AGC RAM. See the
 [prior provenance and experiment notes](https://github.com/gabearro/bl808-hal-nim/blob/eb932dddbb56ac5131b3d398e5463f18008fc639/docs/bl808_vendor_blobs.md)
 for disassembly offsets and individual bench results.

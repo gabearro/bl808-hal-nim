@@ -82,22 +82,26 @@ proc rxl_mpdu_free(node: pointer) =
   calls.add("free")
   freed.add(node)
 proc rxReleaseUpload(node: pointer; generation: uint32) = rxl_mpdu_free(node)
+const rxPayloadUpload = true
 proc assert_rec(condition, file: cstring; line: int) =
   doAssert false, "unexpected malformed chain in upload fixture"
 # These upload doubles use finite nil-terminated chains. Physical-pool and
 # end-marker validation is exercised by test_wifi_rx_chain.py.
-proc rxPayloadChainBounds(head: pointer; previous, last: var pointer): uint8 =
+proc rxPayloadChainBounds(head: pointer; previous, last: var pointer;
+                          checkUpload: bool): uint8 =
+  doAssert checkUpload
   previous = nil
   last = head
   while last != nil:
+    let descriptor = cast[ptr RxPayloadHwDescView](last)
+    if descriptor.usedFlag != 0 or descriptor.bufferAddr == 0:
+      return 0
     inc result
     doAssert result <= 41
-    let next = cast[ptr RxPayloadHwDescView](last).next
+    let next = descriptor.next
     if next == nil: return
     previous = last
     last = next
-proc rxPayloadBufferValid(p: pointer): bool =
-  cast[ptr RxPayloadHwDescView](p).bufferAddr != 0
 proc enter(): uint32 {.cdecl.} =
   calls.add("enter")
   8

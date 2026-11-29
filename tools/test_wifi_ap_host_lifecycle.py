@@ -37,7 +37,6 @@ const
   WifiIfaceMacOff = 5'u
   WifiIfaceVifIndexOff = 4'u
   WifiIfaceModeOff = 0'u
-  MgmrApBcnIntOff = 0'u
   NetifHwaddrOff = 58'u
   NetifNameOff = 64'u
   CoOk = 0'u8
@@ -49,7 +48,6 @@ var
   stations: array[7, array[3, uint8]]
   staNetif, apNetif: Netif
   apInterface: array[12, uint8]
-  interval = 100'u16
   staEnabled = true
   apEnabled, apRegistered, busy, linked, netifPresent: bool
   failNetif, noStartCfm: bool
@@ -66,7 +64,7 @@ proc storePtr(p: pointer; offset: uint; value: pointer) = cast[ptr pointer](ptrA
 proc hwPtr(): pointer = nil
 proc vifAt(i: uint): pointer = addr vifs[i][0]
 proc staAt(i: uint): pointer = addr stations[i][0]
-proc mgmrRaw(): pointer = addr interval
+const WifiApBeaconInterval = 100'u16
 proc apIface(): pointer = addr apInterface[0]
 proc staIface(): pointer = addr staNetif
 proc ifaceNetif(p: pointer): pointer =
@@ -204,3 +202,61 @@ def test_ap_host_interface_registration_and_confirmations(
     code += procedure((manager / "station_interface.nim").read_text(), "wifi_mgmr_ap_netif_get")
     defines = ("bl808WifiRealLwip",) if real_lwip else ()
     run_program(tmp_path, mode, code + CHECKS, defines=defines)
+
+
+@pytest.mark.parametrize("mode", ["checked", "firmware"])
+def test_station_only_ap_api_fails_without_allocating_or_enqueuing(
+    tmp_path: Path, mode: str
+) -> None:
+    wifi = ROOT / "src/bl808/wifi"
+    host = wifi / "main/host_ops_parts"
+    interfaces = (host / "interface_management.nim").read_text()
+    ap = (host / "ap_management.nim").read_text()
+    manager = wifi / "support/mgmr_facade_parts"
+    code = PLATFORM + "\n" + (wifi / "main/layout_parts/confirmations.nim").read_text()
+    code += procedure((wifi / "main/accessors.nim").read_text(), "netifHwaddr")
+    for name in ["bl_main_if_remove", "bl_main_if_add"]:
+        code += procedure(interfaces, name)
+    for name in ["bl_main_apm_start", "bl_main_apm_stop"]:
+        code += procedure(ap, name)
+    code += (manager / "ap_control.nim").read_text()
+    code += procedure((manager / "station_interface.nim").read_text(), "wifi_mgmr_ap_netif_get")
+    checks = r'''
+staNetif.hwaddr = [2'u8, 4, 6, 8, 10, 12]
+vifs[0][BlVifUpOff] = 1
+vifs[0][BlVifVifIdxOff] = 1
+let originalSta = vifs[0]
+doAssert bl_main_apm_start("setup", "test-only", 11, 0, 100) == -1
+doAssert bl_main_apm_stop() == -1
+doAssert wifi_mgmr_ap_start(nil, "setup", 0, "test-only", 11) == -1
+doAssert wifi_mgmr_ap_stop(nil) == -1
+doAssert calls.len == 0 and not busy and not apRegistered and not apEnabled
+doAssert not netifPresent and not linked and wifi_mgmr_ap_netif_get() == nil
+doAssert vifs[0] == originalSta and vifs[1] == default(typeof(vifs[1]))
+'''
+    run_program(tmp_path, mode, code + checks, defines=("bl808WifiStationOnly",))
+
+
+@pytest.mark.parametrize("mode", ["checked", "firmware"])
+@pytest.mark.parametrize("station_only", [False, True])
+def test_hostapd_context_getter_matches_ap_capability(
+    tmp_path: Path, mode: str, station_only: bool
+) -> None:
+    source = (ROOT / "src/bl808/wifi/fw/scan_station_ap_me.nim").read_text()
+    code = r'''
+type ApmEnvView = object
+  hostapdCtx: pointer
+var apm: ApmEnvView
+proc apmEnvView(): ptr ApmEnvView = addr apm
+'''
+    code += procedure(source, "apm_get_hostapd_ctx")
+    code += r'''
+var context: uint32
+apm.hostapdCtx = addr context
+when defined(bl808WifiStationOnly):
+  doAssert apm_get_hostapd_ctx() == nil
+else:
+  doAssert apm_get_hostapd_ctx() == addr context
+'''
+    defines = ("bl808WifiStationOnly",) if station_only else ()
+    run_program(tmp_path, mode, code, defines=defines)

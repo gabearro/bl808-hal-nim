@@ -1,0 +1,47 @@
+diff --git a/components/security/wpa_supplicant/src/common/wpa_common.h b/components/security/wpa_supplicant/src/common/wpa_common.h
+--- a/components/security/wpa_supplicant/src/common/wpa_common.h
++++ b/components/security/wpa_supplicant/src/common/wpa_common.h
+@@ -360,4 +360,5 @@
+ 			 struct wpa_ie_data *data);
+ 
++#define BL808_WPA_AES_RESULT_PRESENT 1
+ int wpa_eapol_key_mic(const u8 *key, int ver, const u8 *buf, size_t len,
+ 		      u8 *mic);
+diff --git a/components/security/wpa_supplicant/src/rsn_supp/wpa.c b/components/security/wpa_supplicant/src/rsn_supp/wpa.c
+--- a/components/security/wpa_supplicant/src/rsn_supp/wpa.c
++++ b/components/security/wpa_supplicant/src/rsn_supp/wpa.c
+@@ -1686,6 +1686,6 @@
+     if (sm->tptk_set) {
+         memset(key->key_mic, 0, 16);
+-        wpa_eapol_key_mic(sm->tptk.kck, ver, buf, len,
+-                  key->key_mic);
++        if (wpa_eapol_key_mic(sm->tptk.kck, ver, buf, len, key->key_mic) != 0)
++            return -1;
+         if (memcmp(mic, key->key_mic, 16) != 0) {
+            #ifdef DEBUG_PRINT
+@@ -1703,6 +1703,6 @@
+     if (!ok && sm->ptk_set) {
+         memset(key->key_mic, 0, 16);
+-        wpa_eapol_key_mic(sm->ptk.kck, ver, buf, len,
+-                  key->key_mic);
++        if (wpa_eapol_key_mic(sm->ptk.kck, ver, buf, len, key->key_mic) != 0)
++            return -1;
+         if (memcmp(mic, key->key_mic, 16) != 0) {
+             #ifdef DEBUG_PRINT
+diff --git a/components/security/wpa_supplicant/src/ap/wpa_auth_rsn_ccmp_only.c b/components/security/wpa_supplicant/src/ap/wpa_auth_rsn_ccmp_only.c
+--- a/components/security/wpa_supplicant/src/ap/wpa_auth_rsn_ccmp_only.c
++++ b/components/security/wpa_supplicant/src/ap/wpa_auth_rsn_ccmp_only.c
+@@ -770,10 +770,10 @@
+ 
+     if (key_info & WPA_KEY_INFO_MIC) {
+-        if (!sm->PTK_valid) {
++        if (!sm->PTK_valid ||
++            wpa_eapol_key_mic(sm->PTK.kck, version, (u8 *) hdr, len,
++                             key->key_mic) != 0) {
+             os_free(hdr);
+             return;
+         }
+-        wpa_eapol_key_mic(sm->PTK.kck, version, (u8 *) hdr, len,
+-                  key->key_mic);
+     }
+ 

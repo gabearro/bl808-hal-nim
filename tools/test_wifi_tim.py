@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from test_wifi_ap_teardown import FW, ROOT, procedure
+from test_wifi_message_allocation import WIFI_WORD_LAYOUT
 
 
 PLATFORM = r'''
@@ -224,7 +225,7 @@ def source() -> str:
     ])
     bodies += procedure(tasks, "mm_tim_update_req_handler")
     bodies += procedure(tasks, "mm_tim_update_proceed")
-    return types + "const MmTimUpdatePayloadSize = 4'u32\n" + platform + bodies + HELPERS
+    return WIFI_WORD_LAYOUT + types + "const MmTimUpdatePayloadSize = 4'u32\n" + platform + bodies + HELPERS
 
 
 def run(tmp_path: Path, checks: str, mode: str) -> None:

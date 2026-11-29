@@ -222,7 +222,9 @@ for station in 0'u8 .. 6'u8:
 
 def program_source() -> str:
     base = ROOT / "src/bl808/wifi/fw"
-    layout = (base / "layout_types.nim").read_text()
+    layout = (base / "layout_types.nim").read_text().replace(
+        "{.wifiWordLayout.}", "{.packed.}"
+    )
     tasks = (base / "task_handlers.nim").read_text()
     tx = (base / "tx_upper.nim").read_text()
     types = "  KeyReplayCounterView" + layout.split("  KeyReplayCounterView", 1)[1].split(

@@ -3,6 +3,11 @@
 ## WiFi credentials are supplied by hardware validation with:
 ##   -d:WifiSsid=<ssid> -d:WifiPassword=<password>
 
+{.define: bl808WifiRfTraceHistory.}
+{.define: bl808WifiHwValidationLog.}
+when defined(bl808WifiNimFwDiag):
+  {.define: bl808WifiPacketSnapshots.}
+
 import bl808/startup
 import bl808/core
 import bl808/glb, bl808/gpio, bl808/uart
@@ -1253,19 +1258,21 @@ when defined(bl808WifiNimFw):
   var nimfw_dbg_wpa_tx_state       {.importc.}: uint32
   var nimfw_dbg_wpa_rx_state       {.importc.}: uint32
   var nimfw_dbg_wpa_ptk_installed  {.importc.}: uint32
-  var nimfw_dbg_crypto_captured    {.importc.}: uint32
-  var nimfw_dbg_crypto_pmk_len     {.importc.}: uint32
-  var nimfw_dbg_crypto_ptk_len     {.importc.}: uint32
-  var nimfw_dbg_crypto_sha256      {.importc.}: uint32
-  var nimfw_dbg_crypto_keymgmt     {.importc.}: uint32
-  var nimfw_dbg_crypto_pairwise    {.importc.}: uint32
-  var nimfw_dbg_selftest_ran       {.importc.}: uint32
+  when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+    var nimfw_dbg_crypto_captured    {.importc.}: uint32
+    var nimfw_dbg_crypto_pmk_len     {.importc.}: uint32
+    var nimfw_dbg_crypto_ptk_len     {.importc.}: uint32
+    var nimfw_dbg_crypto_sha256      {.importc.}: uint32
+    var nimfw_dbg_crypto_keymgmt     {.importc.}: uint32
+    var nimfw_dbg_crypto_pairwise    {.importc.}: uint32
+    var nimfw_dbg_selftest_ran       {.importc.}: uint32
   var nimfw_dbg_vif_mac            {.importc.}: array[6, uint8]
   var nimfw_dbg_mac_hw_lo          {.importc.}: uint32
   var nimfw_dbg_mac_hw_hi          {.importc.}: uint32
-  var nimfw_dbg_m2_len             {.importc.}: uint32
-  var nimfw_dbg_mic_frame_len      {.importc.}: uint32
-  var nimfw_dbg_mic_ver            {.importc.}: uint32
+  when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+    var nimfw_dbg_m2_len             {.importc.}: uint32
+    var nimfw_dbg_mic_frame_len      {.importc.}: uint32
+    var nimfw_dbg_mic_ver            {.importc.}: uint32
   var nimfw_dbg_sae_build          {.importc.}: uint32
   var nimfw_dbg_sae_parse          {.importc.}: uint32
   var nimfw_dbg_sae_auth_algo      {.importc.}: uint32
@@ -1826,12 +1833,13 @@ when defined(bl808WifiNimFw):
     console.sendHex32(nimfw_dbg_keydata_decrypt_len)
     discard console.sendString(" kde_out=")
     console.sendHex32(nimfw_dbg_keydata_decrypt_out_len)
-    discard console.sendString(" crypto_cap=")
-    console.sendHex32(nimfw_dbg_crypto_captured)
-    discard console.sendString(" pmk_len=")
-    console.sendHex32(nimfw_dbg_crypto_pmk_len)
-    discard console.sendString(" ptk_len=")
-    console.sendHex32(nimfw_dbg_crypto_ptk_len)
+    when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+      discard console.sendString(" crypto_cap=")
+      console.sendHex32(nimfw_dbg_crypto_captured)
+      discard console.sendString(" pmk_len=")
+      console.sendHex32(nimfw_dbg_crypto_pmk_len)
+      discard console.sendString(" ptk_len=")
+      console.sendHex32(nimfw_dbg_crypto_ptk_len)
     discard console.sendLine("")
     discard console.sendString("[WIFI-NIMFW] tx_counters postponed_reconcile=")
     console.sendHex32(nimfw_dbg_postponed_reconcile)
@@ -1868,31 +1876,32 @@ when defined(bl808WifiNimFw):
     discard console.sendString(" cb=")
     console.sendHex32(nimfw_dbg_tx_recover_desc_cb)
     discard console.sendLine("")
-    if nimfw_dbg_crypto_captured != 0:
-      discard console.sendString("[CRYPTO] sha256=")
-      console.sendHex32(nimfw_dbg_crypto_sha256)
-      discard console.sendString(" keymgmt=")
-      console.sendHex32(nimfw_dbg_crypto_keymgmt)
-      discard console.sendString(" pairwise=")
-      console.sendHex32(nimfw_dbg_crypto_pairwise)
-      discard console.sendLine("")
-      discard console.sendString("[CRYPTO] selftest_ran=")
-      console.sendHex32(nimfw_dbg_selftest_ran)
-      discard console.sendLine("")
-      dumpHexBytes("[CRYPTO] vif_mac=",
-                   cast[ptr UncheckedArray[uint8]](addr nimfw_dbg_vif_mac[0]), 6)
-      discard console.sendString("[CRYPTO] mac_hw_lo=")
-      console.sendHex32(nimfw_dbg_mac_hw_lo)
-      discard console.sendString(" mac_hw_hi=")
-      console.sendHex32(nimfw_dbg_mac_hw_hi)
-      discard console.sendString(" m2_len=")
-      console.sendHex32(nimfw_dbg_m2_len)
-      discard console.sendLine("")
-      discard console.sendString("[CRYPTO] mic_frame_len=")
-      console.sendHex32(nimfw_dbg_mic_frame_len)
-      discard console.sendString(" mic_ver=")
-      console.sendHex32(nimfw_dbg_mic_ver)
-      discard console.sendLine("")
+    when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+      if nimfw_dbg_crypto_captured != 0:
+        discard console.sendString("[CRYPTO] sha256=")
+        console.sendHex32(nimfw_dbg_crypto_sha256)
+        discard console.sendString(" keymgmt=")
+        console.sendHex32(nimfw_dbg_crypto_keymgmt)
+        discard console.sendString(" pairwise=")
+        console.sendHex32(nimfw_dbg_crypto_pairwise)
+        discard console.sendLine("")
+        discard console.sendString("[CRYPTO] selftest_ran=")
+        console.sendHex32(nimfw_dbg_selftest_ran)
+        discard console.sendLine("")
+        dumpHexBytes("[CRYPTO] vif_mac=",
+                     cast[ptr UncheckedArray[uint8]](addr nimfw_dbg_vif_mac[0]), 6)
+        discard console.sendString("[CRYPTO] mac_hw_lo=")
+        console.sendHex32(nimfw_dbg_mac_hw_lo)
+        discard console.sendString(" mac_hw_hi=")
+        console.sendHex32(nimfw_dbg_mac_hw_hi)
+        discard console.sendString(" m2_len=")
+        console.sendHex32(nimfw_dbg_m2_len)
+        discard console.sendLine("")
+        discard console.sendString("[CRYPTO] mic_frame_len=")
+        console.sendHex32(nimfw_dbg_mic_frame_len)
+        discard console.sendString(" mic_ver=")
+        console.sendHex32(nimfw_dbg_mic_ver)
+        discard console.sendLine("")
       discard console.sendString("[SAE] build=")
       console.sendHex32(nimfw_dbg_sae_build)
       discard console.sendString(" parse=")

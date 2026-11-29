@@ -17,7 +17,7 @@ def source() -> str:
     code = code.replace(procedure(code, "assert_err"), r'''
 var
   assertionLines: seq[cint]
-  onAssert: proc()
+  onAssert: proc() {.raises: [].}
   writesAtAssertion: int
   callsAtAssertion: seq[string]
   antennaCount: uint8
@@ -65,6 +65,40 @@ doAssert configLogCalls == 1 and configLogWrites >= 0
 doAssert configLogWrites < writes.len
 doAssert writes[configLogWrites].address == MACHW_BASE + 0xD8'u
 doAssert calls == @["clock", "config-log", "chains"]
+
+var expected: typeof(accesses)
+proc trace(address: uint; sequence: string) =
+  for operation in sequence:
+    expected.add((operation == 'w', address))
+trace(MACHW_INTC_SOFT_RESET, "w")
+trace(MACHW_BASE + 0x404, "w")
+trace(MACHW_BASE + 0x400, "rwrwwrwrw")
+trace(COEX_BASE + 4, "w")
+trace(MACHW_BASE + 0x410, "w")
+trace(COEX_BASE + 0x28, "w")
+trace(MACHW_BASE + 0xE4, "rrwrrwrw")
+trace(MACHW_BASE + 0xE8, "rrw")
+trace(MACHW_BASE + 0xEC, "rwrrwrw")
+trace(MACHW_BASE + 0xF0, "rw")
+trace(MACHW_BASE + 0xF4, "rrw")
+trace(MACHW_BASE + 0xF8, "rrw")
+trace(MACHW_BASE + 0x104, "rrwrrwrrw")
+trace(MACHW_INTC_UNMASK_REG, "w")
+trace(MACHW_BASE + 0x4C, "rw")
+trace(MACHW_BASE + 0xD8, "rw")
+trace(MACHW_INTC_GEN_STATUS, "w")
+trace(MACHW_BASE + 0x4C, "rw")
+trace(MACHW_BASE + 0x54, "rw")
+for offset in [0x60'u, 0x114, 0x64, 0x150, 0x224, 0xA0]:
+  trace(MACHW_BASE + offset, "w")
+trace(MACHW_BASE + 0x4C, "rwrw")
+trace(MACHW_BASE + 0x510, "w")
+trace(MACHW_BASE + 0x310, "rw")
+trace(MACHW_BASE + 0x9C, "rw")
+trace(MACHW_BASE + 0x4C, "rw")
+for offset in [0xE8'u, 0xF0, 0xF4, 0xF8, 0x104]:
+  trace(MACHW_BASE + offset, "r")
+doAssert accesses == expected
 ''',
     "fault_stops": r'''
 var continued: seq[int]
@@ -199,8 +233,9 @@ var changingTimingReads: Table[uint, int]
 proc regRead(address: uint): uint32 =
   let value = registers.getOrDefault(address)
   if address in changingTimingReads:
-    inc changingTimingReads[address]
-    if changingTimingReads[address] == 1:
+    let reads = changingTimingReads.getOrDefault(address) + 1
+    changingTimingReads[address] = reads
+    if reads == 1:
       # The scaled field comes from this read; the other bits must come
       # from the later read that prepares the writeback.
       registers[address] = 0x5A00649C'u32

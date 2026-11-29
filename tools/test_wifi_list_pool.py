@@ -34,7 +34,7 @@ def source() -> str:
 PLATFORM = r'''
 var
   assertions: seq[cint]
-  assertionHook: proc()
+  assertionHook: proc() {.raises: [].}
   list: CoList
   nodes: array[4, CoListHdr]
   dlist: CoDlist

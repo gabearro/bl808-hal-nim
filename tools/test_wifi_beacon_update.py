@@ -364,7 +364,7 @@ proc tim(aid: uint16; value: uint8; vif = 0'u8) =
 
 def source(*, transmit: bool = False) -> str:
     layout = (FW / "layout_types.nim").read_text()
-    result = "type\n"
+    result = "{.pragma: wifiWordLayout, packed.}\ntype\n"
     for name in ["MacIeView", "PowerConstraintOutputOverlay", "VifBssStatusOverlay",
                  "ScanChannelEntry", "MmChanCtxtUpdatePayload", "BeaconChangeReqView",
                  "MmBcnChangeCfmPayload", "MmBcnUpdateScope", "TimDescView", "BeaconEndDescView", "TimIeView",

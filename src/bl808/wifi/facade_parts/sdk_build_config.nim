@@ -5,6 +5,7 @@
 # old firmware archive path.
 # =============================================================================
 when defined(bl808m0):
+  include ../size_options
   include sdk_build_config_parts/compiler_defines
   include sdk_build_config_parts/include_paths
   include sdk_build_config_parts/wpa_sources

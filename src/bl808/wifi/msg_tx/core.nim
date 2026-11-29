@@ -60,3 +60,10 @@ proc sendEmpty(blHw: ptr BlHw; id: uint16; dest: uint8; reqcfm: cint;
 
 proc staVifIdx(blHw: ptr BlHw): uint8 {.inline.} =
   loadU8(ptrAt(cast[pointer](blHw), BlHwVifTableOff), BlVifVifIdxOff)
+
+proc sendByteRequest(blHw: ptr BlHw; id: uint16; dest: uint8; length: uint16;
+                     offset: uint; value: uint8; reply: uint16): cint {.noinline.} =
+  let req = blMsgZalloc(id, dest, DRV_TASK_ID, length)
+  if req == nil: return -Enomem
+  storeU8(req, offset, value)
+  blSendMsg(blHw, req, 1, reply, nil)

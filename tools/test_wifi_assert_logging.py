@@ -6,19 +6,23 @@ import pytest
 
 from test_wifi_disconnect_tx import FW, procedure
 from test_wifi_message_allocation import run_program
+from test_wifi_rx_chain import rx_payload_chain_source
 
 
 PLATFORM = r'''
 type
   ArchAssertLogFn = proc(level: uint32; tag, file: cstring; line: cint;
-                         format: cstring) {.cdecl, varargs.}
+                         format: cstring) {.cdecl, varargs, raises: [].}
   LegacyLogFn = proc(level, severity: uint32; file: pointer;
-                     line: uint32) {.cdecl, varargs.}
+                     line: uint32) {.cdecl, varargs, raises: [].}
   Record = tuple[line: cint, message: string]
-const MACHW_INTC_BASE = 0x24B08000'u
+const
+  MACHW_INTC_BASE = 0x24B08000'u
+  NimFwTraceEnabled = defined(testAssertTrace)
 var
   records: seq[Record]
   reads: seq[uint]
+  traces: seq[string]
   operations: seq[string]
   dbg_assert_block: array[10, uint32]
   keEvtField: uint32
@@ -80,7 +84,7 @@ proc regRead(address: uint): uint32 =
 proc c_snprintf(output: pointer; size: csize_t; format: cstring): cint
   {.importc: "snprintf", header: "<stdio.h>", varargs.}
 proc noteAssertErr(file: cstring; line: cint) = inc notes
-proc nimFwTrace(message: cstring) = discard
+proc nimFwTrace(message: cstring) = traces.add($message)
 proc nimFwTraceU32(message: string; value: uint32) = discard
 proc nimFwTrace2U32(message: string; first, second: uint32) = discard
 proc irqSave(): uint32 =
@@ -97,6 +101,7 @@ proc ke_evt_set(mask: uint32) =
 proc setup(irq: bool; pending = false) =
   records.setLen(0)
   reads.setLen(0)
+  traces.setLen(0)
   operations.setLen(0)
   interrupts = irq
   expectedIrq = irq
@@ -130,9 +135,8 @@ proc expected(kind: string; condition, file: string; line: cint): seq[Record] =
 def source() -> str:
     text = (FW / "mac_config_debug.nim").read_text()
     code = PLATFORM
-    if "proc logAssertMacStatus(" in text:
-        code += procedure(text, "logAssertMacStatus")
-    for name in ("assert_err", "assert_rec", "assert_warn"):
+    for name in ("logAssertMacStatus", "logAssertLocation", "logAssertMacDump",
+                 "assert_err", "assert_rec", "assert_warn"):
         code += procedure(text, name)
     return code + r'''
 proc invoke(kind: string; condition, file: cstring; line: cint) =
@@ -160,7 +164,8 @@ proc checkTail(kind: string; pending: bool) =
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 @pytest.mark.parametrize("kind", ["err", "rec", "warn"])
-def test_assert_arguments(tmp_path: Path, mode: str, kind: str) -> None:
+@pytest.mark.parametrize("trace_enabled", [False, True])
+def test_assert_arguments(tmp_path: Path, mode: str, kind: str, trace_enabled: bool) -> None:
     run_program(tmp_path, mode, source() + f'let kind = "{kind}"\n' + r'''
 for irq in [false, true]:
   for pending in [false, true]:
@@ -168,10 +173,65 @@ for irq in [false, true]:
     invoke(kind, "length %u != 0", "rxl_cntrl.c", -7)
     doAssert records == expected(kind, "length %u != 0", "rxl_cntrl.c", -7)
     checkTail(kind, pending)
+    if NimFwTraceEnabled and kind == "err":
+      doAssert traces == @["[WIFI-NIMFW] assert rxl_cntrl.c:-7"]
+    else:
+      doAssert traces.len == 0
   setup(irq)
   invoke(kind, nil, nil, 479)
   doAssert records == expected(kind, "(null)", "(null)", 479)
   checkTail(kind, false)
+  if NimFwTraceEnabled and kind == "err":
+    doAssert traces == @["[WIFI-NIMFW] assert line 479"]
+  else:
+    doAssert traces.len == 0
+''', defines=("testAssertTrace",) if trace_enabled else ())
+
+
+@pytest.mark.parametrize("mode", ["checked", "release", "asan"])
+def test_compact_assert_sites(tmp_path: Path, mode: str) -> None:
+    kernel = (FW / "kernel_mac_channel.nim").read_text()
+    sites = kernel[kernel.index("const assertSourceNames"):kernel.index("proc co_list_init")]
+    run_program(tmp_path, mode, source() + sites + r'''
+template checkSite(kind, condition, file, line: untyped; invoke: untyped) =
+  for irq in [false, true]:
+    for pending in [false, true]:
+      setup(irq, pending)
+      invoke
+      doAssert records == expected(kind, condition, file, line.cint)
+      checkTail(kind, pending)
+
+checkSite("err", "ke_task.c", "ke_task.c", 479):
+  assert_err("ke_task.c", "ke_task.c", 479)
+checkSite("rec", "rxl_cntrl.c", "rxl_cntrl.c", 193):
+  assert_rec("rxl_cntrl.c", "rxl_cntrl.c", 193)
+checkSite("warn", "chan.c", "chan.c", 509):
+  assert_warn("chan.c", "chan.c", 509)
+checkSite("err", "busy", "module", 1527):
+  assert_err("busy", "module", 1527)
+checkSite("rec", "wait", "hal_machw.c", 757):
+  assert_rec("wait", "hal_machw.c", 757)
+checkSite("warn", "custom source", "custom source", -7):
+  assert_warn("custom source", "custom source", -7)
+''')
+
+
+@pytest.mark.parametrize("mode", ["checked", "release", "asan"])
+def test_disabled_trace_skips_argument_reads(tmp_path: Path, mode: str) -> None:
+    traces = (FW / "global_state" / "trace_helpers.nim").read_text()
+    block = traces.split("when defined(bl808WifiConnectTrace):", 1)[0]
+    run_program(tmp_path, mode, block + r'''
+var reads = 0
+proc readText(): cstring =
+  inc reads
+  "message"
+proc readRegister(): uint32 =
+  inc reads
+  3
+nimFwTrace(readText())
+nimFwTraceU32(readText(), readRegister())
+nimFwTrace2U32(readText(), readRegister(), readRegister())
+doAssert reads == 0
 ''')
 
 
@@ -210,7 +270,9 @@ def test_rx_release_reports_after_critical_exit(tmp_path: Path, mode: str) -> No
 type
   RxPayloadHwDescView = object
     next: pointer
-    status, usedFlag: uint32
+    status, usedFlag, bufferAddr, bufferStart: uint32
+  RxPayloadBufferView = object
+    payloadBytes: array[1736, uint8]
   RxSwDescView = object
     bufferChain: pointer
     uploadDone: uint32
@@ -224,6 +286,9 @@ var
   releases: int
 proc rxDmaProgressDescAt(p: pointer): ptr RxPayloadHwDescView =
   cast[ptr RxPayloadHwDescView](p)
+proc pointerAddrU32(p: pointer): uint32 = cast[uint32](cast[uint](p))
+proc rxPayloadBufferAt(index: int): ptr RxPayloadBufferView =
+  doAssert false, "release only inspects payload links"
 proc rxMpduDescView(p: pointer): ptr RxMpduDescView = cast[ptr RxMpduDescView](p)
 proc rxMpduHeader(p: pointer): ptr RxSwDescView =
   if p == addr descriptor: addr header else: nil
@@ -232,8 +297,7 @@ proc rxUploadGeneration(p: pointer): uint32 = generation
 proc rxUploadCurrent(p: pointer; expected: uint32): bool = generation == expected
 proc rxl_frame_release(p: pointer) = inc releases
 '''
-    for name in ("rxPayloadDescIndex", "rxPayloadChainBounds", "rxl_mpdu_free"):
-        code += procedure(lower, name)
+    code += rx_payload_chain_source(lower) + procedure(lower, "rxl_mpdu_free")
     run_program(tmp_path, mode, code + r'''
 for irq in [false, true]:
   setup(irq)

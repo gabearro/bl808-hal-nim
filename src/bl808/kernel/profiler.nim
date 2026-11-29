@@ -3,9 +3,16 @@
 ## captures are exported. Change ProfileVersion when the layout changes.
 
 import ../[core, hpm, memmap, mmio]
+from ../wifi/tx_airtime_config import WifiTxAdaptiveAirtime
+const ProfileTxAirtime = defined(bl808m0) and defined(bl808WifiSplitTxSlots) and defined(radioProfiler)
+when ProfileTxAirtime:
+  from ../wifi/ipc_host import WifiTxAirtimeReport, beginWifiTxAirtimeReport,
+    finishWifiTxAirtimeReport
 
 const
-  ProfileVersion = 3'u32
+  ProfileVersion = (when ProfileTxAirtime and WifiTxAdaptiveAirtime: 5'u32
+                    elif ProfileTxAirtime: 4'u32
+                    else: 3'u32)
   ProfileEvents = 2048
   ProfileIrqCount* = 80
   RadioProfileLateUs {.intdefine.} = 15_000
@@ -47,6 +54,8 @@ type
     events: array[ProfileEvents, ProfileEvent]
     hardwareCounters: HpmSnapshot
     hardwareEventMask, hardwareReserved: uint32
+    when ProfileTxAirtime:
+      txAirtime: WifiTxAirtimeReport
 
 const
   EventSpan = 1'u16
@@ -58,7 +67,14 @@ const
 
 static:
   doAssert sizeof(ProfileHeader) == 72 and sizeof(ProfileTotals) == 48
-  doAssert sizeof(ProfileEvent) == 16 and sizeof(ProfileCapture) == 37_608
+  doAssert sizeof(ProfileEvent) == 16
+  when ProfileTxAirtime:
+    when WifiTxAdaptiveAirtime:
+      doAssert sizeof(WifiTxAirtimeReport) == 288 and sizeof(ProfileCapture) == 37_896
+    else:
+      doAssert sizeof(WifiTxAirtimeReport) == 132 and sizeof(ProfileCapture) == 37_744
+  else:
+    doAssert sizeof(ProfileCapture) == 37_608
   doAssert RadioProfileLateUs in 1 .. 120_000_000
 
 var
@@ -102,6 +118,8 @@ proc startProfile*(windowMs: uint32; recordTrace: bool): bool =
     capture.hardwareEventMask = hpmConfig.eventMask
     readHpm(hpmStarted, hpmConfig)
     startedAt = wallTick()
+    when ProfileTxAirtime:
+      beginWifiTxAirtimeReport()
     tracing = recordTrace
     running = true
   true
@@ -114,6 +132,8 @@ proc stopProfile*() =
       for event in low(HpmSnapshot) .. high(HpmSnapshot):
         if (hpmConfig.eventMask and (1'u32 shl ord(event))) != 0:
           capture.hardwareCounters[event] -= hpmStarted[event]
+      when ProfileTxAirtime:
+        capture.txAirtime = finishWifiTxAirtimeReport()
       running = false
       tracing = false
 

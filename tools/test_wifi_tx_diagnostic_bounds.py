@@ -144,4 +144,5 @@ for failure in 0..6:
 @pytest.mark.parametrize("case", CASES)
 @pytest.mark.parametrize("mode", ["checked", "release", "asan", "firmware"])
 def test_tx_diagnostic_bounds(tmp_path: Path, case: str, mode: str) -> None:
-    run_program(tmp_path, mode, source() + CASES[case])
+    run_program(tmp_path, mode, source() + CASES[case],
+                defines=("bl808WifiDiagDhcpTxFinalSnapshot",))

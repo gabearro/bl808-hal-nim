@@ -5,8 +5,10 @@ import re
 
 import pytest
 
+from test_wifi_auth_frames import layouts
 from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
+from test_wifi_rx_decapsulation import RX_CURRENT_MPDU
 from test_wifi_mfp_control import KEY_CONTEXT, RX_CONTEXT, RX_MIC_MODEL, PLATFORM as MFP_PLATFORM
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,11 +27,8 @@ type
   RxStationIdentity = object
     epoch: uint32
     vifEpochs: array[MAX_VIFS, uint32]
-    keyRevision: uint64
     station, vif: uint8
     captured, associated: bool
-    channelCaptured: bool
-    channelGeneration: uint32
   CoList = object
     first, last: pointer
   RxEnv {.packed.} = object
@@ -79,7 +78,9 @@ var
   rxVifEpochs: array[MAX_VIFS, uint32]
   rxKeyRevision = 1'u64
   rxStationIdentities: array[41, RxStationIdentity]
+  rxHarvestKeyRevisions: array[41, uint64]
   rxUploadEpochs: array[41, uint32]
+  rxCapturedChannels: array[41, bool]
   stationEpochs: array[STA_INFO_TAB_ENTRIES, uint32]
   interrupts = true
   onPolicy, onDecode, onSend: proc()
@@ -181,6 +182,7 @@ proc mfpIgnoreRxMgmtFrame(desc, param, frame: pointer; length: uint16;
     result = mfpIgnorePolicy(desc, param, frame, length, upload, flags, generation, verifiedBip)
   if onPolicy != nil: onPolicy()
 proc reset(fc: uint16; vif: uint8; station: uint8 = 4; kind: uint8 = 0) =
+  rxCapturedChannels = default(typeof(rxCapturedChannels))
   vifs = default(typeof(vifs))
   stations = default(typeof(stations))
   for i in 0 ..< MAX_VIFS:
@@ -673,8 +675,7 @@ for subtype in [0x50'u16, 0x80'u16, 0xB0'u16]:
   for vif in 0'u8 .. 1:
     reset(subtype, vif)
     rx.channelInfo = [1'u8, 0, 0x3C, 20, 0x3C, 20, 0, 0]
-    rxStationIdentities[0].channelCaptured = true
-    rxStationIdentities[0].channelGeneration = rxUploadEpochs[0]
+    rxCapturedChannels[0] = true
     discard rxu_mgt_frame_check(addr desc, 4)
     let captured = rxuMgtIndMsgAt(addr message[0])
     doAssert sent == 1 and captured.freq == 5180 and captured.band == 1
@@ -688,9 +689,8 @@ for subtype in [0x50'u16, 0x80'u16, 0xB0'u16]:
 
     reset(subtype, vif)
     rx.channelInfo = [1'u8, 0, 0x3C, 20, 0x3C, 20, 0, 0]
-    rxStationIdentities[0].channelCaptured = true
-    rxStationIdentities[0].channelGeneration = rxUploadEpochs[0]
-    inc rxUploadEpochs[0]
+    rxCapturedChannels[0] = true
+    rxInvalidateUpload(addr desc)
     discard rxu_mgt_frame_check(addr desc, 4)
     let replaced = rxuMgtIndMsgAt(addr message[0])
     doAssert sent == 1 and replaced.freq == 2412 and replaced.band == 0
@@ -808,7 +808,7 @@ def test_management_logging(tmp_path: Path, mode: str) -> None:
 def management_source(production_ap_gate: bool = False, rx_admission: bool = False) -> str:
     layout = (FW / "layout_types.nim").read_text()
     producer = (FW / "task_handlers.nim").read_text()
-    code = PLATFORM
+    code = PLATFORM + layouts("RxFrameIdentity")
     if production_ap_gate:
         ap = (FW / "scan_station_ap_me.nim").read_text()
         code = code.replace(procedure(code, "apm_embedded_enabled"), """
@@ -818,7 +818,7 @@ var hostapd_enabled: uint8
 proc apmEnvView(): ptr typeof(apmFlags) = addr apmFlags
 """ + procedure(ap, "apm_embedded_enabled"))
     lower = (FW / "rx_layer.nim").read_text()
-    for name in ["rxInvalidateQuiescentVif", "rxInvalidateVif", "rxUploadGeneration", "rxUploadCurrent", "rxCaptureStation", "rxIdentityCurrent",
+    for name in ["rxInvalidateQuiescentVif", "rxInvalidateVif", "rxInvalidateUpload", "rxUploadGeneration", "rxUploadCurrent", "rxCaptureStation", "rxIdentityCurrent",
                  "rxStationCurrent", "rxCapturedChannelCurrent", "rxReadCapturedChannel", "rxBindVif"]:
         code += procedure(lower, name)
     name = "RxuMgtIndMsgView"
@@ -848,13 +848,13 @@ proc c_memcpy(dst, src: pointer; length: csize_t): pointer =
     code += KEY_CONTEXT + RX_CONTEXT + RX_MIC_MODEL + procedure(policy, "mfpIgnoreRxMgmtFrame").replace(
         "proc mfpIgnoreRxMgmtFrame", "proc mfpIgnorePolicy", 1
     )
-    helpers = ""
-    helpers += """
+    helpers = RX_CURRENT_MPDU + """
 proc rxuCheckBeaconParams(desc: pointer; vif: uint8; length: uint16; frame: pointer): bool =
   me_beacon_check(vif, length, frame)
   true
 """
     if "proc rxuMgtUpload(" in producer:
+        helpers += procedure((FW / "rx_upper.nim").read_text(), "rxuRawUploadClaim")
         helpers += procedure(producer, "rxuMgtUpload")
     body = procedure(producer, "rxu_mgt_frame_check")
     debug = sorted(set(re.findall(r"\bnimFwDbg\w+", body)))

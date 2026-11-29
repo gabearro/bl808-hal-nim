@@ -352,7 +352,8 @@ def test_apm_power_save_postponement(tmp_path: Path) -> None:
         "proc staReleasePostponed(", 1
     )[0]
     source = tmp_path / "ps_postpone_test.nim"
-    source.write_text(PLATFORM + identity + overlay + abi_checks + table + owners + procedures + send + CHECKS)
+    msg_identity = (base / "message_identity.nim").read_text().split("proc keMsgLookupIdentity", 1)[0]
+    source.write_text(PLATFORM + msg_identity + "{.pragma: wifiWordLayout, packed.}\n" + identity + overlay + abi_checks + table + owners + procedures + send + CHECKS)
     result = subprocess.run(
         [nim, "c", "-r", "--skipParentCfg:on", "--skipProjCfg:on", "--skipUserCfg:on",
          f"--path:{ROOT / 'src'}",

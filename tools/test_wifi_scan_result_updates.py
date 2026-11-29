@@ -8,11 +8,12 @@ from test_wifi_auth_frames import layouts
 from test_wifi_disconnect_tx import FW, procedure
 from test_wifi_message_allocation import run_program
 from test_wifi_scan_frame_request import source as admission_source
+from test_wifi_scan_rx_admission import scanu_prepare_frame, scanu_receive_prefix
 
 
 def source() -> str:
     scan = (FW / "scan_station_ap_me.nim").read_text()
-    base = admission_source().split("proc scanu_frame_handler", 1)[0]
+    base = admission_source().split("type ScanuPreparedFrame", 1)[0]
     base = base.replace("frame: array[96, uint8]", "frame: array[128, uint8]")
     base = base.replace(
         "const MAX_VIFS", layouts("SsidIeView", "DsParamSetIeView") + "const MAX_VIFS", 1)
@@ -20,7 +21,6 @@ def source() -> str:
         "tuple[paramPtr: pointer, bssidFilterEnabled: uint8, filterBssid: array[6, uint8]]",
         "tuple[paramPtr, pendingJoinRxuMgtInd: pointer, bssidFilterEnabled: uint8, "
         "filterBssid: array[6, uint8], resultCount: uint16]")
-    base = base.replace(procedure(base, "mac_ie_find"), "")
     base = base.replace(procedure(base, "dsParamSetIeAt"), """
 proc dsParamSetIeAt(p: pointer): ptr DsParamSetIeView = cast[ptr DsParamSetIeView](p)
 """)
@@ -51,9 +51,10 @@ proc configuredScanChannelEntryForFreq(freq: uint16): ptr ScanChannelEntry =
 proc c_memcmp(a, b: pointer; size: csize_t): cint =
   if equalMem(a, b, size.int): 0 else: 1
 proc c_memcpy(dest, src: pointer; size: csize_t): pointer =
-  doAssert dest == (addr copiedFrame[0]) and src == (addr frame[0])
-  doAssert size == rxuMgtIndAt(src).frameLen.uint32 + 32
-  doAssert entry.cachedRxuMgtInd != dest
+  if size > 32:
+    doAssert dest == (addr copiedFrame[0]) and src == (addr frame[0])
+    doAssert size == rxuMgtIndAt(src).frameLen.uint32 + 32
+    doAssert entry.cachedRxuMgtInd != dest
   copyMem(dest, src, size.int)
   dest
 proc ke_msg_free_payload(p: pointer) =
@@ -114,56 +115,58 @@ proc prepareUpdate(hasDs: bool; strength: int8; ssid = 65'u8) =
                         "    when declared(scan_env): scan_env.abortFlag = 1\n", "")
     base += "\nproc scanStopAfterDwell() = scan_env.abortFlag = 1\n"
     base += procedure((FW / "mac_config_debug.nim").read_text(), "mac_ie_find")
-    # A directed scan's SM operation (unused here: bfOn is 0).
-    base += (FW / "op.nim").read_text() + "\nvar smOwn: tuple[op: Op]\n"
+    parser = procedure(base, "scanuReadFrameIes")
+    base = base.replace(parser, "", 1) + parser.replace(
+        "  p == addr frame[0]", """  if p != addr frame[0]: return false
+  let ieStart = rxuMgtIndIeStart(p)
+  let ieLen = rxuMgtIndAt(p).frameLen.uint32 - 36
+  ies.ssid = cast[ptr MacIeView](mac_ie_find(ieStart, ieLen, IE_ID_SSID))
+  ies.dsParam = cast[ptr MacIeView](mac_ie_find(ieStart, ieLen, IE_ID_DS_PARAM))
+  true
+""", 1)
     for name in ["scanuResetCachedSsid", "scanuCacheSsid", "scanuCacheChannel",
-                 "scanuPublishFrameResult"]:
+                 "scanuSameResult", "scanuPublishFrameResult"]:
         base += procedure(scan, name)
-    common = procedure(scan, "scanu_frame_handler").split("  var directedConnection:", 1)[0]
+    common = scanu_prepare_frame(scan) + scanu_receive_prefix(scan)
     return base + common + r'''
   reachedCommit = true
-  scanuPublishFrameResult(frame, totalLen, len,
-    scanResultEntry, scanParam, scanEpoch,
-    resultGeneration, numSsids, bfOn)
-'''
+  scanuPublishFrameResult(frame, totalLen, len, scanResultEntry, owner, numSsids, bfOn)
+''' + procedure(scan, "scanu_frame_handler")
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 def test_join_channel_outlives_scan_result(tmp_path: Path, mode: str) -> None:
     scan = (FW / "scan_station_ap_me.nim").read_text()
-    code = layouts("ScanChannelEntry", "ScanuResultEntry", "ScanuChannelConfigOverlay") + r'''
+    code = layouts("ScanChannelEntry", "ScanuResultEntry", "MeChannelConfigEntry",
+                   "MeChannelConfigView") + r'''
 type VifChannelView = object
   operChan: pointer
   channelFreqPair: uint32
 var
   cache: ScanChannelEntry
-  channels: ScanuChannelConfigOverlay
-proc scanuCachedChannelFor(entry: ptr ScanuResultEntry): ptr ScanChannelEntry = addr cache
-proc scanuChannelConfig(): ptr ScanuChannelConfigOverlay = addr channels
-proc c_memset(p: pointer; value: cint; size: csize_t): pointer =
-  doAssert value == 0
-  zeroMem(p, size.int)
-  p
+  channels: MeChannelConfigView
+proc meChannelConfigView(): ptr MeChannelConfigView = addr channels
 '''
-    code += "".join(procedure(scan, name) for name in ["scanuClearCachedChannel",
+    code += "".join(procedure(scan, name) for name in [
         "configuredScanChannelEntryForFreq", "scanuPublishVifChannel"])
     run_program(tmp_path, mode, code + r'''
 channels.count = 2
-channels.entries[0] = ScanChannelEntry(prim20Freq: 2412, band: 0, txPower: 20)
-channels.entries[1] = ScanChannelEntry(prim20Freq: 2462, band: 0, txPower: 17)
-cache = channels.entries[1]
+channels.entries[0] = MeChannelConfigEntry(freq: 2412, band: 0, txPower: 20)
+channels.entries[1] = MeChannelConfigEntry(freq: 2462, band: 0, txPower: 17)
+let configured = cast[ptr ScanChannelEntry](addr channels.entries[1])
+cache = configured[]
 var entry = ScanuResultEntry(chanPtr: addr cache)
 var vif: VifChannelView
 doAssert scanuPublishVifChannel(addr vif, addr entry)
-scanuClearCachedChannel(addr entry)
+cache = default(ScanChannelEntry)
 doAssert cache.prim20Freq == 0
 doAssert vif.operChan == addr channels.entries[1]
-doAssert cast[ptr ScanChannelEntry](vif.operChan)[] == channels.entries[1]
+doAssert cast[ptr ScanChannelEntry](vif.operChan)[] == configured[]
 doAssert vif.channelFreqPair == 0x099E099E'u32
 let original = vif
 doAssert not scanuPublishVifChannel(addr vif, addr entry)
 doAssert vif == original
-cache = channels.entries[1]
+cache = configured[]
 cache.band = 1
 doAssert not scanuPublishVifChannel(addr vif, addr entry)
 doAssert vif == original

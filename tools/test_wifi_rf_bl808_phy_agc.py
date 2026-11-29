@@ -6,17 +6,20 @@ import pytest
 
 from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
-from test_wifi_rf_power_replay import RF, object_type
+from test_wifi_rf_power_replay import RF, object_type, register_program_source
 
 
 def agc_source() -> str:
     core = RF.read_text()
     return (object_type(core, "WifiModemBlock") + object_type(core, "BbaAgcBlock")
             + MOCK + procedure((RF.parents[3] / "radio_phy.nim").read_text(), "updateReg32")
+            + register_program_source()
             + RF.with_name("rf_bl808_phy_agc.nim").read_text() + ORACLE)
 
 
 MOCK = r'''
+const WifiModemBase = 0x24C00000'u
+const BbaAgcBase = 0x24C0B000'u
 type Event = tuple[kind: char, offset: int, value: uint32]
 var
   mmio: array[0xD000 div 4, uint32]

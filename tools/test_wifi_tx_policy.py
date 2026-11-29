@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "src/bl808/wifi/fw"
 
 PLATFORM = r"""
+{.pragma: wifiWordLayout, packed.}
 const
   MAX_VIFS = 2
   VIF_TYPE_STA = 0'u8

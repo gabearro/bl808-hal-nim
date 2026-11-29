@@ -40,7 +40,7 @@ import re
 import pytest
 
 from test_wifi_disconnect_tx import FW, procedure
-from test_wifi_message_allocation import run_program
+from test_wifi_message_allocation import WIFI_WORD_LAYOUT, run_program
 
 ROOT = FW.parents[3]
 WIFI = FW.parent
@@ -101,9 +101,10 @@ type
     id: uint16
     destId, srcId: uint8
     paramLen: uint32
+  KeMsgCallback = proc(param: pointer): cint {.cdecl.}
   KeMsgHandler = object
     msgId: uint32
-    handler: pointer
+    handler: KeMsgCallback
   StatusCfmPayload = object
     status: uint8
   ScanSlot = object
@@ -317,7 +318,7 @@ proc dispatchTo(p: pointer; table: openArray[KeMsgHandler]): (bool, cint) =
   let id = keMsgHdrFromPayload(p).id
   for entry in table:
     if entry.msgId == id.uint32:
-      return (true, cast[proc(p: pointer): cint {.cdecl.}](entry.handler)(p))
+      return (true, entry.handler(p))
   (false, KeMsgConsumed)
 
 proc dispatch(p: pointer) =
@@ -476,14 +477,14 @@ proc finish(where: string) =
 
 def tables() -> str:
     declarations = dict((name, body) for body, name in re.findall(
-        r"(var (\w+)\*[^\n]*: array\[\d+, KeMsgHandler\] = \[.*?\n\])", TABLES, re.S))
+        r"(const (\w+)\*[^\n]*: array\[\d+, KeMsgHandler\] = \[.*?\n\])", TABLES, re.S))
     helper = re.search(r"(?ms)^template keMsgHandlerAddress\(.*?(?=\n\S|\Z)", TABLES).group(0)
     return helper + "\n" + "\n".join(declarations[name] for name in TABLE_NAMES) + "\n"
 
 
 def layout_types() -> str:
     layout = (FW / "layout_types.nim").read_text()
-    code = "type\n"
+    code = WIFI_WORD_LAYOUT + "type\n"
     for name in ["ScanChannelEntry", "ScanSsidSlotView", "ScanStartReqPayload",
                  "ScanuStartReqPayload", "MacIeView"]:
         code += "  " + name + layout.split("  " + name, 1)[1].split("\n\n", 1)[0] + "\n"
@@ -771,7 +772,7 @@ def test_tables_route_as_the_machines_assume() -> None:
     requests while busy. The scanning and joining tables are the same."""
     entries = {name: re.findall(r"KeMsgHandler\(msgId: (\w+), handler: keMsgHandlerAddress\((\w+)\)\)",
                                 body) for body, name in re.findall(
-        r"(var (\w+)\*[^\n]*: array\[\d+, KeMsgHandler\] = \[.*?\n\])", TABLES, re.S)}
+        r"(const (\w+)\*[^\n]*: array\[\d+, KeMsgHandler\] = \[.*?\n\])", TABLES, re.S)}
     assert dict(entries["scan_default_state"]) == {
         "SCAN_START_REQ": "scan_start_req_handler",
         "MM_SCAN_CHANNEL_START_IND": "mm_scan_channel_start_ind_handler",
@@ -799,8 +800,10 @@ def test_tables_route_as_the_machines_assume() -> None:
         "RXU_MGT_IND": "ke_msg_discard",
         "SCANU_RAW_SEND_REQ": "scanu_raw_send_busy_handler",
     }
-    state_table = TABLES.split("var scanu_state_handler*", 1)[1].split("\n]", 1)[0]
-    assert re.findall(r"addr (\w+)\)", state_table) == ["scanu_idle", "scanu_scanning", "scanu_joining"]
+    state_table = TABLES.split("var scanu_state_handler*", 1)[1].split("\n\n", 1)[0]
+    assert re.findall(r"\bscanu_(?:idle|scanning|joining)\b", state_table) == [
+        "scanu_idle", "scanu_scanning", "scanu_joining"
+    ]
 
 
 MUTATIONS = {

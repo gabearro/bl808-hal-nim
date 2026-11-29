@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from test_wifi_disconnect_tx import procedure
+from test_wifi_message_allocation import WIFI_WORD_LAYOUT
 
 ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "src/bl808/wifi/fw"
@@ -288,7 +289,7 @@ def test_rate_chain(scenario: str, release_mode: bool, tmp_path: Path) -> None:
     helpers = (FW / "runtime_helpers.nim").read_text()
     source = (FW / "rate_control.nim").read_text()
     types = layout.split("  RcRateEntryView", 1)[1].split("  RcRetrySlotView", 1)[0]
-    code = PLATFORM + "\ntype\n  RcRateEntryView" + types
+    code = WIFI_WORD_LAYOUT + PLATFORM + "\ntype\n  RcRateEntryView" + types
     code += "\ntemplate rcRateEntryAt" + helpers.split("template rcRateEntryAt", 1)[1].split(
         "template rcStatsCounters", 1)[0]
     code += procedure(source, "rc_get_mcs_index")

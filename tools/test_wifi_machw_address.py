@@ -7,6 +7,8 @@ import subprocess
 import pytest
 
 from test_wifi_disconnect_tx import procedure
+from test_wifi_station_keys import key_target_source
+
 
 ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "src/bl808/wifi/fw"
@@ -193,7 +195,8 @@ def test_machw_address(tmp_path: Path, mode: str, mutation: str | None) -> None:
     nim = shutil.which("nim")
     if nim is None:
         pytest.skip("Nim is required")
-    body = procedure((FW / "kernel_mac_channel.nim").read_text(), "mm_sec_machwaddr_wr")
+    kernel = (FW / "kernel_mac_channel.nim").read_text()
+    body = key_target_source(kernel) + procedure(kernel, "mm_sec_machwaddr_wr")
     if mutation == "irq":
         body = body.replace("  let saved = irqSave()\n  defer: irqRestore(saved)\n", "")
     elif mutation == "station":
@@ -201,9 +204,9 @@ def test_machw_address(tmp_path: Path, mode: str, mutation: str | None) -> None:
     elif mutation == "selector":
         body = body.replace("cast[uint](keySlotRaw) > 15", "false")
     elif mutation == "epoch":
-        body = body.replace("rxVifEpochs[vifIdx] == vifEpoch", "true")
+        body = body.replace("rxVifEpochs[vifIdx] != vifEpoch", "false")
     elif mutation == "mac":
-        body = body.replace("staMacWords(sta) == mac", "true")
+        body = body.replace("live.lo == mac.lo and live.hi == mac.hi", "true")
     elif mutation == "idle":
         body = body.replace("not waitMachwSecurityControlClear(0xE0000000'u32)", "false")
     elif mutation == "done":

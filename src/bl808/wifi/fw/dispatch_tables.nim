@@ -30,20 +30,33 @@ const
 # ke_task_handler_t: {msg_handlers: pointer, count: uint32} = 8 bytes per entry
 
 type
+  KeMsgCallback = proc(param: pointer): cint {.cdecl.}
   KeMsgHandler* = object
     msgId*: uint32
-    handler*: pointer
+    handler*: KeMsgCallback
   KeTaskHandler* = object
     msgHandlers*: pointer
     count*: uint32
 
-template keMsgHandlerAddress(handler: proc(param: pointer): cint {.cdecl.}): pointer =
-  cast[pointer](handler)
+template keMsgHandlerAddress(handler: KeMsgCallback): KeMsgCallback =
+  handler
+
+template apOnlyMsgHandler(handler: KeMsgCallback): KeMsgCallback =
+  when defined(bl808WifiStationOnly): ke_msg_discard
+  else: handler
+
+# A pointer to a Nim table would require a module initializer in a global
+# object. Generate a C initializer so these records live in flash.
+template keDefineDefaultHandler(name, entries: untyped) =
+  var name* {.inject, importc, nodecl.}: KeTaskHandler
+  const count = entries.len
+  {.emit: ["/*VARSECTION*/\nconst ", KeTaskHandler, " ", name,
+           " = {(void*)", entries, ", ", count, "};"].}
 
 # --- MM task dispatch (mm_task.o) ---
 # mm_default_state: 24 entries mapping MM msg IDs to handler functions
 # Blob hex: 02,04,06,08,00,0e,12,10,14,16,18,1a,4a,0a,0c,29,34,2d,2f,1e,1f,39,46,48
-var mm_default_state* {.wifiCtrlExport.}: array[24, KeMsgHandler] = [
+const mm_default_state* {.exportc.}: array[24, KeMsgHandler] = [
   KeMsgHandler(msgId: MM_START_REQ, handler: keMsgHandlerAddress(mm_start_req_handler)),               # 0x02
   KeMsgHandler(msgId: MM_VERSION_REQ, handler: keMsgHandlerAddress(mm_version_req_handler)),            # 0x04
   KeMsgHandler(msgId: MM_ADD_IF_REQ, handler: keMsgHandlerAddress(mm_hw_config_handler)),               # 0x06
@@ -61,8 +74,8 @@ var mm_default_state* {.wifiCtrlExport.}: array[24, KeMsgHandler] = [
   KeMsgHandler(msgId: MM_STA_DEL_REQ, handler: keMsgHandlerAddress(mm_sta_del_req_handler)),            # 0x0C
   KeMsgHandler(msgId: MM_CHAN_CTXT_UPDATE_REQ, handler: keMsgHandlerAddress(mm_hw_config_handler)),     # 0x29
   KeMsgHandler(msgId: MM_REMAIN_ON_CHANNEL_REQ, handler: keMsgHandlerAddress(mm_remain_on_channel_req_handler)), # 0x34
-  KeMsgHandler(msgId: MM_BCN_CHANGE_REQ, handler: keMsgHandlerAddress(mm_bcn_change_req_handler)),       # 0x2D
-  KeMsgHandler(msgId: MM_TIM_UPDATE_REQ, handler: keMsgHandlerAddress(mm_tim_update_req_handler)),      # 0x2F
+  KeMsgHandler(msgId: MM_BCN_CHANGE_REQ, handler: keMsgHandlerAddress(apOnlyMsgHandler(mm_bcn_change_req_handler))), # 0x2D
+  KeMsgHandler(msgId: MM_TIM_UPDATE_REQ, handler: keMsgHandlerAddress(apOnlyMsgHandler(mm_tim_update_req_handler))), # 0x2F
   KeMsgHandler(msgId: MM_DENOISE_REQ, handler: keMsgHandlerAddress(mm_set_ps_mode_req_handler)),        # 0x1E
   KeMsgHandler(msgId: MM_SET_PS_MODE_REQ, handler: keMsgHandlerAddress(mm_set_ps_mode_req_handler)),    # 0x1F
   KeMsgHandler(msgId: MM_SET_PS_OPTIONS_REQ, handler: keMsgHandlerAddress(mm_set_ps_options_req_handler)), # 0x39
@@ -70,19 +83,14 @@ var mm_default_state* {.wifiCtrlExport.}: array[24, KeMsgHandler] = [
   KeMsgHandler(msgId: MM_MONITOR_CHANNEL_REQ, handler: keMsgHandlerAddress(mm_monitor_channel_req_handler)), # 0x48
 ]
 
-var mm_default_handler* {.wifiCtrlExport.}: KeTaskHandler =
-  KeTaskHandler(msgHandlers: cast[pointer](addr mm_default_state), count: 24)
+keDefineDefaultHandler(mm_default_handler, mm_default_state)
 
 # mm_state_handler: 4 states (IDLE, ACTIVE, GOING_TO_IDLE, HOST_BYPASSED), all nil
-var mm_state_handler* {.wifiCtrlExport.}: array[4, KeTaskHandler] = [
-  KeTaskHandler(msgHandlers: nil, count: 0),
-  KeTaskHandler(msgHandlers: nil, count: 0),
-  KeTaskHandler(msgHandlers: nil, count: 0),
-  KeTaskHandler(msgHandlers: nil, count: 0),
-]
+var mm_state_handler* {.importc, nodecl.}: array[4, KeTaskHandler]
+{.emit: ["/*VARSECTION*/\nconst ", KeTaskHandler, " mm_state_handler[4] = {0};"].}
 
 # --- SCAN task dispatch (scan_task.o) ---
-var scan_default_state* {.wifiCtrlExport.}: array[7, KeMsgHandler] = [
+const scan_default_state* {.exportc.}: array[7, KeMsgHandler] = [
   KeMsgHandler(msgId: SCAN_START_REQ, handler: keMsgHandlerAddress(scan_start_req_handler)),
   KeMsgHandler(msgId: MM_SCAN_CHANNEL_START_IND, handler: keMsgHandlerAddress(mm_scan_channel_start_ind_handler)),
   KeMsgHandler(msgId: MM_SCAN_CHANNEL_END_EARLY, handler: keMsgHandlerAddress(mm_scan_channel_end_early_handler)),
@@ -92,11 +100,10 @@ var scan_default_state* {.wifiCtrlExport.}: array[7, KeMsgHandler] = [
   KeMsgHandler(msgId: SCAN_PROBE_TIMER, handler: keMsgHandlerAddress(scan_probe_req_handler)),
 ]
 
-var scan_default_handler* {.wifiCtrlExport.}: KeTaskHandler =
-  KeTaskHandler(msgHandlers: cast[pointer](addr scan_default_state), count: 7)
+keDefineDefaultHandler(scan_default_handler, scan_default_state)
 
 # --- SCANU task dispatch (scanu_task.o) ---
-var scanu_default_state* {.wifiCtrlExport.}: array[4, KeMsgHandler] = [
+const scanu_default_state* {.exportc.}: array[4, KeMsgHandler] = [
   KeMsgHandler(msgId: SCANU_START_REQ, handler: keMsgHandlerAddress(ke_msg_save)),
   KeMsgHandler(msgId: SCANU_JOIN_REQ, handler: keMsgHandlerAddress(ke_msg_save)),
   KeMsgHandler(msgId: RXU_MGT_IND, handler: keMsgHandlerAddress(ke_msg_discard)),
@@ -104,36 +111,34 @@ var scanu_default_state* {.wifiCtrlExport.}: array[4, KeMsgHandler] = [
   KeMsgHandler(msgId: SCANU_RAW_SEND_REQ, handler: keMsgHandlerAddress(scanu_raw_send_busy_handler)),
 ]
 
-var scanu_default_handler* {.wifiCtrlExport.}: KeTaskHandler =
-  KeTaskHandler(msgHandlers: cast[pointer](addr scanu_default_state), count: 4)
+keDefineDefaultHandler(scanu_default_handler, scanu_default_state)
 
-var scanu_idle* {.wifiCtrlExport.}: array[3, KeMsgHandler] = [
+const scanu_idle* {.exportc.}: array[3, KeMsgHandler] = [
   KeMsgHandler(msgId: SCANU_START_REQ, handler: keMsgHandlerAddress(scanu_start_req_handler)),
   KeMsgHandler(msgId: SCANU_JOIN_REQ, handler: keMsgHandlerAddress(scanu_join_req_handler)),
   KeMsgHandler(msgId: SCANU_RAW_SEND_REQ, handler: keMsgHandlerAddress(scanu_raw_send_req_handler)),
 ]
 
-var scanu_scanning* {.wifiCtrlExport.}: array[3, KeMsgHandler] = [
+const scanu_scanning* {.exportc.}: array[3, KeMsgHandler] = [
   KeMsgHandler(msgId: SCAN_START_CFM, handler: keMsgHandlerAddress(scan_start_cfm_handler)),
   KeMsgHandler(msgId: SCAN_DONE_IND, handler: keMsgHandlerAddress(scan_done_ind_handler)),
   KeMsgHandler(msgId: RXU_MGT_IND, handler: keMsgHandlerAddress(rxu_mgt_ind_handler_scanu)),
 ]
 
-var scanu_joining* {.wifiCtrlExport.}: array[3, KeMsgHandler] = [
+const scanu_joining* {.exportc.}: array[3, KeMsgHandler] = [
   KeMsgHandler(msgId: SCAN_START_CFM, handler: keMsgHandlerAddress(scan_start_cfm_handler)),
   KeMsgHandler(msgId: SCAN_DONE_IND, handler: keMsgHandlerAddress(scan_done_ind_handler)),
   KeMsgHandler(msgId: RXU_MGT_IND, handler: keMsgHandlerAddress(rxu_mgt_ind_handler_scanu)),
 ]
 
-var scanu_state_handler* {.wifiCtrlExport.}: array[3, KeTaskHandler] = [
-  KeTaskHandler(msgHandlers: cast[pointer](addr scanu_idle), count: 3),
-  KeTaskHandler(msgHandlers: cast[pointer](addr scanu_scanning), count: 3),
-  KeTaskHandler(msgHandlers: cast[pointer](addr scanu_joining), count: 3),
-]
+var scanu_state_handler* {.importc, nodecl.}: array[3, KeTaskHandler]
+{.emit: ["/*VARSECTION*/\nconst ", KeTaskHandler, " scanu_state_handler[3] = {",
+         "{(void*)", scanu_idle, ", 3}, {(void*)", scanu_scanning, ", 3},",
+         "{(void*)", scanu_joining, ", 3}};"].}
 
 # --- SM task dispatch (sm_task.o) ---
 # Blob hex: 1000,1003,1007,100b,0801,0803,1006,1009,0031,000b,0c0e,0015,0013,0011,0017,0019,0c10,003a,000d,1c00
-var sm_default_state* {.wifiCtrlExport.}: array[20, KeMsgHandler] = [
+const sm_default_state* {.exportc.}: array[20, KeMsgHandler] = [
   KeMsgHandler(msgId: SM_CONNECT_REQ, handler: keMsgHandlerAddress(sm_connect_req_handler)),             # 0x1000
   KeMsgHandler(msgId: SM_DISCONNECT_REQ, handler: keMsgHandlerAddress(sm_disconnect_req_handler)),       # 0x1003
   KeMsgHandler(msgId: SM_CONNECT_ABORT_REQ, handler: keMsgHandlerAddress(sm_connect_abort_req_handler)), # 0x1007
@@ -156,42 +161,47 @@ var sm_default_state* {.wifiCtrlExport.}: array[20, KeMsgHandler] = [
   KeMsgHandler(msgId: RXU_MGT_IND, handler: keMsgHandlerAddress(rxu_mgt_ind_handler_sm)),                  # 0x1C00
 ]
 
-var sm_default_handler* {.wifiCtrlExport.}: KeTaskHandler =
-  KeTaskHandler(msgHandlers: cast[pointer](addr sm_default_state), count: 20)
+keDefineDefaultHandler(sm_default_handler, sm_default_state)
 
 # --- APM task dispatch (apm_task.o) ---
 # Blob hex: 1400,1402,1409,0c0e,002e,0015,0013,0011,0c10,0019,1407,0c06,1c00,1406
-var apm_default_state* {.wifiCtrlExport.}: array[14, KeMsgHandler] = [
-  KeMsgHandler(msgId: APM_START_REQ, handler: keMsgHandlerAddress(apm_start_req_handler)),               # 0x1400
-  KeMsgHandler(msgId: APM_STOP_REQ, handler: keMsgHandlerAddress(apm_stop_req_handler)),                 # 0x1402
-  KeMsgHandler(msgId: APM_CONF_MAX_STA_REQ, handler: keMsgHandlerAddress(apm_conf_max_sta_req_handler)), # 0x1409
-  KeMsgHandler(msgId: ME_SET_ACTIVE_CFM, handler: keMsgHandlerAddress(me_set_active_cfm_handler_apm)),  # 0x0C0E (APM task)
-  KeMsgHandler(msgId: MM_BCN_CHANGE_CFM, handler: keMsgHandlerAddress(mm_bcn_change_cfm_handler)),       # 0x002E
-  KeMsgHandler(msgId: MM_SET_BSSID_CFM, handler: keMsgHandlerAddress(mm_bss_param_setting_handler_apm)),     # 0x0015
-  KeMsgHandler(msgId: MM_SET_BASIC_RATES_CFM, handler: keMsgHandlerAddress(mm_bss_param_setting_handler_apm)), # 0x0013
-  KeMsgHandler(msgId: MM_SET_BEACON_INT_CFM, handler: keMsgHandlerAddress(mm_bss_param_setting_handler_apm)),  # 0x0011
-  KeMsgHandler(msgId: ME_SET_PS_DISABLE_CFM, handler: keMsgHandlerAddress(me_set_ps_disable_cfm_handler_apm)), # 0x0C10 (APM task)
-  KeMsgHandler(msgId: MM_SET_VIF_STATE_CFM, handler: keMsgHandlerAddress(mm_set_vif_state_cfm_handler_apm)), # 0x0019
-  KeMsgHandler(msgId: APM_STA_DEL_REQ, handler: keMsgHandlerAddress(apm_sta_del_req_handler)),            # 0x1407
-  KeMsgHandler(msgId: ME_STA_ADD_CFM, handler: keMsgHandlerAddress(apm_sta_add_cfm_handler)),             # 0x0C06
-  KeMsgHandler(msgId: RXU_MGT_IND, handler: keMsgHandlerAddress(rxu_mgt_ind_handler_apm)),                 # 0x1C00
-  KeMsgHandler(msgId: APM_STA_CONNECT_TIMEOUT_IND, handler: keMsgHandlerAddress(apm_sta_connect_timeout_ind_handler)), # 0x1406
-]
+when defined(bl808WifiStationOnly):
+  # The station build rejects AP requests at the host boundary and refuses
+  # AP VIF registration. Consume a stray start request without retaining the
+  # AP manager or its full dispatch table.
+  const apm_default_state* {.exportc.}: array[1, KeMsgHandler] = [
+    KeMsgHandler(msgId: APM_START_REQ, handler: keMsgHandlerAddress(ke_msg_discard)),
+  ]
+else:
+  const apm_default_state* {.exportc.}: array[14, KeMsgHandler] = [
+    KeMsgHandler(msgId: APM_START_REQ, handler: keMsgHandlerAddress(apm_start_req_handler)),               # 0x1400
+    KeMsgHandler(msgId: APM_STOP_REQ, handler: keMsgHandlerAddress(apm_stop_req_handler)),                 # 0x1402
+    KeMsgHandler(msgId: APM_CONF_MAX_STA_REQ, handler: keMsgHandlerAddress(apm_conf_max_sta_req_handler)), # 0x1409
+    KeMsgHandler(msgId: ME_SET_ACTIVE_CFM, handler: keMsgHandlerAddress(me_set_active_cfm_handler_apm)),  # 0x0C0E (APM task)
+    KeMsgHandler(msgId: MM_BCN_CHANGE_CFM, handler: keMsgHandlerAddress(mm_bcn_change_cfm_handler)),       # 0x002E
+    KeMsgHandler(msgId: MM_SET_BSSID_CFM, handler: keMsgHandlerAddress(mm_bss_param_setting_handler_apm)),     # 0x0015
+    KeMsgHandler(msgId: MM_SET_BASIC_RATES_CFM, handler: keMsgHandlerAddress(mm_bss_param_setting_handler_apm)), # 0x0013
+    KeMsgHandler(msgId: MM_SET_BEACON_INT_CFM, handler: keMsgHandlerAddress(mm_bss_param_setting_handler_apm)),  # 0x0011
+    KeMsgHandler(msgId: ME_SET_PS_DISABLE_CFM, handler: keMsgHandlerAddress(me_set_ps_disable_cfm_handler_apm)), # 0x0C10 (APM task)
+    KeMsgHandler(msgId: MM_SET_VIF_STATE_CFM, handler: keMsgHandlerAddress(mm_set_vif_state_cfm_handler_apm)), # 0x0019
+    KeMsgHandler(msgId: APM_STA_DEL_REQ, handler: keMsgHandlerAddress(apm_sta_del_req_handler)),            # 0x1407
+    KeMsgHandler(msgId: ME_STA_ADD_CFM, handler: keMsgHandlerAddress(apm_sta_add_cfm_handler)),             # 0x0C06
+    KeMsgHandler(msgId: RXU_MGT_IND, handler: keMsgHandlerAddress(rxu_mgt_ind_handler_apm)),                 # 0x1C00
+    KeMsgHandler(msgId: APM_STA_CONNECT_TIMEOUT_IND, handler: keMsgHandlerAddress(apm_sta_connect_timeout_ind_handler)), # 0x1406
+  ]
 
-var apm_default_handler* {.wifiCtrlExport.}: KeTaskHandler =
-  KeTaskHandler(msgHandlers: cast[pointer](addr apm_default_state), count: 14)
+keDefineDefaultHandler(apm_default_handler, apm_default_state)
 
 # --- BAM task dispatch (bam_task.o) ---
-var bam_default_state* {.wifiCtrlExport.}: array[1, KeMsgHandler] = [
+const bam_default_state* {.exportc.}: array[1, KeMsgHandler] = [
   KeMsgHandler(msgId: RXU_MGT_IND, handler: keMsgHandlerAddress(rxu_mgt_ind_handler_bam)),
 ]
 
-var bam_default_handler* {.wifiCtrlExport.}: KeTaskHandler =
-  KeTaskHandler(msgHandlers: cast[pointer](addr bam_default_state), count: 1)
+keDefineDefaultHandler(bam_default_handler, bam_default_state)
 
 # --- ME task dispatch (me_task.o) ---
 # Blob hex: 0c00,0c02,0c05,0c07,0c0d,0c0f,0c0a,001b,0020,000d,002a,0030,0c0c
-var me_default_state* {.wifiCtrlExport.}: array[13, KeMsgHandler] = [
+const me_default_state* {.exportc.}: array[13, KeMsgHandler] = [
   KeMsgHandler(msgId: ME_CONFIG_REQ, handler: keMsgHandlerAddress(me_config_req_handler)),               # 0x0C00
   KeMsgHandler(msgId: ME_CHAN_CONFIG_REQ, handler: keMsgHandlerAddress(me_chan_config_req_handler)),       # 0x0C02
   KeMsgHandler(msgId: ME_STA_ADD_REQ, handler: keMsgHandlerAddress(me_sta_add_req_handler)),             # 0x0C05
@@ -207,16 +217,14 @@ var me_default_state* {.wifiCtrlExport.}: array[13, KeMsgHandler] = [
   KeMsgHandler(msgId: ME_RC_SET_RATE_REQ, handler: keMsgHandlerAddress(me_rc_set_rate_req_handler)),     # 0x0C0C
 ]
 
-var me_default_handler* {.wifiCtrlExport.}: KeTaskHandler =
-  KeTaskHandler(msgHandlers: cast[pointer](addr me_default_state), count: 13)
+keDefineDefaultHandler(me_default_handler, me_default_state)
 
 # --- CFG task dispatch (cfg_task.o) ---
-var cfg_default_state* {.wifiCtrlExport.}: array[1, KeMsgHandler] = [
+const cfg_default_state* {.exportc.}: array[1, KeMsgHandler] = [
   KeMsgHandler(msgId: CFG_START_REQ, handler: keMsgHandlerAddress(cfg_start_req_handler)),
 ]
 
-var cfg_default_handler* {.wifiCtrlExport.}: KeTaskHandler =
-  KeTaskHandler(msgHandlers: cast[pointer](addr cfg_default_state), count: 1)
+keDefineDefaultHandler(cfg_default_handler, cfg_default_state)
 
 # --- MAC lookup tables (mac.o) ---
 # mac_addr_bcst: Broadcast MAC address
@@ -288,24 +296,30 @@ var internel_cal_size_tx_desc* {.exportc.}: uint32 = 0xD0
 # 4 bytes with initial value 1, but the full array is the actual runtime storage.
 # The first element should be initialized to 1 (assert block enabled).
 
-proc configureKeTaskDesc(taskId: uint8, stateTable: pointer,
-                         defaultHandler: pointer, statePtr: ptr uint16,
-                         stateCount: uint16) {.inline.} =
-  let desc = addr keTaskDescs[taskId.int]
-  desc.stateTable = stateTable
-  desc.defaultHandler = defaultHandler
-  desc.statePtr = statePtr
-  desc.stateCount = stateCount
-  desc.instanceCount = 1
+# The descriptor records match the firmware ABI. Their state pointers still
+# refer to the live, writable task states.
+{.emit: [
+  "/*VARSECTION*/\nstatic const ", KeTaskDesc, " wifi_task_descriptors[", TASK_MAX, "] = {\n",
+  "  [", TASK_MM, "] = {&", mm_state_handler, ", &", mm_default_handler,
+    ", &", keTaskStateMm, ", ", MmStateCount, ", 1},\n",
+  "  [", TASK_SCAN, "] = {0, &", scan_default_handler,
+    ", &", keTaskStateScan, ", ", ScanStateCount, ", 1},\n",
+  "  [", TASK_SCANU, "] = {&", scanu_state_handler, ", &", scanu_default_handler,
+    ", &", keTaskStateScanu, ", ", ScanuStateCount, ", 1},\n",
+  "  [", TASK_ME, "] = {0, &", me_default_handler,
+    ", &", keTaskStateMe, ", ", MeStateCount, ", 1},\n",
+  "  [", TASK_SM, "] = {0, &", sm_default_handler,
+    ", &", keTaskStateSm, ", ", SmStateCount, ", 1},\n",
+  "  [", TASK_APM, "] = {0, &", apm_default_handler,
+    ", &", keTaskStateApm, ", ", ApmStateCount, ", 1},\n",
+  "  [", TASK_BAM, "] = {0, &", bam_default_handler,
+    ", &", keTaskStateBam, ", ", BamStateCount, ", 1},\n",
+  "  [", TASK_CFG, "] = {0, &", cfg_default_handler,
+    ", &", keTaskStateCfg, ", ", CfgStateCount, ", 1},\n",
+  "};"
+].}
 
-type
-  KeTaskInitSpec = object
-    taskId: uint8
-    stateTable: pointer
-    defaultHandler: pointer
-    statePtr: ptr uint16
-    stateCount: uint16
-
-proc configureKeTaskDesc(spec: KeTaskInitSpec) {.inline.} =
-  configureKeTaskDesc(spec.taskId, spec.stateTable, spec.defaultHandler,
-                      spec.statePtr, spec.stateCount)
+proc keTaskDescriptor(task: uint8): ptr KeTaskDesc {.raises: [].} =
+  # Callers validate the task index. Publish all descriptors together at init.
+  if keTasksReady:
+    {.emit: [result, " = (", KeTaskDesc, "*)&wifi_task_descriptors[", task, "];"].}

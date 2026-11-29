@@ -145,11 +145,11 @@ for incoming in [false, true]:
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
 def test_pop_rechecks_head_and_generation_under_lock(tmp_path: Path, mode: str) -> None:
     code = source()
-    code = "var onPopLock: proc()\nvar admissionFinished: bool\n" + code
+    code = "var onPopLock: proc() {.raises: [].}\nvar admissionFinished: bool\n" + code
     old = procedure(code, "rxAdmitMpdu")
     code = code.replace(old, old.replace("proc rxAdmitMpdu(", "proc originalAdmitMpdu(", 1) + r'''
-proc rxAdmitMpdu(desc: pointer; sw: var ptr RxSwDescView): RxFrameAdmission =
-  result = originalAdmitMpdu(desc, sw)
+proc rxAdmitMpdu(desc: pointer; generation: uint32; identity: var RxFrameIdentity): RxFrameAdmission =
+  result = originalAdmitMpdu(desc, generation, identity)
   admissionFinished = true
 ''', 1)
     old = procedure(code, "irqSave")
@@ -172,4 +172,15 @@ for replaceGeneration in [false, true]:
   let expected = if replaceGeneration: @[0, 1, 2, 3, 4, 5] else: @[1, 2, 3, 4, 5]
   doAssert delivered == expected, "dequeue consumed a different head or generation"
   doAssert released == expected and interrupts and not rxlControlActive
+
+setup()
+admissionFinished = false
+onPopLock = proc() =
+  doAssert interrupts
+  # The queued descriptor still names the same generation, but the wire span
+  # changed between admission and dequeue. It must not reach upper RX.
+  rxHeaderHwDescAt(0).mpduLengthBytes = 1
+drainRest()
+doAssert delivered == @[1, 2, 3, 4, 5]
+doAssert released == @[0, 1, 2, 3, 4, 5] and interrupts and not rxlControlActive
 ''')

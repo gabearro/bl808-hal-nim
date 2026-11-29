@@ -5,8 +5,8 @@ proc bl808_wifi_backend_init*(conf: ptr WifiConf): cint {.exportc, cdecl.} =
   setupBlOps()
   bl808WifiBackendTrace("backend_init setup_hosal")
   setupHosal()
-  bl808WifiBackendTrace("backend_init zero_mgmr")
-  zero(mgmrRaw(), sizeof(WifiMgmr).uint)
+  zero(addr staInterface, sizeof(WifiWlanIface).uint)
+  zero(addr apInterface, sizeof(WifiWlanIface).uint)
   bl808WifiBackendTrace("backend_init country")
   zero(addr local[0], local.len.uint)
   local[0] = 'U'.uint8
@@ -32,14 +32,6 @@ proc bl808_wifi_backend_init*(conf: ptr WifiConf): cint {.exportc, cdecl.} =
     hostPollEnabled = false
     return -1
   wifiStarted = result == 0
-  storeU8(mgmrRaw(), MgmrReadyOff, if wifiStarted: 1'u8 else: 0'u8)
-  storeU16(mgmrRaw(), MgmrApBcnIntOff, 100)
-  storeI32(mgmrRaw(), MgmrApInfoTtlOff, -1)
-  storeI32(mgmrRaw(), MgmrScanItemTimeoutOff, WifiMgmrConfigScanItemTimeout)
-  storePtr(mgmrRaw(), MgmrScanItemsLockOff, osMutexCreate())
-  let stat = ptrAt(mgmrRaw(), MgmrStatInfoOff)
-  storePtr(stat, StatDiagnoseLockOff, osMutexCreate())
-  storePtr(stat, StatDiagnoseGetLockOff, osMutexCreate())
   discard bl_rx_sm_connect_ind_cb_register(nil, connectCb)
   discard bl_rx_sm_disconnect_ind_cb_register(nil, disconnectCb)
   discard bl_rx_beacon_ind_cb_register(nil, beaconCb)

@@ -41,6 +41,17 @@
 
 #if !defined(MBEDTLS_GCM_ALT)
 
+#if defined(BL808_MBEDTLS_DMA_GCM)
+#include "mbedtls/aes.h"
+
+int bl808_gcm_hash(const unsigned char h[16], unsigned char state[16],
+                   const unsigned char *input, size_t length);
+int bl808_gcm_crypt_blocks(mbedtls_aes_context *aes, const unsigned char h[16],
+                            unsigned char state[16], unsigned char counter[16],
+                            int mode, const unsigned char *input,
+                            unsigned char *output, size_t length);
+void bl808_gcm_record_done(unsigned int slot);
+#else
 /* Used to select the acceleration mechanism */
 #define MBEDTLS_GCM_ACC_SMALLTABLE  0
 #define MBEDTLS_GCM_ACC_LARGETABLE  1
@@ -74,6 +85,7 @@ static void mbedtls_gcm_block_speculation_of_no_hardware(
 #endif
 
 }
+#endif
 
 /*
  * Initialize a context
@@ -83,6 +95,7 @@ void mbedtls_gcm_init(mbedtls_gcm_context *ctx)
     memset(ctx, 0, sizeof(mbedtls_gcm_context));
 }
 
+#if !defined(BL808_MBEDTLS_DMA_GCM)
 static inline void gcm_set_acceleration(mbedtls_gcm_context *ctx)
 {
 #if defined(MBEDTLS_GCM_LARGE_TABLE)
@@ -188,6 +201,7 @@ static int gcm_gen_table(mbedtls_gcm_context *ctx)
 
     return 0;
 }
+#endif
 
 int mbedtls_gcm_setkey(mbedtls_gcm_context *ctx,
                        mbedtls_cipher_id_t cipher,
@@ -199,6 +213,12 @@ int mbedtls_gcm_setkey(mbedtls_gcm_context *ctx,
     if (keybits != 128 && keybits != 192 && keybits != 256) {
         return MBEDTLS_ERR_GCM_BAD_INPUT;
     }
+
+#if defined(BL808_MBEDTLS_DMA_GCM)
+    if (cipher != MBEDTLS_CIPHER_ID_AES) {
+        return MBEDTLS_ERR_GCM_BAD_INPUT;
+    }
+#endif
 
 #if defined(MBEDTLS_BLOCK_CIPHER_C)
     mbedtls_block_cipher_free(&ctx->block_cipher_ctx);
@@ -235,13 +255,25 @@ int mbedtls_gcm_setkey(mbedtls_gcm_context *ctx,
     }
 #endif
 
+#if defined(BL808_MBEDTLS_DMA_GCM)
+    unsigned char zero[16] = { 0 };
+    ctx->hw_slot = (unsigned char) ((keybits - 128) / 64);
+#if defined(MBEDTLS_BLOCK_CIPHER_C)
+    return mbedtls_block_cipher_encrypt(&ctx->block_cipher_ctx, zero, ctx->H);
+#else
+    size_t olen;
+    return mbedtls_cipher_update(&ctx->cipher_ctx, zero, sizeof(zero), ctx->H, &olen);
+#endif
+#else
     if ((ret = gcm_gen_table(ctx)) != 0) {
         return ret;
     }
 
     return 0;
+#endif
 }
 
+#if !defined(BL808_MBEDTLS_DMA_GCM)
 #if defined(MBEDTLS_GCM_LARGE_TABLE)
 static const uint16_t last8[256] = {
     0x0000, 0xc201, 0x8403, 0x4602, 0x0807, 0xca06, 0x8c04, 0x4e05,
@@ -369,41 +401,50 @@ static void gcm_mult_smalltable(uint8_t *output, const uint8_t *x, uint64_t H[16
     MBEDTLS_PUT_UINT64_BE(u64z[1], output, 8);
 }
 #endif
+#endif
 
 /*
  * Sets output to x times H using the precomputed tables.
  * x and output are seen as elements of GF(2^128) as in [MGV].
  */
-static void gcm_mult(mbedtls_gcm_context *ctx, const unsigned char x[16],
-                     unsigned char output[16])
+static int gcm_mult(mbedtls_gcm_context *ctx, unsigned char block[16])
 {
+#if defined(BL808_MBEDTLS_DMA_GCM)
+    unsigned char state[16] = { 0 };
+    int ret = bl808_gcm_hash(ctx->H, state, block, 16);
+    if (ret == 0) {
+        memcpy(block, state, sizeof(state));
+    }
+    return ret;
+#else
     switch (ctx->acceleration) {
 #if defined(MBEDTLS_AESNI_HAVE_CODE)
         case MBEDTLS_GCM_ACC_AESNI:
-            mbedtls_aesni_gcm_mult(output, x, (uint8_t *) ctx->H[MBEDTLS_GCM_HTABLE_SIZE/2]);
+            mbedtls_aesni_gcm_mult(block, block, (uint8_t *) ctx->H[MBEDTLS_GCM_HTABLE_SIZE/2]);
             break;
 #endif
 
 #if defined(MBEDTLS_AESCE_HAVE_CODE)
         case MBEDTLS_GCM_ACC_AESCE:
-            mbedtls_aesce_gcm_mult(output, x, (uint8_t *) ctx->H[MBEDTLS_GCM_HTABLE_SIZE/2]);
+            mbedtls_aesce_gcm_mult(block, block, (uint8_t *) ctx->H[MBEDTLS_GCM_HTABLE_SIZE/2]);
             break;
 #endif
 
 #if defined(MBEDTLS_GCM_LARGE_TABLE)
         case MBEDTLS_GCM_ACC_LARGETABLE:
             mbedtls_gcm_block_speculation_of_no_hardware(&ctx);
-            gcm_mult_largetable(output, x, ctx->H);
+            gcm_mult_largetable(block, block, ctx->H);
             break;
 #else
         case MBEDTLS_GCM_ACC_SMALLTABLE:
             mbedtls_gcm_block_speculation_of_no_hardware(&ctx);
-            gcm_mult_smalltable(output, x, ctx->H);
+            gcm_mult_smalltable(block, block, ctx->H);
             break;
 #endif
     }
 
-    return;
+    return 0;
+#endif
 }
 
 int mbedtls_gcm_starts(mbedtls_gcm_context *ctx,
@@ -424,6 +465,11 @@ int mbedtls_gcm_starts(mbedtls_gcm_context *ctx,
     if (iv_len == 0 || (uint64_t) iv_len >> 61 != 0) {
         return MBEDTLS_ERR_GCM_BAD_INPUT;
     }
+#if defined(BL808_MBEDTLS_DMA_GCM)
+    if (mode != MBEDTLS_GCM_ENCRYPT && mode != MBEDTLS_GCM_DECRYPT) {
+        return MBEDTLS_ERR_GCM_BAD_INPUT;
+    }
+#endif
 
     memset(ctx->y, 0x00, sizeof(ctx->y));
     memset(ctx->buf, 0x00, sizeof(ctx->buf));
@@ -455,7 +501,9 @@ int mbedtls_gcm_starts(mbedtls_gcm_context *ctx,
 #pragma GCC diagnostic pop
 #endif
 
-            gcm_mult(ctx, ctx->y, ctx->y);
+            if ((ret = gcm_mult(ctx, ctx->y)) != 0) {
+                return ret;
+            }
 
             iv_len -= use_len;
             p += use_len;
@@ -463,7 +511,9 @@ int mbedtls_gcm_starts(mbedtls_gcm_context *ctx,
 
         mbedtls_xor(ctx->y, ctx->y, work_buf, 16);
 
-        gcm_mult(ctx, ctx->y, ctx->y);
+        if ((ret = gcm_mult(ctx, ctx->y)) != 0) {
+            return ret;
+        }
     }
 
 
@@ -499,9 +549,14 @@ int mbedtls_gcm_starts(mbedtls_gcm_context *ctx,
 int mbedtls_gcm_update_ad(mbedtls_gcm_context *ctx,
                           const unsigned char *add, size_t add_len)
 {
+    int ret;
     const unsigned char *p;
     size_t use_len, offset;
     uint64_t new_add_len;
+
+    if (add_len == 0) {
+        return 0;
+    }
 
     /* AD is limited to 2^64 bits, ie 2^61 bytes
      * Also check for possible overflow */
@@ -526,8 +581,8 @@ int mbedtls_gcm_update_ad(mbedtls_gcm_context *ctx,
 
         mbedtls_xor(ctx->buf + offset, ctx->buf + offset, p, use_len);
 
-        if (offset + use_len == 16) {
-            gcm_mult(ctx, ctx->buf, ctx->buf);
+        if (offset + use_len == 16 && (ret = gcm_mult(ctx, ctx->buf)) != 0) {
+            return ret;
         }
 
         ctx->add_len += use_len;
@@ -537,14 +592,27 @@ int mbedtls_gcm_update_ad(mbedtls_gcm_context *ctx,
 
     ctx->add_len += add_len;
 
+#if defined(BL808_MBEDTLS_DMA_GCM)
+    size_t bulk = add_len & ~(size_t) 15;
+    if (bulk != 0) {
+        if ((ret = bl808_gcm_hash(ctx->H, ctx->buf, p, bulk)) != 0) {
+            return ret;
+        }
+        add_len -= bulk;
+        p += bulk;
+    }
+#else
     while (add_len >= 16) {
         mbedtls_xor(ctx->buf, ctx->buf, p, 16);
 
-        gcm_mult(ctx, ctx->buf, ctx->buf);
+        if ((ret = gcm_mult(ctx, ctx->buf)) != 0) {
+            return ret;
+        }
 
         add_len -= 16;
         p += 16;
     }
+#endif
 
     if (add_len > 0) {
         mbedtls_xor(ctx->buf, ctx->buf, p, add_len);
@@ -628,8 +696,9 @@ int mbedtls_gcm_update(mbedtls_gcm_context *ctx,
         return MBEDTLS_ERR_GCM_BAD_INPUT;
     }
 
-    if (ctx->len == 0 && ctx->add_len % 16 != 0) {
-        gcm_mult(ctx, ctx->buf, ctx->buf);
+    if (ctx->len == 0 && ctx->add_len % 16 != 0 &&
+        (ret = gcm_mult(ctx, ctx->buf)) != 0) {
+        return ret;
     }
 
     offset = ctx->len % 16;
@@ -643,8 +712,9 @@ int mbedtls_gcm_update(mbedtls_gcm_context *ctx,
             return ret;
         }
 
-        if (offset + use_len == 16) {
-            gcm_mult(ctx, ctx->buf, ctx->buf);
+        if (offset + use_len == 16 && (ret = gcm_mult(ctx, ctx->buf)) != 0) {
+            mbedtls_platform_zeroize(ectr, sizeof(ectr));
+            return ret;
         }
 
         ctx->len += use_len;
@@ -655,18 +725,36 @@ int mbedtls_gcm_update(mbedtls_gcm_context *ctx,
 
     ctx->len += input_length;
 
+#if defined(BL808_MBEDTLS_DMA_GCM) && !defined(MBEDTLS_BLOCK_CIPHER_C)
+    size_t bulk = input_length & ~(size_t) 15;
+    if (bulk != 0) {
+        ret = bl808_gcm_crypt_blocks(ctx->cipher_ctx.cipher_ctx, ctx->H, ctx->buf,
+                                     ctx->y, ctx->mode, p, out_p, bulk);
+        if (ret != 0) {
+            mbedtls_platform_zeroize(ectr, sizeof(ectr));
+            return ret;
+        }
+        input_length -= bulk;
+        p += bulk;
+        out_p += bulk;
+    }
+#else
     while (input_length >= 16) {
         gcm_incr(ctx->y);
         if ((ret = gcm_mask(ctx, ectr, 0, 16, p, out_p)) != 0) {
             return ret;
         }
 
-        gcm_mult(ctx, ctx->buf, ctx->buf);
+        if ((ret = gcm_mult(ctx, ctx->buf)) != 0) {
+            mbedtls_platform_zeroize(ectr, sizeof(ectr));
+            return ret;
+        }
 
         input_length -= 16;
         p += 16;
         out_p += 16;
     }
+#endif
 
     if (input_length > 0) {
         gcm_incr(ctx->y);
@@ -684,6 +772,7 @@ int mbedtls_gcm_finish(mbedtls_gcm_context *ctx,
                        size_t *output_length,
                        unsigned char *tag, size_t tag_len)
 {
+    int ret;
     unsigned char work_buf[16];
     uint64_t orig_len;
     uint64_t orig_add_len;
@@ -700,19 +789,14 @@ int mbedtls_gcm_finish(mbedtls_gcm_context *ctx,
     orig_len = ctx->len * 8;
     orig_add_len = ctx->add_len * 8;
 
-    if (ctx->len == 0 && ctx->add_len % 16 != 0) {
-        gcm_mult(ctx, ctx->buf, ctx->buf);
-    }
-
     if (tag_len > 16 || tag_len < 4) {
         return MBEDTLS_ERR_GCM_BAD_INPUT;
     }
 
-    if (ctx->len % 16 != 0) {
-        gcm_mult(ctx, ctx->buf, ctx->buf);
+    if (((ctx->len == 0 && ctx->add_len % 16 != 0) || ctx->len % 16 != 0) &&
+        (ret = gcm_mult(ctx, ctx->buf)) != 0) {
+        return ret;
     }
-
-    memcpy(tag, ctx->base_ectr, tag_len);
 
     if (orig_len || orig_add_len) {
         memset(work_buf, 0x00, 16);
@@ -724,11 +808,17 @@ int mbedtls_gcm_finish(mbedtls_gcm_context *ctx,
 
         mbedtls_xor(ctx->buf, ctx->buf, work_buf, 16);
 
-        gcm_mult(ctx, ctx->buf, ctx->buf);
-
-        mbedtls_xor(tag, tag, ctx->buf, tag_len);
+        if ((ret = gcm_mult(ctx, ctx->buf)) != 0) {
+            return ret;
+        }
+        mbedtls_xor(tag, ctx->base_ectr, ctx->buf, tag_len);
+    } else {
+        memcpy(tag, ctx->base_ectr, tag_len);
     }
 
+#if defined(BL808_MBEDTLS_DMA_GCM)
+    bl808_gcm_record_done(ctx->hw_slot);
+#endif
     return 0;
 }
 
@@ -746,6 +836,12 @@ int mbedtls_gcm_crypt_and_tag(mbedtls_gcm_context *ctx,
 {
     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
     size_t olen;
+
+#if defined(BL808_MBEDTLS_DMA_GCM)
+    if (tag_len < 4 || tag_len > 16) {
+        return MBEDTLS_ERR_GCM_BAD_INPUT;
+    }
+#endif
 
     if ((ret = mbedtls_gcm_starts(ctx, mode, iv, iv_len)) != 0) {
         return ret;
@@ -785,11 +881,20 @@ int mbedtls_gcm_auth_decrypt(mbedtls_gcm_context *ctx,
     if ((ret = mbedtls_gcm_crypt_and_tag(ctx, MBEDTLS_GCM_DECRYPT, length,
                                          iv, iv_len, add, add_len,
                                          input, output, tag_len, check_tag)) != 0) {
+#if defined(BL808_MBEDTLS_DMA_GCM)
+        if (ret == MBEDTLS_ERR_PLATFORM_HW_ACCEL_FAILED && length != 0) {
+            mbedtls_platform_zeroize(output, length);
+        }
+        mbedtls_platform_zeroize(check_tag, sizeof(check_tag));
+#endif
         return ret;
     }
 
     /* Check tag in "constant-time" */
     diff = mbedtls_ct_memcmp(tag, check_tag, tag_len);
+#if defined(BL808_MBEDTLS_DMA_GCM)
+    mbedtls_platform_zeroize(check_tag, sizeof(check_tag));
+#endif
 
     if (diff != 0) {
         mbedtls_platform_zeroize(output, length);

@@ -130,7 +130,7 @@ proc bl_main_scan(nif: ptr Netif; channels: ptr uint16; count: uint16;
                   address: ptr MacAddr; ssid: ptr MacSsid; mode: uint8; duration: uint32): cint =
   calls.add("scan")
   scanResult
-proc mgmrRaw(): pointer = nil
+const WifiApBeaconInterval = 100'u16
 proc bl_msg_get_channel_nums(): cint = 11
 var lastApChannel: cint
 proc bl_main_apm_start(ssid, password: cstring; channel: cint; hidden: uint8; interval: uint16): cint =
@@ -140,7 +140,6 @@ proc bl_main_apm_start(ssid, password: cstring; channel: cint; hidden: uint8; in
 proc bl_main_apm_stop(): cint =
   calls.add("ap_stop")
   disconnectResult
-const MgmrApBcnIntOff = 0'u
 """
 
 CHECKS = {

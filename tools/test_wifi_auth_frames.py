@@ -7,7 +7,9 @@ from test_wifi_disconnect_tx import FW, procedure
 
 
 def layouts(*names: str) -> str:
-    source = (FW / "layout_types.nim").read_text()
+    source = (FW / "layout_types.nim").read_text().replace(
+        "{.wifiWordLayout.}", "{.packed.}"
+    )
     return "type\n" + "".join(
         "  " + name + source.split("  " + name, 1)[1].split("\n\n  ", 1)[0] + "\n"
         for name in names
@@ -151,7 +153,10 @@ doAssert releases == 1 and failures == 1 and desc.frameLen == 0
 def test_auth_frame_bytes_and_lengths(tmp_path: Path) -> None:
     source = (FW / "scan_station_ap_me.nim").read_text()
     sender = procedure(source, "sm_auth_send")
-    body = sender.split("  # Build auth frame header.\n", 1)[1].split("  let authRawLen", 1)[0]
+    frame_setup = sender.split("  # Build auth frame header.\n", 1)[1]
+    build, last_store, _ = frame_setup.partition("  thd.frameLen = totalLen + 4\n")
+    assert last_store
+    body = build + last_store
     wrapper = r"""
 proc build(authAlgo: uint8; authSeqNum: uint16; challenge: pointer) =
   let authChallenge = challenge
@@ -175,7 +180,9 @@ proc build(authAlgo: uint8; authSeqNum: uint16; challenge: pointer) =
     run_nim(tmp_path, layouts("AuthFixedBodyView", "AuthChallengeBodyView")
             + BODY_PLATFORM
             + procedure((FW / "tx_upper.nim").read_text(), "txu_cntrl_protect_mgmt_frame")
-            + procedure(source, "me_build_authenticate") + wrapper + body + BODY_CHECKS)
+            + procedure(source, "me_build_authenticate")
+            + "\ntype MacDataFrameHeaderView = Header\n"
+            + procedure(source, "copyTxMacHeaderAddresses") + wrapper + body + BODY_CHECKS)
 
 
 def test_shared_auth_rx_uses_transaction_three(tmp_path: Path) -> None:

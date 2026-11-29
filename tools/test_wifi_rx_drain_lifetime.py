@@ -21,8 +21,8 @@ proc invoke(hook: var proc()) =
     hook = nil
     action()
 ''' + code
-    code = code.replace(procedure(code, "rxu_cntrl_frame_handle"), r'''
-proc rxu_cntrl_frame_handle(p: pointer): uint32 =
+    code = code.replace(procedure(code, "rxuDispatchMpdu"), r'''
+proc rxuDispatchMpdu(p: pointer; generation: uint32; sw: ptr RxSwDescView): uint32 =
   let index = ((cast[uint](p) - cast[uint](addr rx_swdesc_tab[0])) div sizeof(RxSwTableDescView).uint).int
   frameMarker = index
   delivered.add(index)

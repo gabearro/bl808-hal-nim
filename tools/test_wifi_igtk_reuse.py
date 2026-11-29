@@ -117,7 +117,7 @@ def test_igtk_reuse(tmp_path: Path, case: str, mode: str) -> None:
 
 def transaction_source() -> str:
     from test_wifi_auth_frames import layouts
-    from test_wifi_station_keys import WRITE_PLATFORM, harness, proc_body
+    from test_wifi_station_keys import WRITE_PLATFORM, harness, key_transaction_source
 
     platform = WRITE_PLATFORM.replace(
         "    index: uint8\n", "    index: uint8\n    groupKeyPtr, defaultKeyPtr: uint32\n"
@@ -153,7 +153,7 @@ proc le32(p: pointer): uint32 =
     code = layouts("KeyReplayCounterView", "VifKeySlotView", "VifMgmtAddKeyParamView")
     code += harness(platform, support, (FW / "key_install_policy.nim").read_text(),
                     procedure(vif, "vifReuseBipKey"), procedure(vif, "vif_mgmt_add_key"),
-                    proc_body((FW / "kernel_mac_channel.nim").read_text(), "mm_sec_machwkey_wr"),
+                    key_transaction_source((FW / "kernel_mac_channel.nim").read_text(), "mm_sec_machwkey_wr"),
                     replay_stubs=False, tx_update_stubs=False)
     return code + r'''
 for incoming in [false, true]:

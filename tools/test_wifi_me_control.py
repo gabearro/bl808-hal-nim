@@ -237,7 +237,7 @@ for hostHeld in [false, true]:
 def test_flush_drops_me_exchange_before_the_ps_transition(tmp_path: Path, mode: str) -> None:
     """ke_flush resets ME before PS, as me_init then mm_init do: meControlReset
     forgets ME's request before it cancels the transition holding it, so ME
-    never points at a request psCancel freed (a later meCancelQueuedPayload
+    never points at a request psCancel freed (a later keCancelQueuedPayload
     would search the queues for that freed address)."""
     run_native(tmp_path, mode, program_source() + DRIVER
                + FLUSH.replace("@RESETS@\n", flush_resets()))

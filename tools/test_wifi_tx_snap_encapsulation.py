@@ -74,13 +74,6 @@ for protocol in [0x80F3'u16, 0x8137, 0xF380, 0x3781, 0x0800, 0x0806, 0x86DD,
 def roundtrip_source() -> str:
     layout = (FW / "layout_types.nim").read_text()
     code = dispatch_source()
-    old = "  LlcSnapHeaderView {.packed.} = object\n    prefix: array[6, uint8]\n    ethertype: uint16\n"
-    assert code.count(old) == 1
-    code = code.replace(old, layouts("LlcSnapHeaderView").removeprefix("type\n"), 1)
-    code = code.replace(procedure(code, "rxSnapIsRfc1042"),
-        procedure(layout, "rxSnapPrefixIs") + procedure(layout, "rxSnapIsRfc1042"), 1)
-    code = code.replace(procedure(code, "rxSnapIsBridgeTunnel"),
-        procedure(layout, "rxSnapIsBridgeTunnel"), 1)
     code += "\ntype TxFrameBuildLayout = object\n  snap: ptr LlcSnapHeaderView\n"
     code += procedure(layout, "txFrameWriteSnap")
     return code + procedure(RX_CHECKS, "setup")

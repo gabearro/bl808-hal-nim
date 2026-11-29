@@ -28,6 +28,8 @@ _Static_assert(offsetof(struct hw_rxhdr, pattern) == 52, "monitor RX flags ABI")
 """.}
 
 when defined(bl808WifiRxPbufInput):
+  var PbufLink {.importc: "PBUF_LINK", header: "<lwip/pbuf.h>", nodecl.}: cint
+
   proc pbuf_take(p: ptr Pbuf; dataptr: pointer; length: uint16): ErrT
     {.importc, cdecl, header: "<lwip/pbuf.h>".}
   proc pbuf_cat(head, tail: ptr Pbuf)

@@ -33,7 +33,7 @@ proc rfPriReplayRxcalRegs() = inc rxcalReplays
     return code + r'''
 proc expectedCalibration(initial: array[43, uint32]): array[43, uint32] =
   result = initial
-  for slot, index in bl808RfTxPowerTableIndex:
+  for slot, index in powerIndices():
     applyExpectedCal(result, 3 + slot * 2, 0x68 + index.int * 8)
   for slot, index in bl808RfBzTargetPowerRecords:
     applyExpectedCal(result, 35 + slot * 2, 0xF8 + index * 8)
@@ -168,7 +168,7 @@ for board in [true, false]:
       rfPriWriteTxPowerTable(scope, {})
       doAssert registerWrites.len == 0 and snapshots == 0
       if scope == rfPowerBz: bl808RfBzTargetPowerRecords[3] = -1
-      else: bl808RfTxPowerTableIndex[12] = -1
+      else: setFixturePowerIndex(12, -1)
       rfPriWriteTxPowerTable(scope, phases)
       doAssert hardware.txPowerCompWords700 == before
       doAssert registerWrites.len == 0 and snapshots == 0

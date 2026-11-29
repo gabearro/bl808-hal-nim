@@ -4,7 +4,8 @@ var ipc_shared_env {.importc, header: "ipc_shared.h".}: uint8
 var ke_env {.importc.}: array[1, uint32]
 var vif_info_tab {.importc.}: array[CfgVirtDevMax.int * VendorVifEntrySize.int, uint8]
 var gBlOpsFuncsStorage {.exportc: "g_bl_ops_funcs".}: BlOpsFuncs
-var wifiMgmr* {.exportc.}: WifiMgmr
+# Each manager handle owns the netif it registers with lwIP.
+var staInterface, apInterface: WifiWlanIface
 var g_wifi_hosal_funcs* {.exportc.}: WifiHosalFuncs
 
 var wifiStarted: bool
@@ -16,7 +17,7 @@ var apRegistered: bool
 var osMutexDepth: uint32
 var osMutexSavedIrq: uint32
 var osTaskNotifications: uint32
-var wifiSchedulerWorkHook: proc() {.cdecl.}
+var wifiSchedulerWorkHook: proc() {.cdecl, raises: [].}
 when defined(radioDiag):
   var wifiCpsNestedWaitPolls, wifiCpsSleepPolls, wifiCpsLegacyPollCalls: uint32
 var osTimerHead: ptr SimpleTimer
@@ -33,13 +34,21 @@ var ipcPollIrqCount: uint32
 var lastStatusCode = -1'i32
 var lastReasonCode = -1'i32
 var sm_state {.importc.}: uint16
+# Keep the diagnostic history and the optional connection cache in separate
+# linker sections so enabling scan reporting alone only retains the history.
 when defined(bl808AllcoreWasmHttp):
   {.pragma: allcoreHttpPsramBss,
-    codegenDecl: "$# $# __attribute__((section(\".psrambss\"), aligned(16), used))".}
+    codegenDecl: "$1 $2 __attribute__((section(\".psrambss.$2\"), aligned(16), used))".}
 else:
-  {.pragma: allcoreHttpPsramBss.}
+  {.pragma: allcoreHttpPsramBss, codegenDecl: "$# $# __attribute__((nocommon))".}
 
-var scanDiag {.allcoreHttpPsramBss.}: array[VendorScanDiagMax, ScanDiagItem]
+when defined(bl808WifiApp):
+  # The application clears PSRAM before starting Wi-Fi. Scan history is
+  # infrequent to read and need not occupy cached OCRAM during playback.
+  var scanDiag {.codegenDecl: "$1 $2 __attribute__((section(\".psrambss.$2\"), aligned(16)))".}:
+    array[VendorScanDiagMax, ScanDiagItem]
+else:
+  var scanDiag {.allcoreHttpPsramBss.}: array[VendorScanDiagMax, ScanDiagItem]
 var scanCache {.allcoreHttpPsramBss.}: array[VendorScanDiagMax, ScanCacheItem]
 var scanCacheFailureUsed {.allcoreHttpPsramBss.}: array[VendorScanDiagMax, uint8]
 var scanCacheFailureCount {.allcoreHttpPsramBss.}: array[VendorScanDiagMax, uint8]

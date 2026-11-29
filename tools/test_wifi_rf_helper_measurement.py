@@ -21,7 +21,7 @@ type RfRegs = object
   channelTuneCtrl26c, baseCtrl1, rxModeDumpReadback224: uint32
 const
   RfMeasureReadyMask = 0x10000000'u32
-  RfRccalWaitLimit = 10000
+  RfMeasureWaitLimit = 10000
 var
   bank: RfRegs
   writes: seq[tuple[reg: pointer, clearMask, setMask: uint32]]
@@ -51,6 +51,7 @@ proc volatileLoad(reg: ptr uint32): uint32 =
         "signedRfAverageMeasurement",
         "rfcPowerMeasureClockHz",
         "rfcPowerMeasureFrequencyWord",
+        "waitRfMeasurementReady",
         "rfc_power_meas",
         "rfc_sg_start",
         "rfc_sg_stop",
@@ -149,7 +150,7 @@ doAssert rfcPowerMeasureFrequencyWord(2, -8_000_000) == 0x0004_0000'u32
 
 bank.measureI620 = 0x0100_0001'u32
 bank.measureQ624 = 0x00FF_FFFE'u32
-readyAfter = RfRccalWaitLimit + 5
+readyAfter = RfMeasureWaitLimit + 5
 var iSample, qSample: int32
 let measuredPower = rfc_power_meas(0, 160_000_000, 7, 9,
   addr iSample, addr qSample)

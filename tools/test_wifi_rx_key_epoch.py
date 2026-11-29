@@ -8,7 +8,7 @@ from test_wifi_auth_frames import layouts
 from test_wifi_disconnect_tx import FW, procedure
 from test_wifi_message_allocation import run_program
 from test_wifi_rx_decapsulation import CHECKS, dispatch_source
-from test_wifi_station_keys import WRITE_PLATFORM, harness, proc_body
+from test_wifi_station_keys import WRITE_PLATFORM, harness, key_transaction_source
 
 
 def source() -> str:
@@ -36,7 +36,9 @@ proc irqSave(): uint32 =
     code += layouts("RxStationIdentity") + r'''
 var
   rxStationIdentities: array[41, RxStationIdentity]
+  rxHarvestKeyRevisions: array[41, uint64]
   rxUploadEpochs: array[41, uint32]
+  rxCapturedChannels: array[41, bool]
   rxVifEpochs: array[MAX_VIFS, uint32]
   stationEpochs: array[STA_INFO_TAB_ENTRIES, uint32]
   rxKeyRevision = 1'u64
@@ -199,7 +201,7 @@ proc noteKeyChange(key: pointer) =
   if invalidateAtBoundary: inc rxVifEpochs[0]
 '''
     code = harness(WRITE_PLATFORM, note,
-                   proc_body((FW / "kernel_mac_channel.nim").read_text(), "mm_sec_machwkey_wr"))
+                   key_transaction_source((FW / "kernel_mac_channel.nim").read_text(), "mm_sec_machwkey_wr"))
     code = code.replace("proc rxKeyChange(key: pointer) = discard\n",
                         "proc rxKeyChange(key: pointer) = noteKeyChange(key)\n", 1)
     checks = r'''

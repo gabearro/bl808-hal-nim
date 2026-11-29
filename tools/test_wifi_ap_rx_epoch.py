@@ -52,8 +52,8 @@ for vif in 0'u8 .. 1:
     doAssert apmVifRunning(vif) and rxVifEpochs[vif] != runningEpoch
     doAssert rxVifEpochs[vif xor 1] == beforeStart[vif xor 1]
 
-# Reserving teardown memory is not yet a stop commitment.
-for failure in 1 .. 6:
+# Reserving the bundled teardown messages is not yet a stop commitment.
+for failure in [1]:
   reset(1, false)
   ke_msg_free(keMsgHdrFromPayload(request))
   vifs[1].state = 1
@@ -61,7 +61,7 @@ for failure in 1 .. 6:
   let p = stopRequest(1)
   let before = rxVifEpochs
   failAt = failure
-  doAssert consumeStop(p) == KeMsgSaved
+  doAssert consumeStop(p) == KeMsgSaved, "stop reserve failure " & $failure
   doAssert rxVifEpochs == before and apmVifRunning(1)
   failAt = 0
   doAssert consumeStop(p) == KeMsgNoFree

@@ -26,8 +26,11 @@ const
   MM_HOST_BYPASSED = 3'u8
   MACHW_STATE_CNTRL_REG = 0x1000'u
   MACHW_BASE = 0x2000'u
-type MmRemoveIfReqPayload = object
-  vifIdx: uint8
+  MACHW_EDCA_AC_BK_REG = MACHW_BASE + 0x200'u
+type
+  MmRemoveIfReqPayload = object
+    vifIdx: uint8
+  VifChannelView = Vif
 var rxl: tuple[processingFlag: uint8]
 var mmEdcaRefresh: tuple[message: pointer]
 proc mmEdcaOwner(): ptr Vif =
@@ -114,7 +117,9 @@ def source() -> str:
     body = (prefix + "  case msgId.int\n  of 24:  # MM_SET_VIF_STATE_REQ" + selected +
             "\n  else: doAssert false\n  # Restore local MM state" + tail)
     code = "proc mm_hw_config_handler*(param: pointer): cint {.exportc, cdecl.}\n" + code
-    code += HARDWARE + mm_config_idle_source() + body
+    code += HARDWARE
+    code += procedure((FW / "kernel_mac_channel.nim").read_text(), "mmProgramEdca")
+    code += mm_config_idle_source() + body
     code += procedure((FW / "power_save.nim").read_text(), "mm_ap_traffic_probe_cfm")
     debug = sorted(set(re.findall(r"\bnimFwDbg\w+", body)))
     return "\n".join(f"var {name}: uint32" for name in debug) + "\n" + code

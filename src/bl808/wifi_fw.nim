@@ -1,4 +1,4 @@
-## BL808 WiFi4 firmware reimplementation (libfirmware.a).
+## Native BL808 WiFi4 MAC/PHY firmware, replacing the vendor firmware archive.
 ##
 ## Replaces the precompiled binary blob with native Nim code.
 ## All 484 exported functions match the original ABI exactly.
@@ -36,11 +36,29 @@
 ##   bugkiller_* -- debug dump
 ##   mac_*      -- MAC utilities (IE find, paid/gid)
 
+when defined(bl808m0) and not defined(bl808WifiPreserveCallSites):
+  # Share identical tails and use libgcc prologues and epilogues.
+  # Blob comparisons can retain the original call sites.
+  {.localPassC: "-Oz -fcrossjumping -msave-restore".}
+
+when defined(bl808WifiLto):
+  from wifi/c_size_options import WifiNimLtoOptions
+  # Optimize standard memory operations in the MAC, including copies emitted
+  # by Nim. Keep the vendor console functions as explicit calls.
+  # The MAC/PHY translation unit grows when GCC inlines additional helpers.
+  # Its explicitly inlined accessors remain eligible for inlining.
+  {.localPassC: WifiNimLtoOptions & " -fno-inline-functions".}
+  {.passL: "-flto -flto-partition=1to1 -fipa-pta -Werror=lto-type-mismatch".}
+
 import mmio, memmap
 import radio_phy
 import wifi/fw_constants
 import wifi/fw_messages
 import wifi/rx_ring_config
+from wifi/tx_airtime_config import WifiTxAdaptiveAirtime
+from mbedtls/build import MbedTlsDmaAes
+when MbedTlsDmaAes:
+  import wifi/wpa_aes
 when defined(bl808WifiSplitTxSlots):
   import wifi/ipc_host as hostIpc
 when defined(radioDiag):
@@ -70,13 +88,15 @@ proc c_memcpy(dst, src: pointer, n: csize_t): pointer
 proc bl808WpaStaConnectResult(callback, params: pointer): cint
   {.importc: "bl808_wpa_sta_connect_result", cdecl.}
 when defined(bl808m0):
-  proc bl808_wifi_backend_signal_work() {.importc, cdecl.}
+  proc bl808_wifi_backend_signal_work() {.importc, cdecl, raises: [].}
 
 
 include wifi/fw/register_constants
+include wifi/fw/message_identity
 include wifi/fw/layout_types
 include wifi/fw/global_state
 include wifi/fw/runtime_helpers
+include wifi/fw/ap_control_reserve
 when defined(bl808m0):
   include wifi/fw/postponed_tx_work
 include wifi/fw/op
@@ -88,6 +108,8 @@ include wifi/fw/rsn_parse
 when defined(bl808WifiApDiscoveryDiag):
   include wifi/fw/ap_probe_trace
 include wifi/fw/kernel_mac_channel
+include wifi/fw/control_requests
+include wifi/fw/bss_requests
 include wifi/fw/channel_home_wake
 include wifi/fw/channel_timer
 include wifi/fw/channel_beacon_request

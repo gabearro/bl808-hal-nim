@@ -16,11 +16,11 @@ proc macIeAt(p: uint): ptr MacIeView = cast[ptr MacIeView](p)
 proc totalLen(ie: ptr MacIeView): uint = ie.len.uint + 2
 template macIePayload(ie: ptr MacIeView): ptr UncheckedArray[uint8] =
   cast[ptr UncheckedArray[uint8]](cast[uint](ie) + 2)
-proc phy_channel_to_freq(band, channel: uint8): uint16 =
-  calls.add((band, channel))
-  if band == 0 and channel in 1'u8 .. 14'u8:
+proc phy_channel_to_freq(band: uint8; channel: cint): uint16 =
+  calls.add((band, channel.uint8))
+  if band == 0 and channel in 1.cint .. 14.cint:
     if channel == 14: 2484'u16 else: 2407'u16 + channel.uint16 * 5
-  elif band == 1 and channel in 1'u8 .. 165'u8:
+  elif band == 1 and channel in 1.cint .. 165.cint:
     5000'u16 + channel.uint16 * 5
   else: 0xFFFF'u16
 proc malloc(n: csize_t): pointer {.importc, header: "<stdlib.h>".}
@@ -152,9 +152,7 @@ def test_csa_uses_linked_five_ghz_converter(tmp_path: Path, mode: str) -> None:
     linked_platform = PLATFORM.replace(
         procedure(PLATFORM, "phy_channel_to_freq"),
         "const PHY_BAND_2G4 = 0'u8\n"
-        + procedure(host_conversion.read_text(), "phy_channel_to_freq")
-        + "proc phy_channel_to_freq(band, channel: uint8): uint16 =\n"
-          "  phy_channel_to_freq(band, channel.cint)\n",
+        + procedure(host_conversion.read_text(), "phy_channel_to_freq"),
         1,
     )
     functions = procedure((FW / "mac_config_debug.nim").read_text(), "mac_ie_find")

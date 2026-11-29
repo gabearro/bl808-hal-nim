@@ -152,7 +152,8 @@ def sa_query_suite(seed: int, steps: int, mutate: bool = False) -> str:
         (body,) = sa_query_response_body(request_id)
         expected = ", ".join(f"{byte}'u8" for byte in body)
         rows.append(f"  ({request_id}'u16, [{expected}]),")
-    return (sa_query_platform() + procedure(scan, "smTrySubmitSaQuery")
+    return (sa_query_platform() + procedure(scan, "copyTxMacHeaderAddresses")
+            + procedure(scan, "smTrySubmitSaQuery")
             + procedure(scan, "sm_send_sa_query") + handler + SA_QUERY_DRIVER
             + f"\necho \"IEEE2012 SA Query seed={seed}\"\nfor row in [\n" + "\n".join(rows) + r'''
 ]:

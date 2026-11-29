@@ -112,7 +112,7 @@ def find_procedure(name: str) -> str:
 
 def sm_handlers() -> list[str]:
     tables = (FW / "dispatch_tables.nim").read_text()
-    block = tables.split("var sm_default_state*", 1)[1].split("\n]\n", 1)[0]
+    block = tables.split("const sm_default_state*", 1)[1].split("\n]\n", 1)[0]
     return sorted(set(re.findall(r"keMsgHandlerAddress\((\w+)\)", block)))
 
 
@@ -251,7 +251,7 @@ def scan_handlers(*tables: str) -> list[str]:
     source = (FW / "dispatch_tables.nim").read_text()
     names = set()
     for table in tables:
-        block = source.split(f"var {table}*", 1)[1].split("\n]\n", 1)[0]
+        block = source.split(f"const {table}*", 1)[1].split("\n]\n", 1)[0]
         names.update(re.findall(r"keMsgHandlerAddress\((\w+)\)", block))
     return sorted(names - {"ke_msg_save", "ke_msg_discard"})
 

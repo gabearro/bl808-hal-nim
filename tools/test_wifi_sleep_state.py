@@ -98,9 +98,9 @@ proc runSleep() =
 
 
 def source() -> str:
-    declaration = "proc bl_sleep_schedule*() {.exportc, cdecl.}\n"
-    return (declaration + PLATFORM
-            + procedure((FW / "platform_bl.nim").read_text(), "bl_sleep_schedule"))
+    body = procedure((FW / "platform_bl.nim").read_text(), "bl_sleep_schedule")
+    declaration = body.splitlines()[0].removesuffix(" =")
+    return declaration + "\n" + PLATFORM + body
 
 
 SLEEP_EVENTS = "@[(1'u32, 0'u32, true), (1'u32, 1'u32, false)]"

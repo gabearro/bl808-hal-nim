@@ -60,6 +60,10 @@ const
   TxdescHostHostIdOff = 4'u
   TxdescHostReadyOff = 8'u
 
+static:
+  doAssert SharedTxdesc0Off mod 4 == 0
+  doAssert SharedTxdescHostSize mod 4 == 0
+
 when defined(bl808WifiSplitTxSlots):
   const
     WifiTxHostSlotCount* {.intdefine.} = 4

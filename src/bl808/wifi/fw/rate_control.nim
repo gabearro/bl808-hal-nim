@@ -25,16 +25,13 @@ proc rc_count_samples(stats: pointer): uint16 =
   let caps = rcRateCapabilities(stats)
   if caps.formatMod > 3 or caps.preambleType > 1 or caps.shortGi > 1:
     return 0
-  var count = (caps.legacyRateMap and 1).int
-  for cckRateBitIndex in 1 .. 3:
-    if (caps.legacyRateMap and (1'u16 shl cckRateBitIndex)) != 0:
-      count += 1 shl (1 - caps.preambleType.int)
-  if caps.formatMod <= 1:
-    for ofdmRateBitIndex in 4 .. 11:
-      count += ((caps.legacyRateMap shr ofdmRateBitIndex) and 1).int
+  let legacy = caps.legacyRateMap
+  let cck = countSetBits((legacy shr 1) and 7) shl (1 - caps.preambleType.int)
+  let other = if caps.formatMod <= 1:
+    countSetBits((legacy shr 4) and 0xFF)
   else:
-    for mcs in 0 .. 7:
-      count += ((caps.mcsBitmaps[0] shr mcs) and 1).int shl caps.shortGi.int
+    countSetBits(caps.mcsBitmaps[0]) shl caps.shortGi.int
+  let count = (legacy and 1).int + cck + other
   min(count, RC_MAX_RATE_ENTRIES).uint16
 
 proc rc_seed_rate_table(stats: pointer): bool =
@@ -64,8 +61,8 @@ proc rc_seed_rate_table(stats: pointer): bool =
       # Keep both endpoints when compacting an exhausted random fill.
       let retained = sampleRateEntryIndex + 1
       rcSetRateConfig(stats, sampleRateEntryIndex, initial)
-      for unused in retained ..< requested:
-        rcSetRateConfig(stats, unused, 0xFFFF'u16)
+      # Only the reserved upper endpoint was written beyond this prefix.
+      rcSetRateConfig(stats, fillEnd, 0xFFFF'u16)
       caps.sampleCount = retained.uint16
       return true
     rcSetRateConfig(stats, sampleRateEntryIndex, randomRate)
@@ -600,11 +597,11 @@ proc rc_get_duration*(rateConfig: uint16): uint32 {.exportc, cdecl.} =
   if (formatMod and 6) == 0:
     if rateIdx < 4:
       let preamble = ((rateConfig shr 10) and 1).int
-      return RcDurationCck[rateIdx * 2 + preamble]
+      return RcDurationCckScaled[rateIdx * 2 + preamble].uint32 * LegacyDurationQuantum
     let ofdmIdx = rateIdx - 4
     if ofdmIdx >= RcDurationNonHt.len:
       return 0
-    return RcDurationNonHt[ofdmIdx]
+    return RcDurationNonHtScaled[ofdmIdx].uint32 * LegacyDurationQuantum
   if formatMod notin [2'u16, 3'u16]:
     return 0
   let bandwidth = ((rateConfig shr 7) and 3).int
@@ -612,7 +609,22 @@ proc rc_get_duration*(rateConfig: uint16): uint32 {.exportc, cdecl.} =
   let durationIdx = rateIdx * 8 + bandwidth * 2 + guardInterval
   if durationIdx >= RcDurationHtAmpdu.len:
     return 0
-  RcDurationHtAmpdu[durationIdx] div (rc_get_nss(rateConfig).uint32 + 1)
+  (RcDurationHtAmpduScaled[durationIdx].uint32 * HtDurationQuantum) div (rc_get_nss(rateConfig).uint32 + 1)
+
+when defined(bl808m0) and defined(bl808WifiSplitTxSlots):
+  proc bl808_wifi_tx_airtime_estimate(staIdx: uint8; frameBytes: uint16): uint32
+      {.exportc, cdecl.} =
+    # Scale the primary policy's roughly 1200-byte reference duration.
+    # Allow for a MAC header and a fixed per-transmission overhead.
+    var durationNs = 0'u32
+    if staIdx < STA_INFO_TAB_ENTRIES.uint8:
+      let policy = staInfoForIdx(staIdx).txPolicy
+      if policy != nil:
+        durationNs = rc_get_duration((txPolicyAt(policy).retryRate[0] and 0x3FFF).uint16)
+    if durationNs == 0:
+      durationNs = RcDurationNonHt[0] # 6 Mb/s when the rate is unknown
+    let referenceUs = (durationNs + 999) div 1000
+    220 + (referenceUs * (frameBytes.uint32 + 36) + 1199) div 1200
 
 proc rc_update_bw_nss_max*(staIdx: uint8, maxBandwidth: uint8, maxNss: uint8) {.exportc, cdecl.} =
   ## Update bandwidth/NSS limits and rebuild automatic-rate samples if needed.

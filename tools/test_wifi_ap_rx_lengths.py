@@ -169,6 +169,7 @@ def test_ap_rx_frame_lengths(tmp_path: Path, mode: str) -> None:
     functions += procedure(scan, "apmSessionCurrent")
     if "proc apmRxFrameFits(" in scan:
         functions += procedure(scan, "apmRxFrameFits")
-    for handler in ["apm_auth_handler", "apm_deauth_handler", "apm_disassoc_handler"]:
+    for handler in ["apm_auth_handler", "apmHandlePeerDisconnect",
+                    "apm_deauth_handler", "apm_disassoc_handler"]:
         functions += procedure(scan, handler)
     run_program(tmp_path, mode, types + PLATFORM + functions + CHECKS)

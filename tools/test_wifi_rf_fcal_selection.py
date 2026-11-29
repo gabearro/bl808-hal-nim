@@ -7,7 +7,7 @@ import pytest
 from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
 from test_wifi_rf_lo_search import lo_source, packed_lo_source
-from test_wifi_rf_power_replay import RF, object_type
+from test_wifi_rf_power_replay import RF, object_type, full_calibration_sequence_source
 
 
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
@@ -119,7 +119,7 @@ for row in 0 ..< 6:
 ''')
 
 
-def lifecycle_source() -> str:
+def lifecycle_source(*, native: bool = False) -> str:
     rf = RF.read_text()
     code = packed_lo_source()
     for name, body in (
@@ -147,7 +147,20 @@ proc replayRfPriCalRegisters() = checkLo()
 proc rfPriReplayWb03Rf70FromTxcalCalWords() = checkLo()
 proc rfPriApplyWb03RxcalTosdacLatch() = checkLo()
 '''
-    return code + procedure(rf, "runRfPriFullCalRestoreBaseline")
+    if native:
+        code = code.replace(
+            "proc rfPriSnapshotStage(tag: uint32) = discard",
+            "proc rfPriSnapshotStage(tag: uint32) = stages.add(tag.int)",
+        )
+        code += r'''
+proc runBl808Roscal() = checkLo(); stages.add(6)
+proc runBl808Rccal() = checkLo(); stages.add(7)
+proc runBl808Txcal() = checkLo(); stages.add(8)
+'''
+    sequence = full_calibration_sequence_source(rf)
+    if native:
+        sequence = sequence.replace("when defined(bl808WifiNativeWlanCalibration):", "when true:")
+    return code + sequence
 
 
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
@@ -163,6 +176,20 @@ for row in 0 ..< 6:
     runRfPriFullCalRestoreBaseline()
     checkLo()
     doAssert stages == @[1, 2, 3, 4, 5]
+''')
+
+
+@pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
+def test_native_full_calibration_keeps_stage_order(tmp_path: Path, mode: str) -> None:
+    native = RF.with_name("rf_bl808_wlan_init.nim").read_text()
+    code = lifecycle_source(native=True) + procedure(native, "runBl808WlanFullCal")
+    run_program(tmp_path, mode, code + r'''
+loSetup(4)
+for i in 0 ..< 21:
+  observedLo[i] = ((0x40 + i) shl 8 or (0x20 + i)).uint16
+runBl808WlanFullCal()
+checkLo()
+doAssert stages == @[0xF310, 0xF311, 6, 0xF312, 7, 0xF313, 8, 0xF300]
 ''')
 
 

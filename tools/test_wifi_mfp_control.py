@@ -19,6 +19,7 @@ type
   Key = object
     replayCounters: array[8, KeyReplayCounterView]
     installed: uint8
+    keyMaterial: array[16, uint8]
   Keys = object
     groupKeyPtr: uint32
   Vif = object
@@ -49,8 +50,10 @@ var
   vifs: array[2, Vif]
   stations: array[7, Sta]
   computedMic: uint64
+  micFailed: bool
   micCalls: int
-  micKey, micFrame: pointer
+  micKey: array[16, uint8]
+  micFrame: pointer
   micLength, micBodyOffset: uint32
 proc vifChannelForIdx(i: uint8): ptr Vif = addr vifs[i]
 proc vifKeyPointers(v: ptr Vif): ptr Keys = addr v.keys
@@ -73,7 +76,7 @@ proc mac_ie_find(p: pointer; length: uint32; id: uint8): pointer =
     at += size
 proc mfp_compute_bip(key, frame: pointer; length, offset: uint32): uint64 =
   inc micCalls
-  micKey = key
+  micKey = cast[ptr array[16, uint8]](key)[]
   micFrame = frame
   micLength = length
   micBodyOffset = offset
@@ -149,8 +152,9 @@ when not declared(rxFrameCurrent):
 """
 
 RX_MIC_MODEL = r"""
-proc mfpComputeRxBip(key, frame: pointer; length, header: uint32;
-                     rx: ptr RxSwDescView; mic: var uint64): bool =
+proc mfpComputeBip(key, frame: pointer; length, header: uint32;
+                  mic: var uint64; rx: ptr RxSwDescView = nil): bool =
+  if micFailed: return false
   mic = mfp_compute_bip(key, frame, length, header)
   true
 """
@@ -255,6 +259,7 @@ for vif in 0'u8 .. 1'u8:
       vifs[vif].keys.groupKeyPtr = 1
       let key = addr vifs[vif].slots[keyId]
       key.installed = 1
+      key.keyMaterial[0] = (vif.uint16 * 6 + keyId).uint8
       key.replayCounters[0].pnLow = (pn and 0xFFFFFFFF'u64).uint32
       key.replayCounters[0].pnHigh = (pn shr 32).uint32
       let previous = key.replayCounters[0]
@@ -271,7 +276,8 @@ for vif in 0'u8 .. 1'u8:
       setMic(mmie, computedMic)
       let validFrame = frame
       doAssert not receive() and upload == 1 and micCalls == 2
-      doAssert micKey == key and micFrame == (addr frame[0]) and micLength == 44 and micBodyOffset == 24
+      doAssert micKey == key.keyMaterial and micFrame == (addr frame[0]) and
+        micLength == 44 and micBodyOffset == 24
       doAssert key.replayCounters[0].pnLow == ((pn + 1) and 0xFFFFFFFF'u64).uint32
       doAssert key.replayCounters[0].pnHigh == ((pn + 1) shr 32).uint32
       doAssert frame == validFrame

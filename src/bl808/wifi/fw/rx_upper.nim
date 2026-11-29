@@ -4,15 +4,27 @@
 
 const RxuMgmtPnTid = 8'u8
 
+static:
+  # The flat key walk has one gap between the two six-slot VIF records.
+  doAssert MAX_VIFS == 2
+  doAssert VIF_ENTRY_SIZE >= 6 * sizeof(VifKeySlotView)
+
 proc rxMgtKeyIndex(key: pointer): int =
   if key == nil: return -1
+  let keyAddr = cast[uint](key)
+  var staKeyAddr = cast[uint](addr sta_info_tab[0]) +
+    offsetof(StaInfoView, keyArea).uint
   for index in 0 ..< STA_INFO_TAB_ENTRIES:
-    if key == cast[pointer](addr staInfoForIdx(index.uint8).keyArea[0]):
-      return index
-  for vifIndex in 0 ..< MAX_VIFS:
-    for slot in 0'u .. 5'u:
-      if key == cast[pointer](vifKeySlot(vifChannelForIdx(vifIndex.uint8), slot)):
-        return STA_INFO_TAB_ENTRIES + vifIndex * 6 + slot.int
+    if keyAddr == staKeyAddr: return index
+    staKeyAddr += STA_ENTRY_SIZE.uint
+  var vifKeyAddr = cast[uint](addr vif_info_tab[0]) +
+    offsetof(VifKeySlotTableOverlay, slots).uint
+  for index in STA_INFO_TAB_ENTRIES ..< STA_INFO_TAB_ENTRIES + MAX_VIFS * 6:
+    if keyAddr == vifKeyAddr: return index
+    vifKeyAddr += sizeof(VifKeySlotView).uint
+    if index == STA_INFO_TAB_ENTRIES + 5:
+      # Move from the end of VIF 0's key slots to VIF 1's first slot.
+      vifKeyAddr += (VIF_ENTRY_SIZE - 6 * sizeof(VifKeySlotView)).uint
   -1
 
 proc rxKeyChange(key: pointer) =
@@ -25,8 +37,7 @@ proc rxKeyChange(key: pointer) =
     rxl_timer_int_handler()
   if rxKeyRevision == high(uint64):
     rxKeyRevision = 1
-    for identity in rxStationIdentities.mitems:
-      identity.keyRevision = 0
+    rxHarvestKeyRevisions = default(typeof(rxHarvestKeyRevisions))
     for changed in rxKeyLastChanged.mitems:
       changed = 1
   else:
@@ -38,10 +49,11 @@ proc rxKeyCurrent(desc, key: pointer): bool =
   defer: irqRestore(saved)
   let descriptor = rxMpduDescIndex(desc)
   let keyIndex = rxMgtKeyIndex(key)
-  if descriptor < 0 or keyIndex < 0 or not rxStationCurrent(desc) or
+  if descriptor < 0 or keyIndex < 0 or
+      not rxIdentityCurrent(rxStationIdentities[descriptor]) or
       cast[ptr VifKeySlotView](key).installed == 0:
     return false
-  let captured = rxStationIdentities[descriptor].keyRevision
+  let captured = rxHarvestKeyRevisions[descriptor]
   captured != 0 and rxKeyLastChanged[keyIndex] <= captured
 
 proc rxMgtReplayReset(key: pointer) =
@@ -230,8 +242,9 @@ proc rxu_cntrl_check_pn*(secKeyPtr: pointer, tid: uint8): cint {.exportc, cdecl.
 
   if hasRxPn == 0:
     # Strict replay check: compare/update the next expected PN per TID.
-    let nextLo = pnLo + 1
-    let nextHi = pnHi + (if nextLo < pnLo: 1'u32 else: 0'u32)
+    let nextPn = ((pnHi.uint64 shl 32) or pnLo.uint64) + 1'u64
+    let nextLo = nextPn.uint32
+    let nextHi = (nextPn shr 32).uint32
     let replayCounter = counter
     let storedHi = replayCounter.pnHigh
     let storedLo = replayCounter.pnLow
@@ -241,13 +254,7 @@ proc rxu_cntrl_check_pn*(secKeyPtr: pointer, tid: uint8): cint {.exportc, cdecl.
     nimFwDbgRxuPnStoredHi = storedHi
     nimFwDbgRxuPnNextLo = nextLo
     nimFwDbgRxuPnNextHi = nextHi
-    var accept = false
-    if storedHi < nextHi:
-      accept = true
-    elif storedHi == nextHi:
-      if storedLo < nextLo:
-        accept = true
-    if not accept:
+    if ((storedHi.uint64 shl 32) or storedLo.uint64) >= nextPn:
       return 0  # replay detected
     # Update stored PN
     replayCounter.pnLow = nextLo
@@ -309,6 +316,15 @@ proc rxu_cntrl_desc_prepare*(swdesc: pointer) {.exportc, cdecl, noinline.} =
   # Mark ready and publish under the same interrupt lock.
   rxMpduDescView(swdesc).descFlag = 3'u8
   co_list_push_back(addr rxuCntrlEnvView().uploadList, cast[ptr CoListHdr](swdesc))
+
+proc rxuPrepareCurrentUpload(desc: pointer; generation: uint32;
+                           header: ptr RxSwDescView): bool {.noinline.} =
+  ## Prepare the upload only while this generation still owns the descriptor.
+  let saved = irqSave()
+  defer: irqRestore(saved)
+  if rxCurrentMpdu(desc, generation) != header: return false
+  rxu_cntrl_desc_prepare(desc)
+  true
 
 proc rxu_mpdu_upload_and_indicate*(param: pointer) {.exportc, cdecl.} =
   ## Upload MPDU to host and send indication (292 bytes in blob).
@@ -372,15 +388,15 @@ proc rxu_mpdu_upload_and_indicate*(param: pointer) {.exportc, cdecl.} =
   # Clear DMA complete flag
   swdesc.bufferOffset = 0
 
-  # Initiate DMA transfer
-  if not rxTransferFrame(param): return
+  if rxTransferFrame(param):
+    discard rxuPrepareCurrentUpload(param, generation, swdesc)
 
-  # Critical section: prepare descriptor under interrupt lock
-  let saved = irqSave()
-  defer: irqRestore(saved)
-  if rxUploadCurrent(param, generation) and rxStationCurrent(param) and
-      rxMpduHeader(param) == swdesc:
-    rxu_cntrl_desc_prepare(param)
+proc rxuRawUploadClaim(desc: pointer; generation: uint32;
+                       header: ptr RxSwDescView): uint32 {.noinline.} =
+  ## A raw upload can fail or replace the descriptor before returning.
+  rxu_mpdu_upload_and_indicate(desc)
+  (rxCurrentMpdu(desc, generation) == header and
+    rxMpduDescView(desc).curDesc != nil).uint32
 
 proc rxuCopyFrameBytes(swdesc: ptr RxSwDescView; offset, length: uint32;
                        destination: pointer): bool =
@@ -452,7 +468,7 @@ proc rxuAmsduValid(swdesc: ptr RxSwDescView; frame: ptr MacDataFrameHeaderView;
     let hasProtocol = length >= sizeof(snap).uint32 and
       rxuCopyFrameBytes(swdesc, offset + sizeof(header).uint32,
                        sizeof(snap).uint32, addr snap) and
-      (rxSnapIsRfc1042(addr snap) or rxSnapIsBridgeTunnel(addr snap))
+      rxSnapKind(addr snap) != rxSnapOther
     if not rxuPortAllows(sta, snap.ethertype, hasProtocol, addr header.da, localAddress):
       return false
     offset += sizeof(header).uint32 + length
@@ -464,30 +480,14 @@ proc rxuAmsduValid(swdesc: ptr RxSwDescView; frame: ptr MacDataFrameHeaderView;
     offset += padding
   false
 
-{.emit: "__attribute__((optimize(\"crossjumping\"))) unsigned long rxu_cntrl_frame_handle(void*);".}
-proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
-  ## Main RX frame dispatch handler (666 instructions in blob).
-  ##
-  ## Classifies IEEE 802.11 frames by type/subtype, extracts MAC header fields
-  ## into rxu_cntrl_env, and dispatches to the appropriate handler.
-  ##
-  ## Returns (via s2): 0 = dropped, 1 = uploaded to host.
-  ##
-  ## Register map: s0=env s1=payload s2=retval s3=param s4=sta_info_tab
-  ##   s5=frameControl s6=staIdx s7=hwFlags/vif_info_tab s8=frameTypeBits
-
+proc rxuDispatchMpdu(param: pointer; generation: uint32;
+                     swdesc: ptr RxSwDescView): uint32 {.noinline.} =
+  ## Dispatch the MPDU the caller just checked, with the generation that owns it.
+  ## Returns 1 when upper RX has taken responsibility for the descriptor.
+  const RxuDiagEnabled = not defined(bl808m0) or
+    defined(bl808WifiPacketSnapshots) or defined(bl808WifiRxCounters)
   let env = rxuCntrlEnvView()
-  if param == nil:
-    return 0
-  let generation = rxUploadGeneration(param)
-  if not rxStationCurrent(param):
-    return 0
-  let swdesc = rxMpduHeader(param)
-  if swdesc == nil:
-    return 0
-  template frameCurrent(): bool =
-    rxUploadCurrent(param, generation) and rxStationCurrent(param) and
-      rxMpduHeader(param) == swdesc
+  template frameCurrent(): bool = rxCurrentMpdu(param, generation) == swdesc
   let hwFlags = swdesc.hwFlags
   nimFwDbgRxuLastHwFlags = hwFlags
   nimFwDbgRxuLastStatus = (hwFlags and 0x1C'u32) shr 2
@@ -503,17 +503,17 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
   block rcfhScope:
     # Check valid-frame bit 0x2000
     if (hwFlags and 0x2000) == 0:
-      inc nimFwDbgRxuDropInvalid
+      when RxuDiagEnabled: inc nimFwDbgRxuDropInvalid
       doReturn()
-    inc nimFwDbgRxuFrameValid
+    when RxuDiagEnabled: inc nimFwDbgRxuFrameValid
 
     # .L137: Frame valid -- begin classification
     if swdesc.bufferChain == nil or swdesc.mpduLengthBytes < 2:
-      inc nimFwDbgRxuDropInvalid
+      when RxuDiagEnabled: inc nimFwDbgRxuDropInvalid
       doReturn()
     let payload = rxFramePayload(swdesc)
     if payload == nil:
-      inc nimFwDbgRxuDropInvalid
+      when RxuDiagEnabled: inc nimFwDbgRxuDropInvalid
       doReturn()
     let frame = macDataFrameAt(payload)
     let frameControl = frame.frameControl
@@ -521,16 +521,16 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
     # callers too, before a malformed header can select the Addr4 path.
     if (frameControl and 3) != 0 or
         ((frameControl and 8) == 0 and (frameControl and 0x0300) != 0):
-      inc nimFwDbgRxuDropInvalid
+      when RxuDiagEnabled: inc nimFwDbgRxuDropInvalid
       doReturn()
-    if (frameControl and 0x00FC'u16) == 0x00B0'u16:
-      inc nimFwDbgRxuAuthSeen
-      nimFwDbgRxuAuthLast0 = hwFlags
-      nimFwDbgRxuAuthLast1 =
-        frameControl.uint32 or (swdesc.mpduLengthBytes.uint32 shl 16)
+    when RxuDiagEnabled:
+      if (frameControl and 0x00FC'u16) == 0x00B0'u16:
+        inc nimFwDbgRxuAuthSeen
+        nimFwDbgRxuAuthLast0 = hwFlags
+        nimFwDbgRxuAuthLast1 =
+          frameControl.uint32 or (swdesc.mpduLengthBytes.uint32 shl 16)
     nimFwTrace2U32("[WIFI-NIMFW] rxu_fc ", hwFlags, frameControl.uint32)
-    if not rxUploadCurrent(param, generation) or not rxStationCurrent(param) or
-        rxMpduHeader(param) != swdesc: doReturn()
+    if not frameCurrent(): doReturn()
 
     # NOTE: The blob does NOT call tcpip_stack_input from rxu_cntrl_frame_handle.
     # The fast-path delivery happens only in rxu_swdesc_upload_evt.
@@ -555,13 +555,13 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
 
     let machdrLen = rxu_cntrl_machdr_len_get(frameControl)
     if machdrLen == 0 or swdesc.mpduLengthBytes < machdrLen.uint16:
-      inc nimFwDbgRxuDropInvalid
+      when RxuDiagEnabled: inc nimFwDbgRxuDropInvalid
       doReturn()
     env.machdrLen = machdrLen
 
     if (frameControl and 0x000C) == 4:
       if (hwFlags and 0x02000000'u32) != 0:
-        inc nimFwDbgRxuDropFtype
+        when RxuDiagEnabled: inc nimFwDbgRxuDropFtype
         doReturn()
       # Control frames have no sequence field or third address.
       env.seqCtrl = 0
@@ -572,10 +572,7 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
       env.sa = default(typeof(env.sa))
       if machdrLen >= 16: rxCopyAddr(addr env.sa, addr frame.addr2)
       if not rxStationCurrent(param): doReturn()
-      rxu_mpdu_upload_and_indicate(param)
-      if rxUploadCurrent(param, generation) and rxStationCurrent(param) and
-          rxMpduHeader(param) == swdesc and rxMpduDescView(param).curDesc != nil:
-        returnValue = 1
+      returnValue = rxuRawUploadClaim(param, generation, swdesc)
       doReturn()
 
     # Store sequence control from the MAC header at env[2]
@@ -599,12 +596,12 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
         0'u16
     if (frameControl and 0x4000) != 0:
       if swdesc.mpduLengthBytes < machdrLen.uint16 + securityHeaderLen:
-        inc nimFwDbgRxuDropInvalid
+        when RxuDiagEnabled: inc nimFwDbgRxuDropInvalid
         doReturn()
     if (frameControl and 0x000C'u16) == 0 and not rxMgmtBodyValid(
         frameControl, payload, machdrLen.uint16 + securityHeaderLen,
         swdesc.mpduLengthBytes):
-      inc nimFwDbgRxuDropInvalid
+      when RxuDiagEnabled: inc nimFwDbgRxuDropInvalid
       doReturn()
     # Unlike the blob's three-bit mask, keep the wire TID for raw uploads.
     # The associated EDCA path only has state for the eight user priorities.
@@ -613,7 +610,7 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
                 (rxQosControl(frame, machdrLen) and 0x0F).uint8
               else: 0'u8
     if associated and env.tid >= 8:
-      inc nimFwDbgRxuDropInvalid
+      when RxuDiagEnabled: inc nimFwDbgRxuDropInvalid
       doReturn()
     when defined(bl808WifiConnectTrace):
       let rxTraceState = ke_state_get(TASK_SM)
@@ -644,23 +641,12 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
     let toDs = (frameControl and 0x0100) != 0
     let fromDs = (frameControl and 0x0200) != 0
 
-    if toDs:
-      # DA from Addr3 (offset 16)
-      rxCopyAddr(addr env.da, addr frame.addr3)
-      if fromDs:
-        # WDS: SA from Addr4 (offset 24)
-        rxCopyAddr(addr env.sa, addr macQos4AddrFrameAt(frame).addr4)
-      else:
-        # ToDS only: SA from Addr2 (offset 10)
-        rxCopyAddr(addr env.sa, addr frame.addr2)
-    elif fromDs:
-      # FromDS only: DA from Addr1 (offset 4), SA from Addr3 (offset 16)
-      rxCopyAddr(addr env.da, addr frame.addr1)
-      rxCopyAddr(addr env.sa, addr frame.addr3)
-    else:
-      # No DS: DA from Addr1 (offset 4), SA from Addr2 (offset 10)
-      rxCopyAddr(addr env.da, addr frame.addr1)
-      rxCopyAddr(addr env.sa, addr frame.addr2)
+    let da = if toDs: addr frame.addr3 else: addr frame.addr1
+    let sa = if not fromDs: addr frame.addr2
+             elif toDs: addr macQos4AddrFrameAt(frame).addr4
+             else: addr frame.addr3
+    rxCopyAddr(addr env.da, da)
+    rxCopyAddr(addr env.sa, sa)
 
     # ================================================================
     # Branch: associated/monitor (hwFlags bit 25, blob `lui 0x2000`) vs unassociated
@@ -669,31 +655,32 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
       # .L148: Associated STA / monitor mode path
       let hwStaIdx = (hwFlags shr 15) and 0x3FF'u32
       if hwStaIdx < 8 or hwStaIdx >= 8 + STA_INFO_TAB_ENTRIES.uint32:
-        inc nimFwDbgRxuDropStaInactive
+        when RxuDiagEnabled: inc nimFwDbgRxuDropStaInactive
         doReturn()
       let staIdx = (hwStaIdx - 8).uint8
       let sta = staInfoForIdx(staIdx)
 
       # Check STA active at sta_entry[42]
       if sta.valid == 0:
-        inc nimFwDbgRxuDropStaInactive
+        when RxuDiagEnabled: inc nimFwDbgRxuDropStaInactive
         when defined(bl808WifiConnectTrace):
           nimFwConnectTrace2U32("[WIFI-CT] rx_drop ", 1, staIdx.uint32)
         doReturn()
 
       let vifIdx = sta.instNbr
       if vifIdx.int >= MAX_VIFS:
-        inc nimFwDbgRxuDropStaInactive
+        when RxuDiagEnabled: inc nimFwDbgRxuDropStaInactive
         doReturn()
       env.hwRxhdr = hwFlags
       let vif = vifChannelForIdx(vifIdx)
       env.vifIdx = vifIdx
       env.staIdx = staIdx
 
-      # AP mode unicast DA -> look up destination STA via MAC HW search
-      if vif.vifType == 2:
-        if (env.da[0] and 1) == 0:
-          env.dstIdx = hal_machw_search_addr(addr env.da[0], 0).uint8
+      # AP mode unicast DA -> look up destination STA via MAC HW search.
+      when not defined(bl808WifiStationOnly):
+        if vif.vifType == 2:
+          if (env.da[0] and 1) == 0:
+            env.dstIdx = hal_machw_search_addr(addr env.da[0], 0).uint8
 
       # Mark HT QoS in status accumulator
       if (frameControl and 0x0300) == 0x0300:
@@ -735,13 +722,13 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
       let frameTypeBits = frameControl and 0x000C
 
       if frameTypeBits != 0 and frameTypeBits != 8:
-        inc nimFwDbgRxuDropFtype
+        when RxuDiagEnabled: inc nimFwDbgRxuDropFtype
         when defined(bl808WifiConnectTrace):
           nimFwConnectTrace2U32("[WIFI-CT] rx_drop ", 2, frameControl.uint32)
         doReturn()
 
       if frameTypeBits == 8:
-        inc nimFwDbgRxuAssocData
+        when RxuDiagEnabled: inc nimFwDbgRxuAssocData
         nimFwDbgRxuDataFc = frameControl.uint32 or (hwFlags and 0xFFFF0000'u32)
         nimFwDbgRxuDataSeq = env.seqCtrl.uint32 or
           (env.tid.uint32 shl 16) or (env.machdrLen.uint32 shl 24)
@@ -751,7 +738,7 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
         # the keepalive timestamp and returns. Previously Nim incorrectly called
         # rxl_frame_release here which double-released the descriptor.
         if (frameControl and 0x0040) != 0:
-          inc nimFwDbgRxuDropNull
+          when RxuDiagEnabled: inc nimFwDbgRxuDropNull
           nimFwDbgRxuDropNullFc = frameControl.uint32 or (hwFlags and 0xFFFF0000'u32)
           nimFwDbgRxuDropNullSeq = env.seqCtrl.uint32 or
             (env.tid.uint32 shl 16) or (env.machdrLen.uint32 shl 24)
@@ -788,39 +775,43 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
         let envSeq = env.seqCtrl
         if (frameControl and 0x0800'u16) != 0:
           if seqCachePtr[] == envSeq:
-            inc nimFwDbgRxuDropDup
+            when RxuDiagEnabled: inc nimFwDbgRxuDropDup
             nimFwDbgRxuDropDupFc = frameControl.uint32 or (hwFlags and 0xFFFF0000'u32)
             nimFwDbgRxuDropDupSeq = envSeq.uint32 or
               (env.tid.uint32 shl 16) or (env.machdrLen.uint32 shl 24)
-            nimFwDbgRecordRxuDupDrop(frame, hwFlags, envSeq, env.tid,
-                                     env.machdrLen, seqCachePtr[],
-                                     swdesc.mpduLengthBytes)
+            when RxuDiagEnabled:
+              nimFwDbgRecordRxuDupDrop(frame, hwFlags, envSeq, env.tid,
+                                       env.machdrLen, seqCachePtr[],
+                                       swdesc.mpduLengthBytes)
             when defined(bl808WifiConnectTrace):
               nimFwConnectTrace2U32("[WIFI-CT] rx_drop ", 5, envSeq.uint32)
             doReturn()
         # .L171: EAPOL detection requires RFC1042 SNAP then EtherType 0x888E.
         let msdu = rxMsduView(frame, env.machdrLen)
         let hasSnapHeader = msduLength >= sizeof(LlcSnapHeaderView).uint32
-        nimFwDbgRxuSnapLo = if hasSnapHeader: rxSnapTraceLo(addr msdu.snap) else: 0
-        nimFwDbgRxuSnapHi = if hasSnapHeader: rxSnapTraceHi(addr msdu.snap) else: 0
-        let hasRfc1042Snap = not isAmsdu and hasSnapHeader and
-          rxSnapIsRfc1042(addr msdu.snap)
+        when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+          nimFwDbgRxuSnapLo = if hasSnapHeader: rxSnapTraceLo(addr msdu.snap) else: 0
+          nimFwDbgRxuSnapHi = if hasSnapHeader: rxSnapTraceHi(addr msdu.snap) else: 0
+        let snapKind = if not isAmsdu and hasSnapHeader: rxSnapKind(addr msdu.snap)
+                       else: rxSnapOther
+        let hasRfc1042Snap = snapKind == rxSnapRfc1042
         let etherType = if hasSnapHeader: msdu.snap.ethertype else: 0'u16
-        if hasRfc1042Snap:
-          inc nimFwDbgRxuAssocSnap
-          case etherType
-          of 0x0008'u16:
-            inc nimFwDbgRxuAssocIp
-            nimFwDbgRxuIpv4Preupload(frame, env.machdrLen, env.tid,
-                                     swdesc.mpduLengthBytes)
-          of 0x0608'u16:
-            inc nimFwDbgRxuAssocArp
-          of 0x8E88'u16:
-            discard
+        when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+          if hasRfc1042Snap:
+            inc nimFwDbgRxuAssocSnap
+            case etherType
+            of 0x0008'u16:
+              inc nimFwDbgRxuAssocIp
+              nimFwDbgRxuIpv4Preupload(frame, env.machdrLen, env.tid,
+                                       swdesc.mpduLengthBytes)
+            of 0x0608'u16:
+              inc nimFwDbgRxuAssocArp
+            of 0x8E88'u16:
+              discard
+            else:
+              inc nimFwDbgRxuAssocOther
           else:
             inc nimFwDbgRxuAssocOther
-        else:
-          inc nimFwDbgRxuAssocOther
         when defined(bl808WifiConnectTrace):
           nimFwConnectTrace2U32("[WIFI-CT] rx_data ",
                                 etherType.uint32 or
@@ -830,8 +821,7 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
                                   (env.machdrLen.uint32 shl 16))
           if not frameCurrent(): doReturn()
         let isEapol = hasRfc1042Snap and etherType == 0x8E88'u16
-        let hasProtocol = not isAmsdu and hasSnapHeader and
-          (hasRfc1042Snap or rxSnapIsBridgeTunnel(addr msdu.snap))
+        let hasProtocol = snapKind != rxSnapOther
         var waitingForPeer = false
         if not isAmsdu and not rxuPortAllows(sta, etherType, hasProtocol,
                                             addr env.da, addr vif.macAddr):
@@ -870,7 +860,7 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
           if not rxKeyCurrent(param, env.secKeyPtr) or not frameCurrent():
             doReturn()
           if not rxuPnFresh(env.secKeyPtr, env.tid):
-            inc nimFwDbgRxuDropPn
+            when RxuDiagEnabled: inc nimFwDbgRxuDropPn
             doReturn()
           let secKeyBase = cast[uint](env.secKeyPtr)
           let secKey = cast[ptr VifKeySlotView](secKeyBase)
@@ -895,12 +885,7 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
           while dataLen > 0 and micPayloadBuffer != nil:
             let micPayloadBase = cast[uint](micPayloadBuffer.frameData)
             var micSegmentStart = micPayloadBase + skipBytes.uint
-            var micSegmentLen = dataLen + skipBytes
-            if micSegmentLen > MAX_DMA_SEG:
-              micSegmentLen = MAX_DMA_SEG
-            micSegmentLen -= skipBytes
-            if micSegmentLen > dataLen:
-              micSegmentLen = dataLen
+            let micSegmentLen = min(dataLen, MAX_DMA_SEG - skipBytes)
             if micSegmentLen > 0:
               me_mic_calc(addr micCtx[0], cast[pointer](micSegmentStart),
                           micSegmentLen.uint32)
@@ -914,42 +899,24 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
 
           me_mic_end(addr micCtx[0])
 
-          # 3. Read received MIC from tail of frame (last 8 bytes)
-          # Walk buffer chain again to find MIC location
-          var micOff: int = frameSize.int - 8  # offset of MIC from frame start
-          if micOff < 0:
-            doReturn()
-          var micBuf = rxFrameBufferChainAt(swdesc.bufferChain)
+          # 3. Read the received MIC, which can straddle two DMA buffers.
+          if frameSize < 8: doReturn()
           var rxMic: array[2, uint32]
-          let rxMicBytes = cast[ptr UncheckedArray[uint8]](addr rxMic[0])
-          var micBytesRead = 0
-          while micBytesRead < 8:
-            if micBuf == nil:
-              assert_rec("rxu_cntrl.c", "rxu_cntrl.c", 852)
-              doReturn()
-            if micOff >= MAX_DMA_SEG:
-              micOff -= MAX_DMA_SEG
-            else:
-              # The vendor copies bytes here: a MIC can span two DMA buffers.
-              let segmentBytes = cast[ptr UncheckedArray[uint8]](micBuf.frameData)
-              let bytesToCopy = min(8 - micBytesRead, MAX_DMA_SEG - micOff)
-              for micByteIndex in 0 ..< bytesToCopy:
-                rxMicBytes[micBytesRead + micByteIndex] = segmentBytes[micOff + micByteIndex]
-              micBytesRead += bytesToCopy
-              micOff = 0
-            if micBytesRead < 8:
-              micBuf = rxFrameBufferChainAt(micBuf.next)
+          if not rxuCopyFrameBytes(swdesc, frameSize.uint32 - 8, 8, addr rxMic[0]):
+            assert_rec("rxu_cntrl.c", "rxu_cntrl.c", 852)
+            doReturn()
 
           # 4. Compare computed MIC with received MIC
           if not rxKeyCurrent(param, env.secKeyPtr) or not frameCurrent():
             doReturn()
           if rxMic[0] != micCtx[0] or rxMic[1] != micCtx[1]:
             if not frameCurrent(): doReturn()
-            if nimFwDbgRxuDhcpMsg(frame, env.machdrLen,
-                                  swdesc.mpduLengthBytes) != 0:
-              nimFwDbgRecordRxuPnAccept(0xE3'u32, frame, hwFlags, envSeq,
-                                        env.tid, env.machdrLen,
-                                        swdesc.mpduLengthBytes)
+            when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+              if nimFwDbgRxuDhcpMsg(frame, env.machdrLen,
+                                    swdesc.mpduLengthBytes) != 0:
+                nimFwDbgRecordRxuPnAccept(0xE3'u32, frame, hwFlags, envSeq,
+                                          env.tid, env.machdrLen,
+                                          swdesc.mpduLengthBytes)
             # Allocation can run recovery; retain only this frame's metadata.
             let failureBssid = staInfoForIdx(env.staIdx).macAddr
             let failurePnLow = env.secInfo0
@@ -984,17 +951,23 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
           if (env.secFlags and 2) != 0:
             if not rxKeyCurrent(param, env.secKeyPtr): doReturn()
             if rxu_cntrl_check_pn(env.secKeyPtr, env.tid) == 0:
-              inc nimFwDbgRxuDropPn
-              nimFwDbgRecordRxuPnDrop(frame, hwFlags, envSeq, env.tid,
-                                      env.machdrLen, swdesc.mpduLengthBytes)
+              when RxuDiagEnabled:
+                inc nimFwDbgRxuDropPn
+                nimFwDbgRecordRxuPnDrop(frame, hwFlags, envSeq, env.tid,
+                                        env.machdrLen, swdesc.mpduLengthBytes)
               when defined(bl808WifiConnectTrace):
                 nimFwConnectTrace2U32("[WIFI-CT] rx_drop ", 6, frameControl.uint32)
               doReturn()
-            if nimFwDbgRxuDhcpMsg(frame, env.machdrLen,
-                                  swdesc.mpduLengthBytes) != 0:
-              nimFwDbgRecordRxuPnAccept(1'u32, frame, hwFlags, envSeq, env.tid,
-                                        env.machdrLen, swdesc.mpduLengthBytes)
-            if not rxKeyCurrent(param, env.secKeyPtr): doReturn()
+            when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+              if nimFwDbgRxuDhcpMsg(frame, env.machdrLen,
+                                    swdesc.mpduLengthBytes) != 0:
+                nimFwDbgRecordRxuPnAccept(1'u32, frame, hwFlags, envSeq, env.tid,
+                                          env.machdrLen, swdesc.mpduLengthBytes)
+            # The replay helper has no callback and this block still owns
+            # the IRQ guard. Diagnostic recording above can reenter, so only
+            # those builds need a second key-identity check here.
+            when RxuDiagEnabled:
+              if not rxKeyCurrent(param, env.secKeyPtr): doReturn()
           if waitingForPeer and not smActivationRetainM1(env.vifIdx, staIdx, env.sa,
               rxMsduPayload(msdu), eapolLength): doReturn()
           seqCachePtr[] = envSeq
@@ -1002,10 +975,12 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
 
         if isEapol:
           if not frameCurrent(): doReturn()
-          inc nimFwDbgRxuAssocEapol
+          when RxuDiagEnabled: inc nimFwDbgRxuAssocEapol
           let vifType = vif.vifType
-          if vifType notin [0'u8, 2'u8]:
-            doReturn()
+          when defined(bl808WifiStationOnly):
+            if vifType != 0'u8: doReturn()
+          else:
+            if vifType notin [0'u8, 2'u8]: doReturn()
           let offset = env.machdrLen.uint32 + sizeof(LlcSnapHeaderView).uint32
           let sourceAddr = env.sa
           let receivedKey = if (env.secFlags and 2) != 0: env.secKeyPtr else: nil
@@ -1016,8 +991,8 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
             if storage != nil:
               freeFn(storage)
           if eapolLength > 1736'u32 - offset:
-            let allocFn = cast[proc(size: uint32): pointer {.cdecl.}](blOpsFunc(184))
-            freeFn = cast[proc(p: pointer) {.cdecl.}](blOpsFunc(188))
+            let allocFn = cast[proc(size: uint32): pointer {.cdecl, raises: [].}](blOpsFunc(184))
+            freeFn = cast[proc(p: pointer) {.cdecl, raises: [].}](blOpsFunc(188))
             if allocFn == nil or freeFn == nil:
               doReturn()
             storage = allocFn(eapolLength)
@@ -1030,15 +1005,22 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
           when defined(bl808WifiConnectTrace):
             nimFwConnectTrace2U32("[WIFI-CT] eapol_rx ",
               staIdx.uint32 or (vifType.uint32 shl 8), eapolLength)
-          if vifType == 0 and not smActivationEapolReady(env.vifIdx, staIdx): doReturn()
+          when defined(bl808WifiStationOnly):
+            if not smActivationEapolReady(env.vifIdx, staIdx): doReturn()
+          else:
+            if vifType == 0 and not smActivationEapolReady(env.vifIdx, staIdx): doReturn()
           if (receivedKey != nil and not rxKeyCurrent(param, receivedKey)) or
               not frameCurrent():
             doReturn()
-          if vifType == 2:
-            apm_handle_eapol_input(staIdx, eapolData, eapolLength)
-          else:
+          when defined(bl808WifiStationOnly):
             sm_handle_eapol_input(staIdx, unsafeAddr sourceAddr[0], eapolData,
                                   eapolLength.uint16)
+          else:
+            if vifType == 2:
+              apm_handle_eapol_input(staIdx, eapolData, eapolLength)
+            else:
+              sm_handle_eapol_input(staIdx, unsafeAddr sourceAddr[0], eapolData,
+                                    eapolLength.uint16)
           doReturn()
 
         # .L174: Build status word for host upload
@@ -1049,47 +1031,41 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
                        currentFrameControlFlags
         swdesc.frameControlFlags = combined
 
-        # .LBB349: Reparse FC for QoS TID/AMSDU bits
-        let finalFrame = macDataFrameAt(rxFramePayload(swdesc))
-        let fcFinal = finalFrame.frameControl
+        # The validated MAC header is still owned by this generation. Reuse
+        # its FC and header length for the host upload flags.
         swdesc.frameControlFlags = swdesc.frameControlFlags and 0xFFFFFF8F'u32
 
-        if (fcFinal and 0x00FC) == 0x0088:
-          let qos = rxQosControl(finalFrame, rxu_cntrl_machdr_len_get(fcFinal))
+        if (frameControl and 0x00FC) == 0x0088:
+          let qos = rxQosControl(frame, machdrLen)
           let tidBits = (qos and 7).uint32 shl 4
           let amsdu = if (qos and 0x80) != 0: 1'u32 else: 0'u32
           swdesc.frameControlFlags = swdesc.frameControlFlags or tidBits or amsdu
 
-        # .L185: LLC/SNAP header check for proper strip length computation.
-        # Blob uses two memcmp calls against 6-byte RFC1042 + bridge-tunnel
-        # headers at .LANCHOR0 and .LANCHOR1.
+        # The earlier MSDU classification already checked the LLC/SNAP bytes.
         let uploadMacHdrLen = env.machdrLen
         var stripLen = uploadMacHdrLen and 0xFE
         # Vendor +0x7fa goes straight to upload: an A-MSDU already contains
         # its own per-subframe addresses and lengths. Strip only the MAC/IV.
         if (swdesc.frameControlFlags and 1) == 0:
-          let msduSnap = rxMsdu(finalFrame, stripLen)
-          let isRfc1042 = hasSnapHeader and rxSnapIsRfc1042(msduSnap)
-          let preserveLlc = isRfc1042 and
-            msduSnap.ethertype in [0x3781'u16, 0xF380'u16] # IPX/AARP, on wire
-          let isBridgeTunnel = hasSnapHeader and rxSnapIsBridgeTunnel(msduSnap)
-
-          if (isRfc1042 and not preserveLlc) or isBridgeTunnel:
+          let useEtherType = snapKind == rxSnapBridgeTunnel or
+            (snapKind == rxSnapRfc1042 and
+             etherType notin [0x3781'u16, 0xF380'u16]) # IPX/AARP
+          if useEtherType:
             stripLen = (stripLen.int - 6).uint8
           else:
             # Retain native LLC payload and prepend an IEEE 802.3 header.
             stripLen = (stripLen.int - 14).uint8
             let lenVal = swdesc.mpduLengthBytes - (uploadMacHdrLen and 0xFE).uint16
-            let frameBytes = rxFrameBytes(finalFrame)
+            let frameBytes = rxFrameBytes(frame)
             frameBytes[(uploadMacHdrLen and 0xFE).int - 2] = (lenVal shr 8).uint8
             frameBytes[(uploadMacHdrLen and 0xFE).int - 1] = (lenVal and 0xFF).uint8
             env.meshFlag = 1
 
-          let ethHdr = rxEthernetRewriteHeader(finalFrame, stripLen)
+          let ethHdr = rxEthernetRewriteHeader(frame, stripLen)
           rxCopyAddr(addr ethHdr.da, addr env.da)
           rxCopyAddr(addr ethHdr.sa, addr env.sa)
-          if (isRfc1042 and not preserveLlc) or isBridgeTunnel:
-            ethHdr.ethertype = msduSnap.ethertype
+          if useEtherType:
+            ethHdr.ethertype = etherType
 
         # Adjust length, set strip info
         swdesc.mpduLengthBytes = swdesc.mpduLengthBytes - stripLen.uint16
@@ -1098,22 +1074,18 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
 
         # DMA transfer MPDU, then prepare descriptor under irq lock
         # Blob order: rxl_mpdu_transfer → csrrci(irq disable) → rxu_cntrl_desc_prepare
-        inc nimFwDbgRxuAssocUploadReady
-        if nimFwDbgRxuDhcpMsg(frame, env.machdrLen,
-                              swdesc.mpduLengthBytes) != 0:
-          nimFwDbgRecordRxuPnAccept(4'u32, frame, hwFlags, envSeq, env.tid,
-                                    env.machdrLen, swdesc.mpduLengthBytes)
+        when RxuDiagEnabled: inc nimFwDbgRxuAssocUploadReady
+        when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+          if nimFwDbgRxuDhcpMsg(frame, env.machdrLen,
+                                swdesc.mpduLengthBytes) != 0:
+            nimFwDbgRecordRxuPnAccept(4'u32, frame, hwFlags, envSeq, env.tid,
+                                      env.machdrLen, swdesc.mpduLengthBytes)
         if not rxTransferFrame(param): doReturn()
-        let savedIrq = irqSave()
-        if rxUploadCurrent(param, generation) and rxStationCurrent(param) and
-            rxMpduHeader(param) == swdesc:
-          rxu_cntrl_desc_prepare(param)
-          returnValue = 1
-        irqRestore(savedIrq)
-        break rcfhScope
+        returnValue = rxuPrepareCurrentUpload(param, generation, swdesc).uint32
+        doReturn()
 
       else:
-        inc nimFwDbgRxuAssocMgmt
+        when RxuDiagEnabled: inc nimFwDbgRxuAssocMgmt
         # frameTypeBits == 0: Management in associated path
         let envSeq = env.seqCtrl
         let rxSeq = staRxSequence(sta)
@@ -1129,12 +1101,15 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
           if (env.secFlags and 2) != 0:
             if not rxKeyCurrent(param, env.secKeyPtr): doReturn()
             if rxu_cntrl_check_pn(env.secKeyPtr, RxuMgmtPnTid) == 0:
-              inc nimFwDbgRxuDropPn
-              nimFwDbgRecordRxuPnDrop(frame, hwFlags, envSeq, env.tid,
-                                      env.machdrLen, swdesc.mpduLengthBytes)
+              when RxuDiagEnabled:
+                inc nimFwDbgRxuDropPn
+                nimFwDbgRecordRxuPnDrop(frame, hwFlags, envSeq, env.tid,
+                                        env.machdrLen, swdesc.mpduLengthBytes)
               doReturn()
-            if not rxKeyCurrent(param, env.secKeyPtr): doReturn()
-          if not frameCurrent(): doReturn()
+            # The replay helper cannot publish a new key or recycle the frame
+            # while the outer IRQ guard is held.
+            when RxuDiagEnabled:
+              if not rxKeyCurrent(param, env.secKeyPtr): doReturn()
 
         # Blob's associated mgmt path (.L158 -> .L163 -> .L234) routes through
         # rxu_mgt_frame_check(param, sta_idx), not the data upload path.
@@ -1189,25 +1164,35 @@ proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
     elif frameTypeBits == 8:
       inc nimFwDbgRxuNonassocData
       # Data addressed to the local AP takes the management response path.
-      let firstVif = vif_mgmt_get_first_ap_inf()
-      if firstVif != nil:
-        let apVif = vifChannelAt(firstVif)
-        if c_memcmp(rxAddrPtr(addr frame.addr1), addr apVif.macAddr[0], 6) == 0:
-          # DA matches our BSSID: forward to AP MLME
-          apm_send_mlme(firstVif, 192, rxAddrPtr(addr frame.addr2), nil, nil, cast[pointer](1))
-          doReturn()
+      when not defined(bl808WifiStationOnly):
+        let firstVif = vif_mgmt_get_first_ap_inf()
+        if firstVif != nil:
+          let apVif = vifChannelAt(firstVif)
+          if c_memcmp(rxAddrPtr(addr frame.addr1), addr apVif.macAddr[0], 6) == 0:
+            # DA matches our BSSID: forward to AP MLME
+            apm_send_mlme(firstVif, 192, rxAddrPtr(addr frame.addr2), nil, nil, cast[pointer](1))
+            doReturn()
       # The vendor's shared fallback uploads the original 802.11 MPDU.
       if not rxStationCurrent(param): doReturn()
-      rxu_mpdu_upload_and_indicate(param)
-      if rxUploadCurrent(param, generation) and rxStationCurrent(param) and
-          rxMpduHeader(param) == swdesc and rxMpduDescView(param).curDesc != nil:
-        returnValue = 1
+      returnValue = rxuRawUploadClaim(param, generation, swdesc)
       doReturn()
 
   # Common tail: single ke_evt_set site (matches blob's shared event tail).
   if env.uploadList.first != nil:
     ke_evt_set(0x00800000'u32)
   return returnValue
+
+proc rxu_cntrl_frame_handle*(param: pointer): uint32 {.exportc, cdecl.} =
+  ## Public entry for callers outside the lower RX queue.
+  if param == nil:
+    return 0
+  let generation = rxUploadGeneration(param)
+  if not rxStationCurrent(param):
+    return 0
+  let swdesc = rxMpduHeader(param)
+  if swdesc == nil:
+    return 0
+  rxuDispatchMpdu(param, generation, swdesc)
 
 {.emit: "__attribute__((optimize(\"crossjumping\"))) void rxu_swdesc_upload_evt(void);".}
 proc rxu_swdesc_upload_evt*() {.exportc, cdecl.} =
@@ -1263,20 +1248,11 @@ proc rxu_swdesc_upload_evt*() {.exportc, cdecl.} =
         desc.descCount == expectedDescCount
     var previousPayload, lastPayload: pointer
     let chainCount = rxPayloadChainBounds(
-      swDesc.bufferChain, previousPayload, lastPayload)
+      chainHead, previousPayload, lastPayload, rxPayloadUpload)
     if chainCount == 0:
       recoveryRequested = true
       outside: assert_rec("rxu_cntrl.c", "rxu_cntrl.c", 2023)
       return
-    var checkedPayload = cast[ptr RxPayloadHwDescView](swDesc.bufferChain)
-    for _ in 0 ..< chainCount.int:
-      if checkedPayload.usedFlag != 0 or
-          not rxPayloadBufferValid(cast[pointer](checkedPayload)):
-        recoveryRequested = true
-        outside: assert_rec("rxu_cntrl.c", "rxu_cntrl.c", 2023)
-        return
-      checkedPayload = cast[ptr RxPayloadHwDescView](checkedPayload.next)
-
     # Validate ownership even when the upload pool is full: a duplicate queued
     # descriptor must not release payloads still owned by the host.
     if not rxStationCurrent(uploadListNode):
@@ -1398,8 +1374,8 @@ proc rxu_swdesc_upload_evt*() {.exportc, cdecl.} =
       else:
         # Legacy non-copy host delivery retains the descriptor.
         let deliveredCount = desc.descCount.uint32
-        let enterFn = cast[proc(): uint32 {.cdecl.}](blOpsFunc(20))
-        let leaveFn = cast[proc(level: uint32) {.cdecl.}](blOpsFunc(24))
+        let enterFn = cast[proc(): uint32 {.cdecl, raises: [].}](blOpsFunc(20))
+        let leaveFn = cast[proc(level: uint32) {.cdecl, raises: [].}](blOpsFunc(24))
         if enterFn == nil or leaveFn == nil:
           outside: assert_rec("rxu_cntrl.c", "RX upload callbacks", 0)
           return

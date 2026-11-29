@@ -34,13 +34,13 @@ type
     cb*: BlTxCallback
     cb_arg* {.importc: "cb_arg".}: pointer
 
+  BlCustomTxCfm {.importc: "struct bl_custom_tx_cfm",
+                  header: "bl_supplicant/bl_wifi_driver.h".} = object
+    cb: BlTxCallback
+    argument {.importc: "cb_arg".}: pointer
+
   BlOpsFuncs {.importc: "bl_ops_funcs_t",
                header: "bl_os_adapter/bl_os_adapter.h".} = object
 
   WifiConfC {.importc: "wifi_conf_t", header: "include/wifi_mgmr_ext.h".} = object
     country_code* {.importc: "country_code".}: array[3, cchar]
-
-  WifiMgmr {.importc: "wifi_mgmr_t", header: "wifi_mgmr.h".} = object
-    country_code* {.importc: "country_code".}: array[3, cchar]
-    channel_nums* {.importc: "channel_nums".}: cint
-    hostname* {.importc: "hostname".}: array[32, cchar]

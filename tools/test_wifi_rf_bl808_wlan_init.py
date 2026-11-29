@@ -9,7 +9,7 @@ from test_wifi_message_allocation import run_program
 from test_wifi_rf_bz_comp import compensation_source
 from test_wifi_rf_channel_entry import rf_procedure, rfc_source
 from test_wifi_rf_init_lifecycle import core_procedure, init_source
-from test_wifi_rf_power_replay import RF
+from test_wifi_rf_power_replay import RF, full_calibration_sequence_source
 
 
 def native_init_source() -> str:
@@ -36,7 +36,7 @@ var fixtureRfConfig = WlRfConfig(xtalfreqHz: WlXtal40M)
 var wlCfgGlobal: pointer = addr fixtureRfConfig
 ''' + RF.with_name("rf_bl808_calibration_owner.nim").read_text() + code[start:]
     start = code.index("proc rf_pri_init(coldInit, mode: uint32)")
-    code = code[:start] + r'''
+    stages_setup = r'''
 proc runRfPriLoFcal() = stages.add(10)
 proc runRfPriLoAcal() = stages.add(11)
 proc runBl808Roscal() = stages.add(12)
@@ -45,7 +45,16 @@ proc runBl808Txcal() =
   stages.add(14)
   wifiBl808WlRmem.calib[0x68] = 0xBD
 proc programBl808TxGainTable() = stages.add(15)
-''' + RF.with_name("rf_bl808_wlan_init.nim").read_text() + code[start:]
+proc runRfPriRoscal() = doAssert false, "legacy ROSCAL in native calibration"
+proc runRfPriRccal() = doAssert false, "legacy RCCAL in native calibration"
+proc runRfPriTxcal() = doAssert false, "legacy TXCAL in native calibration"
+proc runRfPriBzTxcal() = doAssert false, "Bluetooth TXCAL in native calibration"
+proc runRfPriRxcal() = doAssert false, "legacy RXCAL in native calibration"
+'''
+    shared = full_calibration_sequence_source(RF.read_text())
+    code = code[:start] + stages_setup + shared.split("proc runRfPriFullCalRestoreBaseline", 1)[0].replace(
+        "defined(bl808WifiNativeWlanCalibration)", "true"
+    ) + RF.with_name("rf_bl808_wlan_init.nim").read_text() + code[start:]
     for name in ("lp_rf_pri_init", "rf_pri_full_cal"):
         code += core_procedure(RF.read_text(), name)
     start = code.index("proc rf_pri_init(coldInit, mode: uint32)")
@@ -103,18 +112,34 @@ doAssert stages == @[2, 3, 4, 5, 6, 8]
 
 
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
-def test_native_init_leaves_later_synth_pulse_bit_unchanged(tmp_path: Path, mode: str) -> None:
+def test_native_init_preserves_gain_and_synth_write_order(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, native_init_source() + r'''
+const expectedGainWrites = [
+  (0x760, 0xFF000000'u32, 0x00003189'u32),
+  (0x75C, 0xFF000000'u32, 0x0030F495'u32),
+  (0x79C, 0xC00007FF'u32, 0xD037D000'u32),
+  (0x794, 0xC00007FF'u32, 0xD06FF000'u32),
+  (0x78C, 0xC00007FF'u32, 0xD077E000'u32),
+  (0x784, 0xC00007FF'u32, 0x10940000'u32),
+  (0x77C, 0xC00007FF'u32, 0x109C0000'u32),
+  (0x774, 0xC00007FF'u32, 0x11180000'u32),
+  (0x76C, 0xC00007FF'u32, 0x115C0000'u32),
+  (0x764, 0xC00007FF'u32, 0x11FC0000'u32),
+  (0x02C, high(uint32), 0x00000006'u32),
+  (0x02C, high(uint32), 0x00004001'u32),
+  (0x63C, high(uint32), 0x00008080'u32)]
 for seed in [0'u32, 0x20'u32, 0xA5CCB208'u32]:
   initSetup(1)
-  registerStorage[0x2C div 4] = seed
+  for (offset, _, _) in expectedGainWrites:
+    registerStorage[offset div 4] = seed
+  var expected = registerStorage
   mmioWrites.setLen(0)
   finishBl808WlanRfInit()
-  let synth = cast[uint](addr registerStorage[0x2C div 4])
-  var written: seq[uint32]
-  for (address, value) in mmioWrites:
-    if address == synth: written.add(value)
-  doAssert written == @[seed or 0x6'u32, seed or 0x4007'u32]
+  doAssert mmioWrites.len == expectedGainWrites.len
+  for index, (offset, keep, bits) in expectedGainWrites:
+    let word = offset div 4
+    expected[word] = (expected[word] and keep) or bits
+    doAssert mmioWrites[index] == (cast[uint](addr registerStorage[word]), expected[word])
 ''')
 
 
@@ -208,7 +233,7 @@ let registers = registerStorage
 let channels = bl808RfBzChannelPowerComp
 let temperatures = bl808RfBzTempPowerComp
 let index = bl808RfChannelPowerIndex
-let legacyRows = bl808RfTxPowerTable
+let legacyRows = powerRows()
 nativeBank = true
 rfPriWriteTotalPowerComp(1)
 rf_pri_set_channel_lp_pwr_comp(1)
@@ -217,7 +242,7 @@ rf_pri_set_bz_channel_pwr_comp()
 rf_pri_set_bz_temp_comp(60)
 doAssert mmioWrites.len == 0 and registerStorage == registers
 doAssert channels == bl808RfBzChannelPowerComp and temperatures == bl808RfBzTempPowerComp
-doAssert index == bl808RfChannelPowerIndex and legacyRows == bl808RfTxPowerTable
+doAssert index == bl808RfChannelPowerIndex and legacyRows == powerRows()
 doAssert rf_pri_get_txgain_max() == 20 and rf_pri_get_txgain_min() == 10
 doAssert rfc_get_power_level(0, low(int32)) == 0
 

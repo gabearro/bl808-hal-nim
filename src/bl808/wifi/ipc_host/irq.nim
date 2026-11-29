@@ -52,6 +52,8 @@ proc ipcHostTxCfmHandler(env: pointer; scope: ptr IpcHostDispatchScope) =
         # A flushed frame may have skipped primary DONE. Return its credit
         # here, and keep the DMA record through even a reentrant callback.
         let index = ipcHostTxDmaIndex(completion.descriptor)
+        when defined(bl808m0):
+          txAirtimeForget(index)
         discard returnTxHostSlot(index)
         txDmaFree = txDmaFree or (1'u32 shl index)
       else:

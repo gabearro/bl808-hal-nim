@@ -1,5 +1,5 @@
 type
-  RfRegBlock {.packed.} = object
+  RfRegBlock {.wifiWordLayout.} = object
     baseCtrl0: uint32
     baseCtrl1: uint32
     baseCtrlToCalModePadding: array[3, uint32]
@@ -147,7 +147,7 @@ type
     txPowerCompTail7d4: uint32
     txPowerCompTail7d8: uint32
 
-  WifiModemBlock {.packed.} = object
+  WifiModemBlock {.wifiWordLayout.} = object
     versionWord: uint32
     versionToDfeCapsPadding: array[6, uint32]
     versionDfeCaps1c: uint32
@@ -232,23 +232,23 @@ type
     rxGainTableToLowPowerPathPadding: array[482, uint32]
     lowPowerRxPathCtrlC814: uint32
 
-  PhyAgcBlock {.packed.} = object
+  PhyAgcBlock {.wifiWordLayout.} = object
     agcBaseToSharedCopyPadding: array[34, uint32]
     sharedCopyWindow88: uint32
     sharedCopyWindow8c: uint32
     sharedCopyToRfcSettlingPadding: array[6, uint32]
     rfcSettlingTimerA8: uint32
 
-  RfAuxCtrlBlock {.packed.} = object
+  RfAuxCtrlBlock {.wifiWordLayout.} = object
     auxBaseToPathSelectPadding: array[16, uint32]
     rfcAuxPathSelect540: uint32
     rfcAuxPathGate544: uint32
 
-  MacPhyCtrlBlock {.packed.} = object
+  MacPhyCtrlBlock {.wifiWordLayout.} = object
     macPhyBaseToBandwidthCtrlPadding: array[196, uint32]
     channelBandwidthCtrl310: uint32
 
-  CrmPhyClockBlock {.packed.} = object
+  CrmPhyClockBlock {.wifiWordLayout.} = object
     crmPhyBaseToClockSelectPadding: array[2, uint32]
     phyClockSelect8: uint32
     clockSelectToRfMuxPadding: uint32
@@ -256,7 +256,7 @@ type
     lowPowerRfClockGate14: uint32
     modemReset18: uint32
 
-  RfPllBlock {.packed.} = object
+  RfPllBlock {.wifiWordLayout.} = object
     pllBaseToResetPadding: array[4, uint32]
     pllReset10: uint32
     refdivCtrl14: uint32
@@ -269,7 +269,7 @@ type
     enableCtrlToFixedDefaultPadding: array[20, uint32]
     pllFixedDefault84: uint32
 
-  RfDfeInitBlock {.packed.} = object
+  RfDfeInitBlock {.wifiWordLayout.} = object
     dfeInitBaseToHbnCtrlPadding: array[12, uint32]
     hbnCtrl30: uint32
     hbnCtrlToRfFixedCtrlPadding: array[504, uint32]
@@ -280,7 +280,7 @@ type
     dfeTrimToRfFixedDefaultPadding: array[23, uint32]
     dfeRfFixedDefault884: uint32
 
-  BbaAgcBlock {.packed.} = object
+  BbaAgcBlock {.wifiWordLayout.} = object
     bbaBaseToAgcEnablePadding: uint32
     agcCoreEnable004: uint32
     agcEnableToChannelSidebandPadding: array[30, uint32]
@@ -339,7 +339,7 @@ type
     pdCompRampToLowPowerCompPadding: array[8, uint32]
     lowPowerPdCompC864: uint32
 
-  BbaRuntimeState {.packed.} = object
+  BbaRuntimeState {.wifiWordLayout.} = object
     ceLoopScratch0: uint32
     ceLoopScratch4: uint32
     pdRssiState: uint8
@@ -363,7 +363,7 @@ type
     rxFormatWord1ToCarrierOffsetPadding: array[14, uint8]
     carrierFreqOffset: uint16
 
-  RfTxPowerCompTableBlock {.packed.} = object
+  RfTxPowerCompTableBlock {.wifiWordLayout.} = object
     txPowerCompBaseToTablePadding: array[0x700 div 4, uint32]
     txPowerCompWords700: array[43, uint32]
 
@@ -374,17 +374,19 @@ type
     xtalDividerConfig: uint32
     xtalControlCode: uint32
 
-  RfcLpXtalConfig {.packed.} = object
+  RfcLpXtalConfig {.wifiWordLayout.} = object
     xtalCountWindowMin: uint32
     xtalCountWindowMax: uint32
     xtalDividerConfig: uint32
     xtalControlCode: uint32
 
   RfPriTxPowerTableRow = array[9, int16]
+  RfPriTxcalSearchRow = tuple[values: array[4, int32],
+                              powers: array[4, uint32], okMask: uint32]
   RfPriPowerTableScope = enum rfPowerAll, rfPowerWlan, rfPowerBz
   RfPriPowerTablePhase = enum rfPowerFields, rfPowerCalibration
 
-  WlRfConfig {.packed.} = object
+  WlRfConfig {.wifiWordLayout.} = object
     status: uint32
     apiMode: uint8
     enableParamLoadCallback: uint8
@@ -417,12 +419,12 @@ type
   WlCapcodeSetCb = proc(cap0, cap1: uint8) {.cdecl.}
   WlCapcodeGetCb = proc(cap0, cap1: ptr uint8) {.cdecl.}
 
-  WlRfMemoryOverlay {.packed.} = object
+  WlRfMemoryOverlay {.wifiWordLayout.} = object
     config: WlRfConfig
     calib: array[320, uint8]
     env: array[12, uint8]
 
-  WlLowPowerStatusEnv {.packed.} = object
+  WlLowPowerStatusEnv {.wifiWordLayout.} = object
     lastStatusCode: int8
     statusCodeToInactiveCountPadding: uint8
     inactiveUpdateCount: uint16
@@ -431,7 +433,7 @@ type
     statusValid: uint8
     validFlagTailPadding: array[2, uint8]
 
-  PhyEnvView {.packed.} = object
+  PhyEnvView {.wifiWordLayout.} = object
     initCfgWords: array[9, uint32]
     channelBandType: uint16
     primaryFreq: uint16
@@ -440,7 +442,7 @@ type
     txPowerAndFlags: uint16
     txPowerFlagsTailPadding: array[2, uint8]
 
-  WifiAgcMemoryRam {.packed.} = object
+  WifiAgcMemoryRam {.wifiWordLayout.} = object
     memoryWords: array[512, uint32]
 
 static:
@@ -825,8 +827,6 @@ const
   RfRoscalStartMode = 0x00004000'u32
   RfRoscalDoneMode = 0x0000C000'u32
   RfRoscalCodeMask = 0x0000003F'u32
-  RfRoscalIRegMask = 0x00003F00'u32
-  RfRoscalQRegMask = 0x0000003F'u32
   RfRoscalRegisterKeepMask = 0xC0C0C0C0'u32
   RfRccalCapabilityMask = 0x00000400'u32
   RfRccalModeMask = 0x000C0000'u32
@@ -863,16 +863,11 @@ const
   RfTxcalInitialAdcMin = 96'i32
   RfTxcalSearchFreqIq = 0x49'u32
   RfTxcalSearchFreqOsdac = 0x92'u32
-  RfBzTxcalSearchFreqIq = 0x49'u32
-  RfBzTxcalSearchFreqOsdac = 0x92'u32
   RfTxcalOsdacTraceEntries = 8
   RfTxcalSampleTraceEntries = 48
   RfLoChannelCount = 21
   RfFcalWaitLimit = 5000
-  RfRoscalWaitLimit = 10000
-  RfRccalWaitLimit = 10000
-  RfTxcalWaitLimit = 10000
-  RfRxcalWaitLimit = 10000
+  RfMeasureWaitLimit = 10000
   RfConfigChannelWaitLimit = 5000
   RfCalibRccalReplayWordIndex = 2
   RfCalibRf70ReplayLowBandWordIndex = 3
@@ -1216,6 +1211,8 @@ const
     [0'u32, 4'u32, 7'u32, 3'u32, 0x000001D0'u32, 5'u32, 7'u32]
   ]
 
+include rf_bl808_power_rows
+
 template rfRegs(): ptr RfRegBlock =
   cast[ptr RfRegBlock](RfBase)
 
@@ -1252,49 +1249,15 @@ template rfTxPowerCompTableRegs(): ptr RfTxPowerCompTableBlock =
 template wifiAgcMemoryRegs(): ptr WifiAgcMemoryRam =
   cast[ptr WifiAgcMemoryRam](WifiAgcMemoryBase)
 
-proc rfPriReadTxPowerTable(scope: RfPriPowerTableScope): array[43, uint32] =
+proc readRfPriPowerRegisters(scope: RfPriPowerTableScope) =
+  # Preserve the scoped bulk reads before the following radio writes.
   let table = rfTxPowerCompTableRegs()
   if scope != rfPowerBz:
     for index in 0 .. 28:
-      result[index] = volatileLoad(addr table.txPowerCompWords700[index])
+      discard volatileLoad(addr table.txPowerCompWords700[index])
   if scope != rfPowerWlan:
     for index in 34 .. 42:
-      result[index] = volatileLoad(addr table.txPowerCompWords700[index])
-
-proc rfPriPublishTxPowerTable(words: array[43, uint32];
-                             scope: RfPriPowerTableScope;
-                             phase: RfPriPowerTablePhase) =
-  ## Runtime power and TXCAL writers own separate fields of the same words.
-  ## Preserve live unowned bits and the vendor's per-domain store order.
-  let table = rfTxPowerCompTableRegs()
-  template publish(index: int; mask: uint32) =
-    updateReg32(addr table.txPowerCompWords700[index], not mask,
-                words[index] and mask)
-  if scope != rfPowerBz:
-    if phase == rfPowerFields:
-      publish(2, 0x3FFFFFFF'u32)
-      publish(1, 0x00FFFFFF'u32)
-      publish(0, 0x00FFFFFF'u32)
-      for slot in countdown(12, 0):
-        let start = 3 + slot * 2
-        publish(start + 1, 0x0F000000'u32)
-        publish(start, 0xFFFFF800'u32)
-    else:
-      for slot in 0 ..< 13:
-        let start = 3 + slot * 2
-        publish(start, 0x000007FF'u32)
-        publish(start + 1, 0x00FFFFFC'u32)
-  if scope != rfPowerWlan:
-    if phase == rfPowerFields:
-      publish(34, 0x00FFFFFF'u32)
-    for slot in 0 ..< 4:
-      let start = 35 + slot * 2
-      if phase == rfPowerFields:
-        publish(start, 0x3FFFF800'u32)
-        publish(start + 1, 0x0F000000'u32)
-      else:
-        publish(start, 0x000007FF'u32)
-        publish(start + 1, 0x00FFFFFC'u32)
+      discard volatileLoad(addr table.txPowerCompWords700[index])
 
 proc waitRfUs(us: uint32) {.inline.} =
   arch_delay_us(us)
@@ -1325,7 +1288,7 @@ proc wrapPhyAssertErr*(fileOrCond, condOrFile: cstring, line: cint)
 proc nimFwAgcAfterCopyProbe*() {.exportc, cdecl, noinline.} =
   {.emit: "asm volatile(\"nop\" ::: \"memory\");".}
 
-var agcmem* {.exportc: "agcmem".}: array[512, uint32] = [
+const WifiAgcImage: array[512, uint32] = [
   0x20000000'u32, 0x0400000F'u32, 0x3000106F'u32, 0x60000000'u32, 0x04000059'u32, 0x3000000F'u32, 0x5B000000'u32, 0x0400005C'u32,
   0x300030EF'u32, 0x32000000'u32, 0x04000085'u32, 0x20000000'u32, 0x0400000F'u32, 0x2819008F'u32, 0x08000142'u32, 0x98008000'u32,
   0x01000000'u32, 0x0A69C430'u32, 0x0A69D41E'u32, 0x0A799427'u32, 0x0A799C15'u32, 0x38018000'u32, 0x10000821'u32, 0x00200018'u32,
@@ -1390,6 +1353,23 @@ var agcmem* {.exportc: "agcmem".}: array[512, uint32] = [
   0x00000000'u32, 0x00000000'u32, 0x00000000'u32, 0x00000000'u32, 0x00000000'u32, 0x00000000'u32, 0x00000000'u32, 0x00000000'u32,
   0x00000000'u32, 0x00000000'u32, 0x00000000'u32, 0x00000000'u32, 0x00000000'u32, 0x00000000'u32, 0x00000000'u32, 0x00000000'u32,
   0x00000000'u32, 0x00000000'u32, 0x00000000'u32, 0x00000000'u32, 0x00000000'u32, 0x00000000'u32, 0x00000000'u32, 0xC0088D03'u32]
+
+when defined(bl808WifiMutableAgc):
+  var agcmem* {.exportc: "agcmem".}: array[512, uint32] = WifiAgcImage
+elif defined(bl808WifiPreserveCallSites):
+  const agcmem* {.exportc: "agcmem", used.} = WifiAgcImage
+else:
+  const agcmem* = WifiAgcImage
+  const WifiAgcPrefix = block:
+    var prefix: array[350, uint32]
+    for index in 0 ..< prefix.len:
+      prefix[index] = WifiAgcImage[index]
+    for index in prefix.len ..< WifiAgcImage.high:
+      doAssert WifiAgcImage[index] == 0
+    prefix
+
+  when defined(bl808WifiNativeWlanCalibration):
+    include rf_phy_image
 
 var bbaEnv* {.align: 4, exportc: "bba_env".}: BbaRuntimeState
 # Bare-metal startup skips NimMain; this address must be present in .data.
@@ -1472,49 +1452,30 @@ proc bbaRunPowerDetectLoop(rssi: int32)
 
 proc bbaProgramPdGain(gain: uint32) =
   ## Port of librf_bl808.a:bba.c.o bba_set_pd_gain+0x0..0x25c.
+  const profiles: array[4, tuple[slopeHigh, slopeLow, timingLow, timingHigh: uint8]] = [
+    (0xA3'u8, 0xB0'u8, 0xC2'u8, 0xBF'u8),
+    (0xB9'u8, 0xB5'u8, 0xC2'u8, 0xBF'u8),
+    (0xC4'u8, 0xBA'u8, 0xC8'u8, 0xC5'u8),
+    (0xD0'u8, 0xBF'u8, 0xCC'u8, 0xC9'u8)]
+  let gainCode = if gain <= 3: gain else: 0'u32
+  let profile = profiles[gainCode]
   let mdm = wifiModemRegs()
   let bba = bbaAgcRegs()
-  case gain
-  of 2'u32:
-    updateReg32(addr bba.pdGain390, 0xFFFFFFFF'u32, 0x00000100'u32)
-    updateReg32(addr bba.pdGain390, 0xFFFFFDFF'u32, 0'u32)
-    updateReg32(addr bba.pdSlope3c0, 0xFFFF00FF'u32, 0x0000C400'u32)
-    updateReg32(addr bba.pdSlope3c0, 0xFFFFFF00'u32, 0x000000BA'u32)
-    updateReg32(addr mdm.rxGainTimingC044, 0xFFFF00FF'u32, 0x00000400'u32)
-    updateReg32(addr bba.pdComp36c, 0xFFFFFF00'u32, 0x00000014'u32)
-    updateReg32(addr bba.pdTiming3ac, 0xFFFFFF00'u32, 0x000000C8'u32)
-    updateReg32(addr bba.pdTiming3ac, 0xFFF00FFF'u32, 0x000C5000'u32)
-    volatileStore(addr bbaState().pdGainCode, 2'u8)
-  of 1'u32:
-    updateReg32(addr bba.pdGain390, 0xFFFFFEFF'u32, 0'u32)
-    updateReg32(addr bba.pdGain390, 0xFFFFFFFF'u32, 0x00000200'u32)
-    updateReg32(addr bba.pdSlope3c0, 0xFFFF00FF'u32, 0x0000B900'u32)
-    updateReg32(addr bba.pdSlope3c0, 0xFFFFFF00'u32, 0x000000B5'u32)
-    updateReg32(addr bba.pdTiming3ac, 0xFFFFFF00'u32, 0x000000C2'u32)
-    updateReg32(addr bba.pdTiming3ac, 0xFFF00FFF'u32, 0x000BF000'u32)
-    updateReg32(addr mdm.rxGainTimingC044, 0xFFFF00FF'u32, 0x00000600'u32)
-    updateReg32(addr bba.pdComp36c, 0xFFFFFF00'u32, 0x00000014'u32)
-    volatileStore(addr bbaState().pdGainCode, 1'u8)
-  of 3'u32:
-    updateReg32(addr bba.pdGain390, 0xFFFFFFFF'u32, 0x00000100'u32)
-    updateReg32(addr bba.pdGain390, 0xFFFFFFFF'u32, 0x00000200'u32)
-    updateReg32(addr bba.pdSlope3c0, 0xFFFF00FF'u32, 0x0000D000'u32)
-    updateReg32(addr bba.pdSlope3c0, 0xFFFFFF00'u32, 0x000000BF'u32)
-    updateReg32(addr mdm.rxGainTimingC044, 0xFFFF00FF'u32, 0x00000200'u32)
-    updateReg32(addr bba.pdComp36c, 0xFFFFFF00'u32, 0x00000014'u32)
-    updateReg32(addr bba.pdTiming3ac, 0xFFFFFF00'u32, 0x000000CC'u32)
-    updateReg32(addr bba.pdTiming3ac, 0xFFF00FFF'u32, 0x000C9000'u32)
-    volatileStore(addr bbaState().pdGainCode, 3'u8)
-  else:
-    updateReg32(addr bba.pdGain390, 0xFFFFFEFF'u32, 0'u32)
-    updateReg32(addr bba.pdGain390, 0xFFFFFDFF'u32, 0'u32)
-    updateReg32(addr bba.pdSlope3c0, 0xFFFF00FF'u32, 0x0000A300'u32)
-    updateReg32(addr bba.pdSlope3c0, 0xFFFFFF00'u32, 0x000000B0'u32)
-    updateReg32(addr bba.pdTiming3ac, 0xFFFFFF00'u32, 0x000000C2'u32)
-    updateReg32(addr bba.pdTiming3ac, 0xFFF00FFF'u32, 0x000BF000'u32)
-    updateReg32(addr mdm.rxGainTimingC044, 0xFFFF00FF'u32, 0x00000800'u32)
-    updateReg32(addr bba.pdComp36c, 0xFFFFFF00'u32, 0x00000010'u32)
-    volatileStore(addr bbaState().pdGainCode, 0'u8)
+  updateReg32(addr bba.pdGain390, 0xFFFFFEFF'u32, (gainCode shr 1) shl 8)
+  updateReg32(addr bba.pdGain390, 0xFFFFFDFF'u32, (gainCode and 1) shl 9)
+  updateReg32(addr bba.pdSlope3c0, 0xFFFF00FF'u32, profile.slopeHigh.uint32 shl 8)
+  updateReg32(addr bba.pdSlope3c0, 0xFFFFFF00'u32, profile.slopeLow.uint32)
+  template programTiming() =
+    updateReg32(addr bba.pdTiming3ac, 0xFFFFFF00'u32, profile.timingLow.uint32)
+    updateReg32(addr bba.pdTiming3ac, 0xFFF00FFF'u32, profile.timingHigh.uint32 shl 12)
+  # The low-gain profiles program timing before the modem and comparator.
+  if gainCode < 2:
+    programTiming()
+  updateReg32(addr mdm.rxGainTimingC044, 0xFFFF00FF'u32, (8 - gainCode * 2) shl 8)
+  updateReg32(addr bba.pdComp36c, 0xFFFFFF00'u32, if gainCode == 0: 16'u32 else: 20'u32)
+  if gainCode >= 2:
+    programTiming()
+  volatileStore(addr bbaState().pdGainCode, gainCode.uint8)
 
 proc bba_get_pd_gain*(): uint8 {.exportc, cdecl.} =
   ## Port of librf_bl808.a:bba.c.o bba_get_pd_gain+0x0..0xc.
@@ -1923,11 +1884,20 @@ proc copyAgcMemory() =
   nimFwDbgPhyWifiLdpcAbsent = 1'u32
   nimFwDbgPhyAgcSourceFirst = agcmem[0]
   nimFwDbgPhyAgcSourceLast = agcmem[WifiAgcMemoryWords - 1]
-  let src = cast[ptr UncheckedArray[uint32]](addr agcmem[0])
   let dst = wifiAgcMemoryRegs()
-  for agcMemoryWordIndex in 0 ..< WifiAgcMemoryWords:
-    volatileStore(addr dst.memoryWords[agcMemoryWordIndex],
-                  src[agcMemoryWordIndex])
+  when defined(bl808WifiMutableAgc) or defined(bl808WifiPreserveCallSites):
+    let src = cast[ptr UncheckedArray[uint32]](addr agcmem[0])
+    for agcMemoryWordIndex in 0 ..< WifiAgcMemoryWords:
+      volatileStore(addr dst.memoryWords[agcMemoryWordIndex], src[agcMemoryWordIndex])
+  else:
+    when declared(writePackedPhyWords):
+      writePackedPhyWords(addr dst.memoryWords[0], PackedLegacyAgc, WifiAgcPrefix.len)
+    else:
+      for index, word in WifiAgcPrefix:
+        volatileStore(addr dst.memoryWords[index], word)
+    for index in WifiAgcPrefix.len ..< WifiAgcMemoryWords - 1:
+      volatileStore(addr dst.memoryWords[index], 0'u32)
+    volatileStore(addr dst.memoryWords[WifiAgcMemoryWords - 1], WifiAgcImage[^1])
   nimFwDbgPhyAgcDestFirst = volatileLoad(addr dst.memoryWords[0])
   nimFwDbgPhyAgcDestLast =
     volatileLoad(addr dst.memoryWords[WifiAgcMemoryWords - 1])
@@ -2016,110 +1986,116 @@ proc bl808PhyProgramRecoveredRegs() =
   updateReg32(addr mdm.channelTypeCtrl824, 0xFFFEFFFF'u32,
               extractBits(version, 31'u32, 31'u32) shl 16)
 
+include rf_register_program
+
 proc bl808PhyProgramPreAgcRegs() =
   ## Deterministic typed port of librf_bl808.a:phy.c.o phy_init+0x318..0x43c.
   let mdm = wifiModemRegs()
   let bba = bbaAgcRegs()
   let crm = crmPhyClockRegs()
-  updateReg32(addr mdm.preAgcCtrl324, 0xFFC0FFFF'u32, 0x002D0000'u32)
-  updateReg32(addr mdm.preAgcSignal848, 0x00000000'u32, 0x10000000'u32)
-  updateReg32(addr mdm.preAgcSignal844, 0x00000000'u32, 0x10000000'u32)
-  updateReg32(addr mdm.preAgcTiming8d4, 0xFC00FFFF'u32, 0x008C0000'u32)
-  updateReg32(addr mdm.preAgcTiming8d8, 0xFFFFFC00'u32, 0x0000006B'u32)
-  updateReg32(addr mdm.preAgcTiming8d8, 0xFC00FFFF'u32, 0x00890000'u32)
-  updateReg32(addr mdm.preAgcTiming8e0, 0xFFFFFC00'u32, 0x00000032'u32)
-  updateReg32(addr mdm.preAgcTiming8e4, 0x00000000'u32, 0x00740000'u32)
-  updateReg32(addr mdm.preAgcTiming8e0, 0xFC00FFFF'u32, 0x00860000'u32)
-  updateReg32(addr mdm.bandwidth20MGuard814, 0xFFF00FFF'u32, 0x0000A000'u32)
-  updateReg32(addr mdm.preAgcDetect894, 0xFFEFFFFF'u32, 0x00100000'u32)
-  updateReg32(addr mdm.bandwidth20MEnable834, 0xFFFFFFEF'u32, 0x00000000'u32)
-  updateReg32(addr crm.rfClockMux10, 0xF7FFFFFF'u32, 0x08000000'u32)
-  updateReg32(addr bba.macActiveC01c, 0x00000000'u32, 0x000000A0'u32)
-  updateReg32(addr bba.agcCoreCtrl100, 0xFFFF80FF'u32, 0x00005000'u32)
-  updateReg32(addr bba.agcCoreCtrl100, 0xFFFFFF80'u32, 0x00000050'u32)
-  updateReg32(addr bba.agcCoreTableC80c, 0x00FFFFFF'u32, 0xA8000000'u32)
-  updateReg32(addr bba.pdGain390, 0xFFFFEFFF'u32, 0x00001000'u32)
-  updateReg32(addr crm.rfClockMux10, 0xDFFFFFFF'u32, 0x20000000'u32)
+  applyRegisterProgram([cast[uint](mdm), cast[uint](crm), cast[uint](bba)], [
+    registerRmwStep(0, WifiModemBlock, preAgcCtrl324, 0xFFC0FFFF'u32, 0x002D0000'u32),
+    registerRmwStep(0, WifiModemBlock, preAgcSignal848, 0x00000000'u32, 0x10000000'u32),
+    registerRmwStep(0, WifiModemBlock, preAgcSignal844, 0x00000000'u32, 0x10000000'u32),
+    registerRmwStep(0, WifiModemBlock, preAgcTiming8d4, 0xFC00FFFF'u32, 0x008C0000'u32),
+    registerRmwStep(0, WifiModemBlock, preAgcTiming8d8, 0xFFFFFC00'u32, 0x0000006B'u32),
+    registerRmwStep(0, WifiModemBlock, preAgcTiming8d8, 0xFC00FFFF'u32, 0x00890000'u32),
+    registerRmwStep(0, WifiModemBlock, preAgcTiming8e0, 0xFFFFFC00'u32, 0x00000032'u32),
+    registerRmwStep(0, WifiModemBlock, preAgcTiming8e4, 0x00000000'u32, 0x00740000'u32),
+    registerRmwStep(0, WifiModemBlock, preAgcTiming8e0, 0xFC00FFFF'u32, 0x00860000'u32),
+    registerRmwStep(0, WifiModemBlock, bandwidth20MGuard814, 0xFFF00FFF'u32, 0x0000A000'u32),
+    registerRmwStep(0, WifiModemBlock, preAgcDetect894, 0xFFEFFFFF'u32, 0x00100000'u32),
+    registerRmwStep(0, WifiModemBlock, bandwidth20MEnable834, 0xFFFFFFEF'u32, 0x00000000'u32),
+    registerRmwStep(1, CrmPhyClockBlock, rfClockMux10, 0xF7FFFFFF'u32, 0x08000000'u32),
+    registerRmwStep(2, BbaAgcBlock, macActiveC01c, 0x00000000'u32, 0x000000A0'u32),
+    registerRmwStep(2, BbaAgcBlock, agcCoreCtrl100, 0xFFFF80FF'u32, 0x00005000'u32),
+    registerRmwStep(2, BbaAgcBlock, agcCoreCtrl100, 0xFFFFFF80'u32, 0x00000050'u32),
+    registerRmwStep(2, BbaAgcBlock, agcCoreTableC80c, 0x00FFFFFF'u32, 0xA8000000'u32),
+    registerRmwStep(2, BbaAgcBlock, pdGain390, 0xFFFFEFFF'u32, 0x00001000'u32),
+    registerRmwStep(1, CrmPhyClockBlock, rfClockMux10, 0xDFFFFFFF'u32, 0x20000000'u32)])
 
 proc bl808PhyProgramAgcCopyTailRegs() =
   ## phy_init+0x470..0x49c: release AGC copy window and restore clock mux.
   let bba = bbaAgcRegs()
   let crm = crmPhyClockRegs()
-  updateReg32(addr bba.pdGain390, 0xFFFFEFFF'u32, 0x00000000'u32)
-  updateReg32(addr bba.pdGain390, 0xFFFEFFFF'u32, 0x00010000'u32)
-  updateReg32(addr bba.pdGain390, 0xFFFFFBFF'u32, 0x00000000'u32)
-  updateReg32(addr crm.rfClockMux10, 0xDFFFFFFF'u32, 0x00000000'u32)
+  applyRegisterProgram([cast[uint](bba), cast[uint](crm)], [
+    registerRmwStep(0, BbaAgcBlock, pdGain390, 0xFFFFEFFF'u32, 0x00000000'u32),
+    registerRmwStep(0, BbaAgcBlock, pdGain390, 0xFFFEFFFF'u32, 0x00010000'u32),
+    registerRmwStep(0, BbaAgcBlock, pdGain390, 0xFFFFFBFF'u32, 0x00000000'u32),
+    registerRmwStep(1, CrmPhyClockBlock, rfClockMux10, 0xDFFFFFFF'u32, 0x00000000'u32)])
 
 proc bl808PhyProgramAgcCoreRegs() =
   ## Deterministic typed port of librf_bl808.a:phy.c.o phy_init+0x4ba..0x938.
   let bba = bbaAgcRegs()
-  let mdm = wifiModemRegs()
-  updateReg32(addr bba.agcCoreWindow3a4, 0xFFFFFF00'u32, 0x00000000'u32)
-  updateReg32(addr bba.agcCoreWindow3a4, 0xFFFF00FF'u32, 0x00000000'u32)
-  updateReg32(addr bba.agcCoreDetect394, 0xFF00FFFF'u32, 0x00F80000'u32)
-  updateReg32(addr bba.agcCoreDetect398, 0xFFFF00FF'u32, 0x00009E00'u32)
-  updateReg32(addr bba.macActiveB3c4, 0xFFFFFF00'u32, 0x000000CE'u32)
-  updateReg32(addr bba.agcCoreProfile364, 0xE0FFFFFF'u32, 0x08000000'u32)
-  updateReg32(addr bba.agcCoreProfile364, 0xFFC0FFFF'u32, 0x003C0000'u32)
-  updateReg32(addr bba.agcCoreProfile364, 0xFFFFC0FF'u32, 0x00003A00'u32)
-  updateReg32(addr bba.agcCoreProfile364, 0xFFFFFFC0'u32, 0x0000003B'u32)
-  updateReg32(addr bba.macActiveB368, 0xFFC00FFF'u32, 0x00270000'u32)
-  updateReg32(addr bba.macActiveB368, 0xFFFFFC00'u32, 0x00000270'u32)
-  updateReg32(addr bba.pdComp36c, 0xFFFFFF00'u32, 0x00000010'u32)
-  updateReg32(addr bba.pdComp36c, 0xFFFFF8FF'u32, 0x00000500'u32)
-  updateReg32(addr bba.pdComp36c, 0xFF00FFFF'u32, 0x00200000'u32)
-  updateReg32(addr bba.pdComp36c, 0xF8FFFFFF'u32, 0x05000000'u32)
-  updateReg32(addr bba.agcCoreProfile370, 0xFF80FFFF'u32, 0x00580000'u32)
-  updateReg32(addr bba.pdSlope3c0, 0x00FFFFFF'u32, 0x18000000'u32)
-  updateReg32(addr bba.macActiveB3c4, 0xFF00FFFF'u32, 0x00E00000'u32)
-  updateReg32(addr bba.macActiveB3c4, 0x00FFFFFF'u32, 0xDC000000'u32)
-  updateReg32(addr bba.macActiveB3a0, 0xFFFFFF00'u32, 0x0000009D'u32)
-  updateReg32(addr bba.pdSlope3c0, 0xFFFFFF00'u32, 0x000000B0'u32)
-  updateReg32(addr bba.agcCoreStage0B380, 0xFFF03FFF'u32, 0x000F8000'u32)
-  updateReg32(addr bba.agcCoreStage0B380, 0xFC0FFFFF'u32, 0x03700000'u32)
-  updateReg32(addr bba.agcCoreStage0B380, 0x03FFFFFF'u32, 0x04000000'u32)
-  updateReg32(addr bba.agcCoreStage0B380, 0xFFFFDFFF'u32, 0x00000000'u32)
-  updateReg32(addr bba.agcCoreStage0B380, 0xFFFFE3FF'u32, 0x00000400'u32)
-  updateReg32(addr bba.macActiveB384, 0x03FFFFFF'u32, 0xE4000000'u32)
-  updateReg32(addr bba.macActiveB384, 0xFC0FFFFF'u32, 0x03700000'u32)
-  updateReg32(addr bba.macActiveB384, 0xFFF03FFF'u32, 0x00050000'u32)
-  updateReg32(addr bba.macActiveB384, 0xFFFFDFFF'u32, 0x00000000'u32)
-  updateReg32(addr bba.macActiveB384, 0xFFFFE3FF'u32, 0x00000800'u32)
-  updateReg32(addr bba.agcCoreStage2B388, 0x03FFFFFF'u32, 0x3C000000'u32)
-  updateReg32(addr bba.agcCoreStage2B388, 0xFC0FFFFF'u32, 0x01700000'u32)
-  updateReg32(addr bba.agcCoreStage2B388, 0xFFF03FFF'u32, 0x000A8000'u32)
-  updateReg32(addr bba.agcCoreStage2B388, 0xFFFFDFFF'u32, 0x00000000'u32)
-  updateReg32(addr bba.agcCoreStage2B388, 0xFFFFE3FF'u32, 0x00001400'u32)
-  updateReg32(addr bba.macActiveB38c, 0x03FFFFFF'u32, 0x64000000'u32)
-  updateReg32(addr bba.macActiveB38c, 0xFC0FFFFF'u32, 0x03600000'u32)
-  updateReg32(addr bba.macActiveB38c, 0xFFF03FFF'u32, 0x000E0000'u32)
-  updateReg32(addr bba.macActiveB38c, 0xFFFFE3FF'u32, 0x00001400'u32)
-  updateReg32(addr bba.pdCompC830, 0x03FFFFFF'u32, 0xFC000000'u32)
-  updateReg32(addr bba.pdCompC830, 0xFC0FFFFF'u32, 0x00100000'u32)
-  updateReg32(addr bba.pdCompC830, 0xFFF03FFF'u32, 0x000D8000'u32)
-  updateReg32(addr bba.pdCompC830, 0xFFFFE3FF'u32, 0x00001400'u32)
-  updateReg32(addr bba.pdCompRampC838, 0x7FFFFFFF'u32, 0x80000000'u32)
-  updateReg32(addr bba.pdCompRampC838, 0xFFF80000'u32, 0x00000040'u32)
-  updateReg32(addr bba.pdCompRampC83c, 0x7FFFFFFF'u32, 0x80000000'u32)
-  updateReg32(addr bba.pdCompRampC83c, 0xFFF00000'u32, 0x00000040'u32)
-  updateReg32(addr bba.pdCompRampC840, 0x7FFFFFFF'u32, 0x80000000'u32)
-  updateReg32(addr bba.pdCompRampC840, 0xFFC00000'u32, 0x00000036'u32)
-  updateReg32(addr bba.agcCoreEnable004, 0x00000000'u32, 0x00000001'u32)
-  updateReg32(addr bba.pdGain390, 0xFFFFFFFC'u32, 0x00000001'u32)
+  applyAgcFields([
+    agcBbaField(agcCoreWindow3a4, 0xFFFFFF00'u32, 0'u32),
+    agcBbaField(agcCoreWindow3a4, 0xFFFF00FF'u32, 0'u32),
+    agcBbaField(agcCoreDetect394, 0xFF00FFFF'u32, 0xF80000'u32),
+    agcBbaField(agcCoreDetect398, 0xFFFF00FF'u32, 0x9E00'u32),
+    agcBbaField(macActiveB3c4, 0xFFFFFF00'u32, 0xCE'u32),
+    agcBbaField(agcCoreProfile364, 0xE0FFFFFF'u32, 0x8000000'u32),
+    agcBbaField(agcCoreProfile364, 0xFFC0FFFF'u32, 0x3C0000'u32),
+    agcBbaField(agcCoreProfile364, 0xFFFFC0FF'u32, 0x3A00'u32),
+    agcBbaField(agcCoreProfile364, 0xFFFFFFC0'u32, 0x3B'u32),
+    agcBbaField(macActiveB368, 0xFFC00FFF'u32, 0x270000'u32),
+    agcBbaField(macActiveB368, 0xFFFFFC00'u32, 0x270'u32),
+    agcBbaField(pdComp36c, 0xFFFFFF00'u32, 0x10'u32),
+    agcBbaField(pdComp36c, 0xFFFFF8FF'u32, 0x500'u32),
+    agcBbaField(pdComp36c, 0xFF00FFFF'u32, 0x200000'u32),
+    agcBbaField(pdComp36c, 0xF8FFFFFF'u32, 0x5000000'u32),
+    agcBbaField(agcCoreProfile370, 0xFF80FFFF'u32, 0x580000'u32),
+    agcBbaField(pdSlope3c0, 0x00FFFFFF'u32, 0x18000000'u32),
+    agcBbaField(macActiveB3c4, 0xFF00FFFF'u32, 0xE00000'u32),
+    agcBbaField(macActiveB3c4, 0x00FFFFFF'u32, 0xDC000000'u32),
+    agcBbaField(macActiveB3a0, 0xFFFFFF00'u32, 0x9D'u32),
+    agcBbaField(pdSlope3c0, 0xFFFFFF00'u32, 0xB0'u32),
+    agcBbaField(agcCoreStage0B380, 0xFFF03FFF'u32, 0xF8000'u32),
+    agcBbaField(agcCoreStage0B380, 0xFC0FFFFF'u32, 0x3700000'u32),
+    agcBbaField(agcCoreStage0B380, 0x03FFFFFF'u32, 0x4000000'u32),
+    agcBbaField(agcCoreStage0B380, 0xFFFFDFFF'u32, 0'u32),
+    agcBbaField(agcCoreStage0B380, 0xFFFFE3FF'u32, 0x400'u32),
+    agcBbaField(macActiveB384, 0x03FFFFFF'u32, 0xE4000000'u32),
+    agcBbaField(macActiveB384, 0xFC0FFFFF'u32, 0x3700000'u32),
+    agcBbaField(macActiveB384, 0xFFF03FFF'u32, 0x50000'u32),
+    agcBbaField(macActiveB384, 0xFFFFDFFF'u32, 0'u32),
+    agcBbaField(macActiveB384, 0xFFFFE3FF'u32, 0x800'u32),
+    agcBbaField(agcCoreStage2B388, 0x03FFFFFF'u32, 0x3C000000'u32),
+    agcBbaField(agcCoreStage2B388, 0xFC0FFFFF'u32, 0x1700000'u32),
+    agcBbaField(agcCoreStage2B388, 0xFFF03FFF'u32, 0xA8000'u32),
+    agcBbaField(agcCoreStage2B388, 0xFFFFDFFF'u32, 0'u32),
+    agcBbaField(agcCoreStage2B388, 0xFFFFE3FF'u32, 0x1400'u32),
+    agcBbaField(macActiveB38c, 0x03FFFFFF'u32, 0x64000000'u32),
+    agcBbaField(macActiveB38c, 0xFC0FFFFF'u32, 0x3600000'u32),
+    agcBbaField(macActiveB38c, 0xFFF03FFF'u32, 0xE0000'u32),
+    agcBbaField(macActiveB38c, 0xFFFFE3FF'u32, 0x1400'u32),
+    agcBbaField(pdCompC830, 0x03FFFFFF'u32, 0xFC000000'u32),
+    agcBbaField(pdCompC830, 0xFC0FFFFF'u32, 0x100000'u32),
+    agcBbaField(pdCompC830, 0xFFF03FFF'u32, 0xD8000'u32),
+    agcBbaField(pdCompC830, 0xFFFFE3FF'u32, 0x1400'u32),
+    agcBbaField(pdCompRampC838, 0x7FFFFFFF'u32, 0x80000000'u32),
+    agcBbaField(pdCompRampC838, 0xFFF80000'u32, 0x40'u32),
+    agcBbaField(pdCompRampC83c, 0x7FFFFFFF'u32, 0x80000000'u32),
+    agcBbaField(pdCompRampC83c, 0xFFF00000'u32, 0x40'u32),
+    agcBbaField(pdCompRampC840, 0x7FFFFFFF'u32, 0x80000000'u32),
+    agcBbaField(pdCompRampC840, 0xFFC00000'u32, 0x36'u32),
+    agcBbaField(agcCoreEnable004, 0x00000000'u32, 0x1'u32),
+    agcBbaField(pdGain390, 0xFFFFFFFC'u32, 0x1'u32)
+  ])
   updateReg32(addr bba.macActiveB3bc, 0x00000000'u32, 0x001E8480'u32)
-  updateReg32(addr bba.agcCoreTimeout414, 0xFFFFFFFF'u32, 0x00000100'u32)
+  updateReg32(addr bba.agcCoreTimeout414, 0xFFFFFFFF'u32, 0x100'u32)
   volatileStore(addr bba.lowPowerPdCompC864, 0x0000C078'u32)
-  updateReg32(addr bba.pdGain390, 0xFFFFFF0F'u32, 0x00000010'u32)
-  updateReg32(addr bba.lowPowerPdCompC834, 0xFFFFFFFC'u32, 0x00000001'u32)
-  updateReg32(addr bba.agcCoreLowPowerThreshold304,
-              0xFFFF80FF'u32, 0x00004B00'u32)
-  updateReg32(addr mdm.lowPowerRxPathCtrlC814, 0xFFFFFFFC'u32, 0x00000002'u32)
-  updateReg32(addr mdm.lowPowerRxPathCtrlC814, 0xFFFFFFC3'u32, 0x00000008'u32)
-  updateReg32(addr mdm.lowPowerRxPathCtrlC814, 0xFFFFFC3F'u32, 0x00000080'u32)
-  updateReg32(addr mdm.rxGainInitC040, 0xFE0FFFFF'u32, 0x00E00000'u32)
-  updateReg32(addr mdm.rxGainInitC040, 0xFFF07FFF'u32, 0'u32)
-  updateReg32(addr mdm.rxGainTimingC044, 0xFFFF00FF'u32, 0x00000800'u32)
-  updateReg32(addr mdm.rxGainTimingC044, 0xFFFFFF00'u32, 0'u32)
+  applyAgcFields([
+    agcBbaField(pdGain390, 0xFFFFFF0F'u32, 0x10'u32),
+    agcBbaField(lowPowerPdCompC834, 0xFFFFFFFC'u32, 0x1'u32),
+    agcBbaField(agcCoreLowPowerThreshold304, 0xFFFF80FF'u32, 0x4B00'u32),
+    agcModemField(lowPowerRxPathCtrlC814, 0xFFFFFFFC'u32, 0x2'u32),
+    agcModemField(lowPowerRxPathCtrlC814, 0xFFFFFFC3'u32, 0x8'u32),
+    agcModemField(lowPowerRxPathCtrlC814, 0xFFFFFC3F'u32, 0x80'u32),
+    agcModemField(rxGainInitC040, 0xFE0FFFFF'u32, 0xE00000'u32),
+    agcModemField(rxGainInitC040, 0xFFF07FFF'u32, 0'u32),
+    agcModemField(rxGainTimingC044, 0xFFFF00FF'u32, 0x800'u32),
+    agcModemField(rxGainTimingC044, 0xFFFFFF00'u32, 0'u32)
+  ])
 
 var phyRxGainTable* {.exportc: "rxgain".}: array[9, int8] = [
   ## librf_bl808.a:phy.c.o .data.rxgain is writable, nine signed bytes.
@@ -2139,25 +2115,13 @@ proc rc2_config_rxgain*(offset: int32) {.exportc, cdecl.} =
     return
   let narrowedOffset = cast[int8](offset.uint8)
   volatileStore(addr phyRxGainOffsetVsTemperature, narrowedOffset)
-  let mdm = wifiModemRegs()
-  updateReg32(addr mdm.rxGainTable0C080, 0xFFFFFF00'u32,
-              phyRxGainByte(0, narrowedOffset))
-  updateReg32(addr mdm.rxGainTable0C080, 0xFFFF00FF'u32,
-              phyRxGainByte(1, volatileLoad(addr phyRxGainOffsetVsTemperature)) shl 8)
-  updateReg32(addr mdm.rxGainTable0C080, 0xFF00FFFF'u32,
-              phyRxGainByte(2, volatileLoad(addr phyRxGainOffsetVsTemperature)) shl 16)
-  updateReg32(addr mdm.rxGainTable0C080, 0x00FFFFFF'u32,
-              phyRxGainByte(3, volatileLoad(addr phyRxGainOffsetVsTemperature)) shl 24)
-  updateReg32(addr mdm.rxGainTable1C084, 0xFFFFFF00'u32,
-              phyRxGainByte(4, volatileLoad(addr phyRxGainOffsetVsTemperature)))
-  updateReg32(addr mdm.rxGainTable1C084, 0xFFFF00FF'u32,
-              phyRxGainByte(5, volatileLoad(addr phyRxGainOffsetVsTemperature)) shl 8)
-  updateReg32(addr mdm.rxGainTable1C084, 0xFF00FFFF'u32,
-              phyRxGainByte(6, volatileLoad(addr phyRxGainOffsetVsTemperature)) shl 16)
-  updateReg32(addr mdm.rxGainTable1C084, 0x00FFFFFF'u32,
-              phyRxGainByte(7, volatileLoad(addr phyRxGainOffsetVsTemperature)) shl 24)
-  updateReg32(addr mdm.rxGainTable2C088, 0xFFFFFF00'u32,
-              phyRxGainByte(8, volatileLoad(addr phyRxGainOffsetVsTemperature)))
+  let base = cast[uint](addr wifiModemRegs().rxGainTable0C080)
+  for index in 0 ..< 9:
+    let shift = (index and 3) * 8
+    let gainOffset =
+      if index == 0: narrowedOffset else: volatileLoad(addr phyRxGainOffsetVsTemperature)
+    let word = cast[ptr uint32](base + (index.uint and not 3'u))
+    updateReg32(word, not (0xFF'u32 shl shift), phyRxGainByte(index, gainOffset) shl shift)
 
 proc bl808PhyProgramRxTailRegs() =
   ## phy_init+0x942..0x964: final receive-path RF/AGC writes after
@@ -2529,7 +2493,8 @@ proc phy_init*(cfg: pointer) {.exportc, cdecl.} =
 var wlCalGlobal* {.exportc: "wl_cal".}: pointer
 var wlEnvGlobal* {.exportc: "wl_env".}: pointer
 var rfCalibDataGlobal* {.exportc: "rf_calib_data".}: pointer
-var wifiBl808WlRmem {.align: 4.}: WlRfMemoryOverlay
+# The CPU reads this configuration and calibration state before programming RF.
+var wifiBl808WlRmem {.wifiCtrl, align: 4.}: WlRfMemoryOverlay
 var wifiBl808RfInited: uint32
 
 when defined(bl808WifiNativeWlanCalibration):
@@ -2900,9 +2865,10 @@ proc wlLpDefaultInit() =
   let rf = rfRegs()
   let crm = crmPhyClockRegs()
   let aux = rfAuxCtrlRegs()
-  volatileStore(addr rf.modemPathEnable504, 0x002C0000'u32)
-  volatileStore(addr rf.lowPowerModemPathCtrl508, 0x003C0002'u32)
-  volatileStore(addr rf.pdCompLatchCtrl50c, 0x003FFC02'u32)
+  applyRegisterProgram([cast[uint](rf)], [
+    registerStoreStep(0, RfRegBlock, modemPathEnable504, 0x002C0000'u32),
+    registerStoreStep(0, RfRegBlock, lowPowerModemPathCtrl508, 0x003C0002'u32),
+    registerStoreStep(0, RfRegBlock, pdCompLatchCtrl50c, 0x003FFC02'u32)])
   volatileStore(pdsSleepRetainMaskReg(), 0xFFFFFF00'u32)
   volatileStore(addr crm.rfClockMux10, 0'u32)
   volatileStore(addr crm.lowPowerRfClockGate14, 0'u32)
@@ -2942,16 +2908,17 @@ proc wlLpProgramEarlyPhyRegs(xtalIndex: uint32) =
                     calWords[vcoPairTableWordIndex + 7])
     volatileStore(addr rf.vcoPair2484Mhz164, calWords[17])
 
-  updateReg32(addr rf.baseCtrl1, 0xFFFFF7FF'u32, 0'u32)
-  updateReg32(addr rf.channelTuneCtrl26c, not 0x00000008'u32, 0'u32)
-  updateReg32(addr rf.channelTuneStrobe268, 0xFFFF0000'u32, 0x00001040'u32)
-  updateReg32(addr rf.baseCtrl1, not 0'u32, 0x00000002'u32)
-  updateReg32(addr rf.synthCtrl2c, not 0'u32, 0x00000002'u32)
-  updateReg32(addr rf.synthCtrl2c, 0xFFFFBFFF'u32, 0'u32)
-  updateReg32(addr rf.synthCtrl2c, not 0x00000020'u32, 0'u32)
-  updateReg32(addr rf.baseCtrl1, not 0'u32, 0x00000002'u32)
-  updateReg32(addr rf.synthCtrl2c, not 0x00000020'u32, 0'u32)
-  updateReg32(addr rf.scanSynthControl608, 0xDFFFFFFF'u32, 0x20000000'u32)
+  applyRegisterProgram([cast[uint](rf)], [
+    registerRmwStep(0, RfRegBlock, baseCtrl1, 0xFFFFF7FF'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, channelTuneCtrl26c, not 0x00000008'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, channelTuneStrobe268, 0xFFFF0000'u32, 0x00001040'u32),
+    registerRmwStep(0, RfRegBlock, baseCtrl1, not 0'u32, 0x00000002'u32),
+    registerRmwStep(0, RfRegBlock, synthCtrl2c, not 0'u32, 0x00000002'u32),
+    registerRmwStep(0, RfRegBlock, synthCtrl2c, 0xFFFFBFFF'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, synthCtrl2c, not 0x00000020'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, baseCtrl1, not 0'u32, 0x00000002'u32),
+    registerRmwStep(0, RfRegBlock, synthCtrl2c, not 0x00000020'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, scanSynthControl608, 0xDFFFFFFF'u32, 0x20000000'u32)])
 
 proc wlLpApiModeActive(): bool {.inline.} =
   let cfg = cast[ptr WlRfConfig](wlCfgGlobal)
@@ -2988,35 +2955,46 @@ proc wlLpProgramApiModeTuneAndAgcPrep(channelMhz: uint32) =
   let bba = bbaAgcRegs()
   let rf = rfRegs()
   let crm = crmPhyClockRegs()
-  updateReg32(addr mdm.preAgcCtrl324, 0xFFC0FFFF'u32, 0x002D0000'u32)
-  updateReg32(addr crm.rfClockMux10, 0xF7FFFFFF'u32, 0x08000000'u32)
-  volatileStore(addr bba.macActiveC01c, 0x000000A0'u32)
-  updateReg32(addr bba.agcCoreTableC80c, 0x00FFFFFF'u32, 0xA8000000'u32)
-  updateReg32(addr rf.channelTuneGate228, not 0'u32, 0x00000008'u32)
-  updateReg32(addr rf.synthCtrl2c, not 0'u32, 0x00000040'u32)
-  updateReg32(addr rf.synthCtrl2c, not 0'u32, 0x00000200'u32)
-  updateReg32(addr rf.synthCtrl2c, not 0'u32, 0x00000001'u32)
+  applyRegisterProgram([cast[uint](mdm), cast[uint](crm), cast[uint](bba), cast[uint](rf)], [
+    registerRmwStep(0, WifiModemBlock, preAgcCtrl324, 0xFFC0FFFF'u32, 0x002D0000'u32),
+    registerRmwStep(1, CrmPhyClockBlock, rfClockMux10, 0xF7FFFFFF'u32, 0x08000000'u32),
+    registerStoreStep(2, BbaAgcBlock, macActiveC01c, 0x000000A0'u32),
+    registerRmwStep(2, BbaAgcBlock, agcCoreTableC80c, 0x00FFFFFF'u32, 0xA8000000'u32),
+    registerRmwStep(3, RfRegBlock, channelTuneGate228, not 0'u32, 0x00000008'u32),
+    registerRmwStep(3, RfRegBlock, synthCtrl2c, not 0'u32, 0x00000040'u32),
+    registerRmwStep(3, RfRegBlock, synthCtrl2c, not 0'u32, 0x00000200'u32),
+    registerRmwStep(3, RfRegBlock, synthCtrl2c, not 0'u32, 0x00000001'u32)])
   updateReg32(addr rf.channelFreqMhz264, 0xFFFFF000'u32,
               channelMhz and 0x00000FFF'u32)
-  updateReg32(addr rf.channelTuneStrobe268, 0xFFFDFFFF'u32, 0x00020000'u32)
-  updateReg32(addr rf.channelTuneStrobe268, 0xFFFDFFFF'u32, 0'u32)
-  updateReg32(addr rf.baseCtrl1, not 0'u32, 0x00000002'u32)
+  applyRegisterProgram([cast[uint](rf)], [
+    registerRmwStep(0, RfRegBlock, channelTuneStrobe268, 0xFFFDFFFF'u32, 0x00020000'u32),
+    registerRmwStep(0, RfRegBlock, channelTuneStrobe268, 0xFFFDFFFF'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, baseCtrl1, not 0'u32, 0x00000002'u32)])
   waitRfUs(1'u32)
   updateReg32(addr rf.channelTuneCtrl26c, not 0x00000007'u32, 0x00000001'u32)
   waitRfUs(1'u32)
   updateReg32(addr rf.channelTuneCtrl26c, not 0'u32, 0x00000008'u32)
   waitRfUs(1'u32)
-  updateReg32(addr rf.channelTuneCtrl26c, not 0x00000007'u32, 0x00000002'u32)
-  updateReg32(addr bba.pdGain390, 0xFFFFEFFF'u32, 0x00001000'u32)
-  updateReg32(addr crm.rfClockMux10, 0xDFFFFFFF'u32, 0x20000000'u32)
+  applyRegisterProgram([cast[uint](rf), cast[uint](bba), cast[uint](crm)], [
+    registerRmwStep(0, RfRegBlock, channelTuneCtrl26c, not 0x00000007'u32, 0x00000002'u32),
+    registerRmwStep(1, BbaAgcBlock, pdGain390, 0xFFFFEFFF'u32, 0x00001000'u32),
+    registerRmwStep(2, CrmPhyClockBlock, rfClockMux10, 0xDFFFFFFF'u32, 0x20000000'u32)])
 
 proc wlLpCopyAgcMemoryAndReleaseGate() =
   ## Port of librf_bl808.a:lp_phy.c.o lp_phy_init+0x364..0x3a6.
   ## Low power copies 0x3c0 bytes, not the normal PHY's 0x800-byte window.
-  static: doAssert agcmem.len >= 240
   let dst = wifiAgcMemoryRegs()
-  for wordIndex in 0 ..< 240:
-    volatileStore(addr dst.memoryWords[wordIndex], agcmem[wordIndex])
+  when declared(writePackedPhyWords):
+    static: doAssert WifiAgcPrefix.len >= 240
+    writePackedPhyWords(addr dst.memoryWords[0], PackedLegacyAgc, 240)
+  else:
+    when defined(bl808WifiMutableAgc) or defined(bl808WifiPreserveCallSites):
+      template image: untyped = agcmem
+    else:
+      template image: untyped = WifiAgcPrefix
+    static: doAssert image.len >= 240
+    for wordIndex in 0 ..< 240:
+      volatileStore(addr dst.memoryWords[wordIndex], image[wordIndex])
   let bba = bbaAgcRegs()
   let crm = crmPhyClockRegs()
   updateReg32(addr crm.rfClockMux10, 0xDFFFFFFF'u32, 0'u32)
@@ -3026,61 +3004,64 @@ proc wlLpProgramAgcCoreRegs() =
   ## Port of librf_bl808.a:lp_phy.c.o lp_phy_init+0x3a6..0x774.
   ## Low-power thresholds and stage fields differ from normal phy_init.
   let bba = bbaAgcRegs()
-  updateReg32(addr bba.agcCoreWindow3a4, 0xFFFFFF00'u32, 0'u32)
-  updateReg32(addr bba.agcCoreWindow3a4, 0xFFFF00FF'u32, 0'u32)
-  updateReg32(addr bba.agcCoreDetect394, 0xFF00FFFF'u32, 0x00F80000'u32)
-  updateReg32(addr bba.agcCoreDetect398, 0xFFFF00FF'u32, 0x00009E00'u32)
-  updateReg32(addr bba.macActiveB3c4, 0xFFFFFF00'u32, 0x000000CE'u32)
-  updateReg32(addr bba.agcCoreProfile364, 0xE0FFFFFF'u32, 0x08000000'u32)
-  updateReg32(addr bba.agcCoreProfile364, 0xFFC0FFFF'u32, 0x003C0000'u32)
-  updateReg32(addr bba.agcCoreProfile364, 0xFFFFC0FF'u32, 0x00003A00'u32)
-  updateReg32(addr bba.agcCoreProfile364, 0xFFFFFFC0'u32, 0x0000003B'u32)
-  updateReg32(addr bba.macActiveB368, 0xFFC00FFF'u32, 0x00270000'u32)
-  updateReg32(addr bba.macActiveB368, 0xFFFFFC00'u32, 0x00000270'u32)
-  updateReg32(addr bba.pdComp36c, 0xFFFFFF00'u32, 0x00000010'u32)
-  updateReg32(addr bba.pdComp36c, 0xFFFFF8FF'u32, 0x00000500'u32)
-  updateReg32(addr bba.pdComp36c, 0xFF00FFFF'u32, 0x00200000'u32)
-  updateReg32(addr bba.pdComp36c, 0xF8FFFFFF'u32, 0x05000000'u32)
-  updateReg32(addr bba.agcCoreProfile370, 0xFF80FFFF'u32, 0x00580000'u32)
-  updateReg32(addr bba.pdSlope3c0, 0x00FFFFFF'u32, 0x18000000'u32)
-  updateReg32(addr bba.macActiveB3c4, 0xFF00FFFF'u32, 0x00E00000'u32)
-  updateReg32(addr bba.macActiveB3c4, 0x00FFFFFF'u32, 0xDC000000'u32)
-  updateReg32(addr bba.macActiveB3a0, 0xFFFFFF00'u32, 0x0000009D'u32)
-  updateReg32(addr bba.pdSlope3c0, 0xFFFFFF00'u32, 0x000000B0'u32)
-  updateReg32(addr bba.pdSlope3c0, 0xFFFF00FF'u32, 0x0000A300'u32)
-  updateReg32(addr bba.agcCoreStage0B380, 0xFFF03FFF'u32, 0x000F8000'u32)
-  updateReg32(addr bba.agcCoreStage0B380, 0xFC0FFFFF'u32, 0x03700000'u32)
-  updateReg32(addr bba.agcCoreStage0B380, 0x03FFFFFF'u32, 0x04000000'u32)
-  updateReg32(addr bba.agcCoreStage0B380, 0xFFFFDFFF'u32, 0'u32)
-  updateReg32(addr bba.agcCoreStage0B380, 0xFFFFE3FF'u32, 0x00000400'u32)
-  updateReg32(addr bba.macActiveB384, 0x03FFFFFF'u32, 0xE4000000'u32)
-  updateReg32(addr bba.macActiveB384, 0xFC0FFFFF'u32, 0x03700000'u32)
-  updateReg32(addr bba.macActiveB384, 0xFFF03FFF'u32, 0x00050000'u32)
-  updateReg32(addr bba.macActiveB384, 0xFFFFDFFF'u32, 0'u32)
-  updateReg32(addr bba.macActiveB384, 0xFFFFE3FF'u32, 0x00000800'u32)
-  updateReg32(addr bba.agcCoreStage2B388, 0x03FFFFFF'u32, 0x3C000000'u32)
-  updateReg32(addr bba.agcCoreStage2B388, 0xFC0FFFFF'u32, 0x01700000'u32)
-  updateReg32(addr bba.agcCoreStage2B388, 0xFFF03FFF'u32, 0x00004000'u32)
-  updateReg32(addr bba.agcCoreStage2B388, 0xFFFFE3FF'u32, 0x00000400'u32)
-  updateReg32(addr bba.agcCoreStage2B388, 0xFFFFDFFF'u32, 0'u32)
-  updateReg32(addr bba.macActiveB38c, 0x03FFFFFF'u32, 0x64000000'u32)
-  updateReg32(addr bba.macActiveB38c, 0xFC0FFFFF'u32, 0x01800000'u32)
-  updateReg32(addr bba.macActiveB38c, 0xFFF03FFF'u32, 0'u32)
-  updateReg32(addr bba.macActiveB38c, 0xFFFFE3FF'u32, 0x00000800'u32)
-  updateReg32(addr bba.pdCompC830, 0x03FFFFFF'u32, 0xFC000000'u32)
-  updateReg32(addr bba.pdCompC830, 0xFC0FFFFF'u32, 0x00100000'u32)
-  updateReg32(addr bba.pdCompC830, 0xFFF03FFF'u32, 0x000D8000'u32)
-  updateReg32(addr bba.pdCompC830, 0xFFFFE3FF'u32, 0x00001400'u32)
-  updateReg32(addr bba.pdCompRampC838, 0x7FFFFFFF'u32, 0x80000000'u32)
-  updateReg32(addr bba.pdCompRampC838, 0xFFF80000'u32, 0x00000040'u32)
-  updateReg32(addr bba.pdCompRampC83c, 0x7FFFFFFF'u32, 0x80000000'u32)
-  updateReg32(addr bba.pdCompRampC83c, 0xFFF00000'u32, 0x00000020'u32)
-  updateReg32(addr bba.pdCompRampC840, 0x7FFFFFFF'u32, 0'u32)
-  updateReg32(addr bba.pdCompRampC840, 0xFFC00000'u32, 0x00000036'u32)
-  volatileStore(addr bba.agcCoreEnable004, 1'u32)
-  updateReg32(addr bba.pdGain390, 0xFFFFFFFC'u32, 1'u32)
-  volatileStore(addr bba.macActiveB3bc, 0x001E8480'u32)
-  updateReg32(addr bba.agcCoreTimeout414, not 0'u32, 0x00000100'u32)
+  applyAgcFields([
+    agcBbaField(agcCoreWindow3a4, 0xFFFFFF00'u32, 0'u32),
+    agcBbaField(agcCoreWindow3a4, 0xFFFF00FF'u32, 0'u32),
+    agcBbaField(agcCoreDetect394, 0xFF00FFFF'u32, 0xF80000'u32),
+    agcBbaField(agcCoreDetect398, 0xFFFF00FF'u32, 0x9E00'u32),
+    agcBbaField(macActiveB3c4, 0xFFFFFF00'u32, 0xCE'u32),
+    agcBbaField(agcCoreProfile364, 0xE0FFFFFF'u32, 0x8000000'u32),
+    agcBbaField(agcCoreProfile364, 0xFFC0FFFF'u32, 0x3C0000'u32),
+    agcBbaField(agcCoreProfile364, 0xFFFFC0FF'u32, 0x3A00'u32),
+    agcBbaField(agcCoreProfile364, 0xFFFFFFC0'u32, 0x3B'u32),
+    agcBbaField(macActiveB368, 0xFFC00FFF'u32, 0x270000'u32),
+    agcBbaField(macActiveB368, 0xFFFFFC00'u32, 0x270'u32),
+    agcBbaField(pdComp36c, 0xFFFFFF00'u32, 0x10'u32),
+    agcBbaField(pdComp36c, 0xFFFFF8FF'u32, 0x500'u32),
+    agcBbaField(pdComp36c, 0xFF00FFFF'u32, 0x200000'u32),
+    agcBbaField(pdComp36c, 0xF8FFFFFF'u32, 0x5000000'u32),
+    agcBbaField(agcCoreProfile370, 0xFF80FFFF'u32, 0x580000'u32),
+    agcBbaField(pdSlope3c0, 0x00FFFFFF'u32, 0x18000000'u32),
+    agcBbaField(macActiveB3c4, 0xFF00FFFF'u32, 0xE00000'u32),
+    agcBbaField(macActiveB3c4, 0x00FFFFFF'u32, 0xDC000000'u32),
+    agcBbaField(macActiveB3a0, 0xFFFFFF00'u32, 0x9D'u32),
+    agcBbaField(pdSlope3c0, 0xFFFFFF00'u32, 0xB0'u32),
+    agcBbaField(pdSlope3c0, 0xFFFF00FF'u32, 0xA300'u32),
+    agcBbaField(agcCoreStage0B380, 0xFFF03FFF'u32, 0xF8000'u32),
+    agcBbaField(agcCoreStage0B380, 0xFC0FFFFF'u32, 0x3700000'u32),
+    agcBbaField(agcCoreStage0B380, 0x03FFFFFF'u32, 0x4000000'u32),
+    agcBbaField(agcCoreStage0B380, 0xFFFFDFFF'u32, 0'u32),
+    agcBbaField(agcCoreStage0B380, 0xFFFFE3FF'u32, 0x400'u32),
+    agcBbaField(macActiveB384, 0x03FFFFFF'u32, 0xE4000000'u32),
+    agcBbaField(macActiveB384, 0xFC0FFFFF'u32, 0x3700000'u32),
+    agcBbaField(macActiveB384, 0xFFF03FFF'u32, 0x50000'u32),
+    agcBbaField(macActiveB384, 0xFFFFDFFF'u32, 0'u32),
+    agcBbaField(macActiveB384, 0xFFFFE3FF'u32, 0x800'u32),
+    agcBbaField(agcCoreStage2B388, 0x03FFFFFF'u32, 0x3C000000'u32),
+    agcBbaField(agcCoreStage2B388, 0xFC0FFFFF'u32, 0x1700000'u32),
+    agcBbaField(agcCoreStage2B388, 0xFFF03FFF'u32, 0x4000'u32),
+    agcBbaField(agcCoreStage2B388, 0xFFFFE3FF'u32, 0x400'u32),
+    agcBbaField(agcCoreStage2B388, 0xFFFFDFFF'u32, 0'u32),
+    agcBbaField(macActiveB38c, 0x03FFFFFF'u32, 0x64000000'u32),
+    agcBbaField(macActiveB38c, 0xFC0FFFFF'u32, 0x1800000'u32),
+    agcBbaField(macActiveB38c, 0xFFF03FFF'u32, 0'u32),
+    agcBbaField(macActiveB38c, 0xFFFFE3FF'u32, 0x800'u32),
+    agcBbaField(pdCompC830, 0x03FFFFFF'u32, 0xFC000000'u32),
+    agcBbaField(pdCompC830, 0xFC0FFFFF'u32, 0x100000'u32),
+    agcBbaField(pdCompC830, 0xFFF03FFF'u32, 0xD8000'u32),
+    agcBbaField(pdCompC830, 0xFFFFE3FF'u32, 0x1400'u32),
+    agcBbaField(pdCompRampC838, 0x7FFFFFFF'u32, 0x80000000'u32),
+    agcBbaField(pdCompRampC838, 0xFFF80000'u32, 0x40'u32),
+    agcBbaField(pdCompRampC83c, 0x7FFFFFFF'u32, 0x80000000'u32),
+    agcBbaField(pdCompRampC83c, 0xFFF00000'u32, 0x20'u32),
+    agcBbaField(pdCompRampC840, 0x7FFFFFFF'u32, 0'u32),
+    agcBbaField(pdCompRampC840, 0xFFC00000'u32, 0x36'u32)
+  ])
+  applyRegisterProgram([cast[uint](bba)], [
+    registerStoreStep(0, BbaAgcBlock, agcCoreEnable004, 1'u32),
+    registerRmwStep(0, BbaAgcBlock, pdGain390, 0xFFFFFFFC'u32, 0x1'u32),
+    registerStoreStep(0, BbaAgcBlock, macActiveB3bc, 0x001E8480'u32),
+    registerRmwStep(0, BbaAgcBlock, agcCoreTimeout414, not 0'u32, 0x100'u32)])
 
 proc wlLpProgramPostAgcPowerDetectTail() =
   ## Port of librf_bl808.a:lp_phy.c.o lp_phy_init+0x774..0x86c.
@@ -3089,22 +3070,22 @@ proc wlLpProgramPostAgcPowerDetectTail() =
   ## and releases the RF low-power tune gates before returning.
   let bba = bbaAgcRegs()
   let rf = rfRegs()
-  volatileStore(addr bba.lowPowerPdCompC864, 0x0000C078'u32)
-  updateReg32(addr bba.pdGain390, 0xFFFFFF0F'u32, 0x00000010'u32)
-  updateReg32(addr bba.lowPowerPdCompC834, 0xFFFFFFFC'u32, 0x00000001'u32)
-  updateReg32(addr bba.agcCoreLowPowerThreshold304,
-              0xFFFF80FF'u32, 0x00004B00'u32)
+  applyRegisterProgram([cast[uint](bba)], [
+    registerStoreStep(0, BbaAgcBlock, lowPowerPdCompC864, 0x0000C078'u32),
+    registerRmwStep(0, BbaAgcBlock, pdGain390, 0xFFFFFF0F'u32, 0x00000010'u32),
+    registerRmwStep(0, BbaAgcBlock, lowPowerPdCompC834, 0xFFFFFFFC'u32, 0x00000001'u32),
+    registerRmwStep(0, BbaAgcBlock, agcCoreLowPowerThreshold304, 0xFFFF80FF'u32, 0x00004B00'u32)])
   crm_clk_set(0'u32)
-  updateReg32(addr bba.pdGain390, 0xFFFFFEFF'u32, 0'u32)
-  updateReg32(addr bba.pdGain390, not 0'u32, 0x00000200'u32)
-  updateReg32(addr bba.macActiveB3a0, 0xFFFFFF00'u32, 0x000000A8'u32)
-  updateReg32(addr bba.pdSlope3c0, 0xFFFF00FF'u32, 0x0000AB00'u32)
-  updateReg32(addr bba.pdSlope3c0, 0xFFFFFF00'u32, 0x000000AB'u32)
-  updateReg32(addr bba.lowPowerPdThresholdC044,
-              0xFFFF00FF'u32, 0x00000600'u32)
-  updateReg32(addr bba.pdComp36c, 0xFFFFF8FF'u32, 0x00000500'u32)
-  updateReg32(addr bba.pdComp36c, 0xFFFFFF00'u32, 0x00000014'u32)
-  updateReg32(addr bba.pdCompC830, 0xFC0FFFFF'u32, 0'u32)
+  applyRegisterProgram([cast[uint](bba)], [
+    registerRmwStep(0, BbaAgcBlock, pdGain390, 0xFFFFFEFF'u32, 0'u32),
+    registerRmwStep(0, BbaAgcBlock, pdGain390, not 0'u32, 0x00000200'u32),
+    registerRmwStep(0, BbaAgcBlock, macActiveB3a0, 0xFFFFFF00'u32, 0x000000A8'u32),
+    registerRmwStep(0, BbaAgcBlock, pdSlope3c0, 0xFFFF00FF'u32, 0x0000AB00'u32),
+    registerRmwStep(0, BbaAgcBlock, pdSlope3c0, 0xFFFFFF00'u32, 0x000000AB'u32),
+    registerRmwStep(0, BbaAgcBlock, lowPowerPdThresholdC044, 0xFFFF00FF'u32, 0x00000600'u32),
+    registerRmwStep(0, BbaAgcBlock, pdComp36c, 0xFFFFF8FF'u32, 0x00000500'u32),
+    registerRmwStep(0, BbaAgcBlock, pdComp36c, 0xFFFFFF00'u32, 0x00000014'u32),
+    registerRmwStep(0, BbaAgcBlock, pdCompC830, 0xFC0FFFFF'u32, 0'u32)])
   let env = wlLowPowerStatusEnv()
   if env != nil:
     volatileStore(addr env.lowPowerActiveLatch, 0'u8)
@@ -3189,64 +3170,11 @@ proc rf_pri_init_calib_mem() {.exportc, cdecl.} =
   ## Recovered body is one assignment: rf_calib_data = wl_cal.
   rfCalibDataGlobal = wlCalGlobal
 
-type
-  RfPriCalState = object
-    baseCtrl1: uint32
-    synthCtrl2c: uint32
-    calCtrl1c: uint32
-    priModeCtrl30: uint32
-    txcalCtrlB8: uint32
-    sdmCtrlC0: uint32
-    sdmDivC4: uint32
-    hbnCtrl30: uint32
-    txcalDfe88: uint32
-    calPathCtrl90: uint32
-    txcalTosdac600: uint32
-    calMeasurePrep60c: uint32
-    measureCtrl618: uint32
-    measureMode61c: uint32
-    rccalTone48: uint32
-    calSingenCtrl20c: uint32
-    calSingenAmpLo214: uint32
-    calSingenAmpHi218: uint32
-    calDfeGate23c: uint32
-    calDfeState240: uint32
-    calDfeState244: uint32
-    calMixerStateF0: uint32
-    txcalGain64: uint32
-    txcalBias58: uint32
-    rxMode220: uint32
-    txcalParam74: uint32
-    acalCtrlA4: uint32
+include rf_bl808_calibration_snapshot
 
-  RfPriVendorCalState = object
-    baseCtrl1: uint32
-    synthCtrl2c: uint32
-    calCtrl1c: uint32
-    priModeCtrl30: uint32
-    txcalCtrlB8: uint32
-    sdmCtrlC0: uint32
-    sdmDivC4: uint32
-    hbnCtrl30: uint32
-    txcalDfe88: uint32
-    calPathCtrl90: uint32
-    txcalTosdac600: uint32
-    calMeasurePrep60c: uint32
-    measureCtrl618: uint32
-    measureMode61c: uint32
-    rccalTone48: uint32
-    calSingenCtrl20c: uint32
-    calSingenAmpLo214: uint32
-    calSingenAmpHi218: uint32
-    calDfeGate23c: uint32
-    calDfeState240: uint32
-    calDfeState244: uint32
-    calMixerStateF0: uint32
-    txcalGain64: uint32
-    txcalBias58: uint32
-    rxMode220: uint32
-    txcalParam74: uint32
-    acalCtrlA4: uint32
+type RfPriCalState = Bl808RfCalibrationSnapshot
+
+type RfPriPowerAdjustment = tuple[firstRow: uint8; bias, threshold, selection: int16]
 
 var
   bl808RfXtalIndex: uint32 = 4
@@ -3294,11 +3222,9 @@ var
   bl808RfDeviceWb03: uint8
   bl808RfDeviceBl618m: uint8
   bl808RfChipVersion: uint8 = 1'u8
-  bl808RfTxPowerTable: array[18, RfPriTxPowerTableRow] =
-    RfPriTxPowerTableDefault
-  bl808RfTxPowerTableIndex: array[13, int16] =
-    RfPriTxPowerTableIndexDefault
-  bl808RfPriVendorCalState: RfPriVendorCalState
+  # Both compensation modes apply uniform deltas from the same row and slot.
+  rfPriTxPowerAdjustment: RfPriPowerAdjustment
+  bl808RfPriVendorCalState: RfPriCalState
   # rf_pri.c.o also publishes each result outside the packed calibration record.
   channelFcalTable {.exportc: "channel_fcal_table", align: 4.}: array[RfLoChannelCount, uint16]
   channelAcalTable {.exportc: "channel_acal_table", align: 4.}: array[RfLoChannelCount, uint16]
@@ -3432,22 +3358,33 @@ proc rf_pri_get_wl_cfg(): uint32 {.exportc, cdecl.} =
   1'u32
 
 proc rfPriDivTowardZeroBy10(x: int32): int32 {.inline.} =
-  ## RISC-V DIV truncates toward zero. Keep that explicit for negative
-  ## table entries even though the vendor max/min defaults are non-negative.
-  if x >= 0:
-    x div 10
-  else:
-    -((-x) div 10)
+  x div 10
+
+proc rfSignExtend16(value: int32): int16 {.inline.} =
+  cast[int16](uint16(value and 0xFFFF'i32))
+
+proc rfPriTxPowerThreshold(row: int; adjust = rfPriTxPowerAdjustment): int16 {.inline.} =
+  let base = rfPriDefaultWlanPowerField(row, RfPriTxPowerRowPowerThresholdTenthsIndex)
+  if row < adjust.firstRow.int: base
+  else: rfSignExtend16(base.int32 + adjust.threshold.int32)
+
+proc rfPriTxPowerBiasTrim(row: int; adjust = rfPriTxPowerAdjustment): int16 {.inline.} =
+  if row >= adjust.firstRow.int: adjust.bias else: 0'i16
+
+proc rfPriTxPowerIndex(slot: int; adjust = rfPriTxPowerAdjustment): int16 {.inline.} =
+  let base = RfPriTxPowerTableIndexDefault[slot]
+  if slot < adjust.firstRow.int: base
+  else: rfSignExtend16(base.int32 + adjust.selection.int32)
 
 proc rfPriTxGainDbForTableIndex(tableIndex: int16): int32 {.inline.} =
   ## librf_bl808.a:rf_pri.c.o rf_pri_get_txgain_max/min index
   ## .data.tx_pwr_table_idx, step 18-byte .data.tx_pwr_table rows, read
   ## row offset 0x0c, then signed-divide by 10.
   let txPowerTableRowIndex = int(tableIndex)
-  if txPowerTableRowIndex < 0 or txPowerTableRowIndex >= bl808RfTxPowerTable.len:
+  if txPowerTableRowIndex < 0 or txPowerTableRowIndex >= RfPriTxPowerTableDefault.len:
     return 0
   let tenths =
-    int32(bl808RfTxPowerTable[txPowerTableRowIndex][RfPriTxPowerRowTxGainTenthsIndex])
+    rfPriDefaultWlanPowerField(txPowerTableRowIndex, RfPriTxPowerRowTxGainTenthsIndex).int32
   rfPriDivTowardZeroBy10(tenths)
 
 proc rfPriGetTxGainIndex(requestedPowerTenths: int32;
@@ -3458,15 +3395,16 @@ proc rfPriGetTxGainIndex(requestedPowerTenths: int32;
   ## scans descending tx_pwr_table thresholds, subtracting 3 dB for group 0.
   ## On BL808 the 18-byte tx_pwr_table row keeps that threshold at element 8;
   ## element 6 is a separate tx-gain tenths field used by max/min above.
-  let adjustedPower = requestedPowerTenths.int64 -
-    (if rateGroup == 0'u32: 30'i64 else: 0'i64)
-  let rowCount =
-    if bl808RfTxPowerTable.len < 16: bl808RfTxPowerTable.len else: 16
+  # Apply the group offset to the threshold. Its operands are signed
+  # halfwords, so this stays in range even for extreme power requests.
+  let thresholdOffset = bl808RfTxGainComp.int32 +
+    (if rateGroup == 0'u32: 30'i32 else: 0'i32)
+  const rowCount = min(RfPriTxPowerTableDefault.len, 16)
   for txPowerTableRowIndex in 0 ..< rowCount:
     let threshold =
-      bl808RfTxPowerTable[txPowerTableRowIndex][RfPriTxPowerRowPowerThresholdTenthsIndex].int64 +
-      bl808RfTxGainComp.int64
-    if adjustedPower >= threshold:
+      rfPriTxPowerThreshold(txPowerTableRowIndex).int32 +
+      thresholdOffset
+    if requestedPowerTenths >= threshold:
       return txPowerTableRowIndex.uint32
   15'u32
 
@@ -3475,14 +3413,14 @@ proc rf_pri_get_txgain_max(): int32 {.exportc, cdecl.} =
   when defined(bl808WifiNativeWlanCalibration):
     if rfBankHasBl808WlanCal():
       return bl808TxGainDb(0)
-  rfPriTxGainDbForTableIndex(bl808RfTxPowerTableIndex[0])
+  rfPriTxGainDbForTableIndex(rfPriTxPowerIndex(0))
 
 proc rf_pri_get_txgain_min(): int32 {.exportc, cdecl.} =
   ## Port of librf_bl808.a:rf_pri.c.o rf_pri_get_txgain_min+0x0..0x24.
   when defined(bl808WifiNativeWlanCalibration):
     if rfBankHasBl808WlanCal():
       return bl808TxGainDb(7)
-  rfPriTxGainDbForTableIndex(bl808RfTxPowerTableIndex[12])
+  rfPriTxGainDbForTableIndex(rfPriTxPowerIndex(12))
 
 proc rfPriLoadConfiguredDeviceInfo() =
   rf_pri_input_device_info(uint32(Bl808WifiRfDeviceInfo))
@@ -3503,54 +3441,57 @@ proc rfPriDeviceTraceWord(): uint32 {.inline.} =
     ((bl808RfXtalIndex and 0xFF'u32) shl 16)
 
 proc rfPhyTraceCheckpoint(phase: uint32) =
-  let rf = rfRegs()
-  let rfPhyTraceSlot =
-    int(nimFwDbgRfPhyTraceCount and uint32(NimFwDbgRfPhyTraceLen - 1))
-  inc nimFwDbgRfPhyTraceCount
-  nimFwDbgRfPhyTracePhase[rfPhyTraceSlot] = phase
-  nimFwDbgRfPhyTraceDevice[rfPhyTraceSlot] = rfPriDeviceTraceWord()
-  let env = phyEnvViewPtr()
-  nimFwDbgRfPhyTraceChanMeta[rfPhyTraceSlot] =
-    volatileLoad(addr env.channelBandType).uint32 or
-    (volatileLoad(addr env.primaryFreq).uint32 shl 16)
-  nimFwDbgRfPhyTraceChanFreq[rfPhyTraceSlot] =
-    volatileLoad(addr env.primaryFreq).uint32 or
-    (volatileLoad(addr env.centerFreq1).uint32 shl 16)
-  nimFwDbgRfPhyTraceRf2c[rfPhyTraceSlot] = volatileLoad(addr rf.synthCtrl2c)
-  nimFwDbgRfPhyTraceRf04[rfPhyTraceSlot] = volatileLoad(addr rf.baseCtrl1)
-  nimFwDbgRfPhyTraceRf34[rfPhyTraceSlot] = volatileLoad(addr rf.scanSynthLatch34)
-  nimFwDbgRfPhyTraceRf40[rfPhyTraceSlot] = volatileLoad(addr rf.scanSynthLatch40)
-  nimFwDbgRfPhyTraceRf4c[rfPhyTraceSlot] = volatileLoad(addr rf.scanRxLatch4c)
-  nimFwDbgRfPhyTraceRf70[rfPhyTraceSlot] = volatileLoad(addr rf.txcalParam70)
-  nimFwDbgRfPhyTraceRf74[rfPhyTraceSlot] = volatileLoad(addr rf.txcalParam74)
-  nimFwDbgRfPhyTraceRf88[rfPhyTraceSlot] = volatileLoad(addr rf.txcalDfe88)
-  nimFwDbgRfPhyTraceRf90[rfPhyTraceSlot] = volatileLoad(addr rf.calPathCtrl90)
-  nimFwDbgRfPhyTraceRfa0[rfPhyTraceSlot] = volatileLoad(addr rf.fcalCtrlA0)
-  nimFwDbgRfPhyTraceRfa4[rfPhyTraceSlot] = volatileLoad(addr rf.acalCtrlA4)
-  nimFwDbgRfPhyTraceRfbc[rfPhyTraceSlot] = volatileLoad(addr rf.channelFcalConfigBc)
-  nimFwDbgRfPhyTraceRfd0[rfPhyTraceSlot] = volatileLoad(addr rf.optimizeCtrlD0)
-  nimFwDbgRfPhyTraceRf80[rfPhyTraceSlot] = volatileLoad(addr rf.rbbRccalCtrl80)
-  nimFwDbgRfPhyTraceRf84[rfPhyTraceSlot] = volatileLoad(addr rf.rccalReplay84)
-  nimFwDbgRfPhyTraceRf8c[rfPhyTraceSlot] = volatileLoad(addr rf.calPathConfig8c)
-  nimFwDbgRfPhyTraceRfb4[rfPhyTraceSlot] = volatileLoad(addr rf.channelCalStatusB4)
-  nimFwDbgRfPhyTraceRf1600[rfPhyTraceSlot] = volatileLoad(addr rf.txcalTosdac600)
-  nimFwDbgRfPhyTraceRf1614[rfPhyTraceSlot] = volatileLoad(addr rf.rxcalSearch614)
-  nimFwDbgRfPhyTraceRf1618[rfPhyTraceSlot] = volatileLoad(addr rf.measureCtrl618)
-  nimFwDbgRfPhyTraceRf162c[rfPhyTraceSlot] = volatileLoad(addr rf.scanTxMeasureControl62c)
-  nimFwDbgRfPhyTraceRf1680[rfPhyTraceSlot] = volatileLoad(addr rf.notchCtrl680)
-  nimFwDbgRfPhyTraceRf113c[rfPhyTraceSlot] = volatileLoad(addr rf.vcoPairTable13c[0])
-  let mdm = wifiModemRegs()
-  nimFwDbgRfPhyTracePhy820[rfPhyTraceSlot] = volatileLoad(addr mdm.bandwidth20MProfile820)
-  nimFwDbgRfPhyTracePhy824[rfPhyTraceSlot] = volatileLoad(addr mdm.channelTypeCtrl824)
-  nimFwDbgRfPhyTracePhy830[rfPhyTraceSlot] = volatileLoad(addr mdm.bandwidth20MProfile830)
-  nimFwDbgRfPhyTracePhy874[rfPhyTraceSlot] = volatileLoad(addr mdm.bandwidth20MGate874)
-  nimFwDbgRfPhyTraceRxCtrl[rfPhyTraceSlot] = regRead(MACHW_RX_CNTRL_REG)
-  nimFwDbgRfPhyTraceIrqRaw[rfPhyTraceSlot] = regRead(0x24B0806C'u)
-  nimFwDbgRfPhyTraceGenRaw[rfPhyTraceSlot] = regRead(0x24B08084'u)
-  nimFwDbgRfPhyTraceHd[rfPhyTraceSlot] = machwRxHdSubmittedHead()
-  nimFwDbgRfPhyTracePd[rfPhyTraceSlot] = machwRxPdSubmittedHead()
-  nimFwDbgRfPhyTraceHwHd[rfPhyTraceSlot] = machwRxHwHdHead()
-  nimFwDbgRfPhyTraceHwPd[rfPhyTraceSlot] = machwRxHwPdHead()
+  when defined(bl808WifiRfTraceHistory):
+    let rf = rfRegs()
+    let rfPhyTraceSlot =
+      int(nimFwDbgRfPhyTraceCount and uint32(NimFwDbgRfPhyTraceLen - 1))
+    inc nimFwDbgRfPhyTraceCount
+    nimFwDbgRfPhyTracePhase[rfPhyTraceSlot] = phase
+    nimFwDbgRfPhyTraceDevice[rfPhyTraceSlot] = rfPriDeviceTraceWord()
+    let env = phyEnvViewPtr()
+    nimFwDbgRfPhyTraceChanMeta[rfPhyTraceSlot] =
+      volatileLoad(addr env.channelBandType).uint32 or
+      (volatileLoad(addr env.primaryFreq).uint32 shl 16)
+    nimFwDbgRfPhyTraceChanFreq[rfPhyTraceSlot] =
+      volatileLoad(addr env.primaryFreq).uint32 or
+      (volatileLoad(addr env.centerFreq1).uint32 shl 16)
+    nimFwDbgRfPhyTraceRf2c[rfPhyTraceSlot] = volatileLoad(addr rf.synthCtrl2c)
+    nimFwDbgRfPhyTraceRf04[rfPhyTraceSlot] = volatileLoad(addr rf.baseCtrl1)
+    nimFwDbgRfPhyTraceRf34[rfPhyTraceSlot] = volatileLoad(addr rf.scanSynthLatch34)
+    nimFwDbgRfPhyTraceRf40[rfPhyTraceSlot] = volatileLoad(addr rf.scanSynthLatch40)
+    nimFwDbgRfPhyTraceRf4c[rfPhyTraceSlot] = volatileLoad(addr rf.scanRxLatch4c)
+    nimFwDbgRfPhyTraceRf70[rfPhyTraceSlot] = volatileLoad(addr rf.txcalParam70)
+    nimFwDbgRfPhyTraceRf74[rfPhyTraceSlot] = volatileLoad(addr rf.txcalParam74)
+    nimFwDbgRfPhyTraceRf88[rfPhyTraceSlot] = volatileLoad(addr rf.txcalDfe88)
+    nimFwDbgRfPhyTraceRf90[rfPhyTraceSlot] = volatileLoad(addr rf.calPathCtrl90)
+    nimFwDbgRfPhyTraceRfa0[rfPhyTraceSlot] = volatileLoad(addr rf.fcalCtrlA0)
+    nimFwDbgRfPhyTraceRfa4[rfPhyTraceSlot] = volatileLoad(addr rf.acalCtrlA4)
+    nimFwDbgRfPhyTraceRfbc[rfPhyTraceSlot] = volatileLoad(addr rf.channelFcalConfigBc)
+    nimFwDbgRfPhyTraceRfd0[rfPhyTraceSlot] = volatileLoad(addr rf.optimizeCtrlD0)
+    nimFwDbgRfPhyTraceRf80[rfPhyTraceSlot] = volatileLoad(addr rf.rbbRccalCtrl80)
+    nimFwDbgRfPhyTraceRf84[rfPhyTraceSlot] = volatileLoad(addr rf.rccalReplay84)
+    nimFwDbgRfPhyTraceRf8c[rfPhyTraceSlot] = volatileLoad(addr rf.calPathConfig8c)
+    nimFwDbgRfPhyTraceRfb4[rfPhyTraceSlot] = volatileLoad(addr rf.channelCalStatusB4)
+    nimFwDbgRfPhyTraceRf1600[rfPhyTraceSlot] = volatileLoad(addr rf.txcalTosdac600)
+    nimFwDbgRfPhyTraceRf1614[rfPhyTraceSlot] = volatileLoad(addr rf.rxcalSearch614)
+    nimFwDbgRfPhyTraceRf1618[rfPhyTraceSlot] = volatileLoad(addr rf.measureCtrl618)
+    nimFwDbgRfPhyTraceRf162c[rfPhyTraceSlot] = volatileLoad(addr rf.scanTxMeasureControl62c)
+    nimFwDbgRfPhyTraceRf1680[rfPhyTraceSlot] = volatileLoad(addr rf.notchCtrl680)
+    nimFwDbgRfPhyTraceRf113c[rfPhyTraceSlot] = volatileLoad(addr rf.vcoPairTable13c[0])
+    let mdm = wifiModemRegs()
+    nimFwDbgRfPhyTracePhy820[rfPhyTraceSlot] = volatileLoad(addr mdm.bandwidth20MProfile820)
+    nimFwDbgRfPhyTracePhy824[rfPhyTraceSlot] = volatileLoad(addr mdm.channelTypeCtrl824)
+    nimFwDbgRfPhyTracePhy830[rfPhyTraceSlot] = volatileLoad(addr mdm.bandwidth20MProfile830)
+    nimFwDbgRfPhyTracePhy874[rfPhyTraceSlot] = volatileLoad(addr mdm.bandwidth20MGate874)
+    nimFwDbgRfPhyTraceRxCtrl[rfPhyTraceSlot] = regRead(MACHW_RX_CNTRL_REG)
+    nimFwDbgRfPhyTraceIrqRaw[rfPhyTraceSlot] = regRead(0x24B0806C'u)
+    nimFwDbgRfPhyTraceGenRaw[rfPhyTraceSlot] = regRead(0x24B08084'u)
+    nimFwDbgRfPhyTraceHd[rfPhyTraceSlot] = machwRxHdSubmittedHead()
+    nimFwDbgRfPhyTracePd[rfPhyTraceSlot] = machwRxPdSubmittedHead()
+    nimFwDbgRfPhyTraceHwHd[rfPhyTraceSlot] = machwRxHwHdHead()
+    nimFwDbgRfPhyTraceHwPd[rfPhyTraceSlot] = machwRxHwPdHead()
+  else:
+    discard
 
 proc rfPriTracePhase(base: uint32): uint32 {.inline.} =
   base or (uint32(rfPriIsWb03()) shl 8) or
@@ -3558,29 +3499,30 @@ proc rfPriTracePhase(base: uint32): uint32 {.inline.} =
     (bl808RfDeviceBl618m.uint32 shl 16) or
     (bl808RfXtalIndex and 0xFF'u32)
 
-const
-  RfPriStageSnapshotEntries {.intdefine.} = 8
+when defined(bl808WifiRfTraceHistory):
+  const
+    RfPriStageSnapshotEntries {.intdefine.} = 8
 
-var nim_wifi_rf_stage_snapshot_count* {.exportc.}: uint32
-var nim_wifi_rf_stage_tag_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_stage_rf4c_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_stage_rf70_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_stage_rf7c_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_stage_rf80_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_stage_rf88_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_stage_rfa0_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_stage_rfd0_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_stage_rf1600_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_stage_rf162c_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_stage_rfb0_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_stage_rfb4_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_stage_rfbc_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_optimize_count* {.exportc.}: uint32
-var nim_wifi_rf_optimize_channel_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_optimize_device_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_optimize_rfd0_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_optimize_rf70_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
-var nim_wifi_rf_optimize_nibble_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_stage_snapshot_count* {.exportc.}: uint32
+  var nim_wifi_rf_stage_tag_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_stage_rf4c_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_stage_rf70_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_stage_rf7c_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_stage_rf80_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_stage_rf88_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_stage_rfa0_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_stage_rfd0_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_stage_rf1600_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_stage_rf162c_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_stage_rfb0_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_stage_rfb4_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_stage_rfbc_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_optimize_count* {.exportc.}: uint32
+  var nim_wifi_rf_optimize_channel_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_optimize_device_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_optimize_rfd0_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_optimize_rf70_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
+  var nim_wifi_rf_optimize_nibble_log* {.exportc.}: array[RfPriStageSnapshotEntries, uint32]
 var nim_wifi_rf_fixed_val_count* {.exportc.}: uint32
 var nim_wifi_rf_fixed_val_device* {.exportc.}: uint32
 var nim_wifi_rf_fixed_val_branch* {.exportc.}: uint32
@@ -3633,86 +3575,84 @@ proc nim_wifi_rf_pri_init_entry_breakpoint*()
 
 proc rfPriSnapshotStage(tag: uint32) =
   nim_wifi_rf_stage_breakpoint(tag)
-  let rf = rfRegs()
-  let rfStageSnapshotSlot = int(nim_wifi_rf_stage_snapshot_count mod
-    uint32(RfPriStageSnapshotEntries))
-  inc nim_wifi_rf_stage_snapshot_count
-  nim_wifi_rf_stage_tag_log[rfStageSnapshotSlot] = tag
-  nim_wifi_rf_stage_rf4c_log[rfStageSnapshotSlot] = volatileLoad(addr rf.scanRxLatch4c)
-  nim_wifi_rf_stage_rf70_log[rfStageSnapshotSlot] = volatileLoad(addr rf.txcalParam70)
-  nim_wifi_rf_stage_rf7c_log[rfStageSnapshotSlot] = volatileLoad(addr rf.roscalCtrl7c)
-  nim_wifi_rf_stage_rf80_log[rfStageSnapshotSlot] = volatileLoad(addr rf.rbbRccalCtrl80)
-  nim_wifi_rf_stage_rf88_log[rfStageSnapshotSlot] = volatileLoad(addr rf.txcalDfe88)
-  nim_wifi_rf_stage_rfa0_log[rfStageSnapshotSlot] = volatileLoad(addr rf.fcalCtrlA0)
-  nim_wifi_rf_stage_rfd0_log[rfStageSnapshotSlot] = volatileLoad(addr rf.optimizeCtrlD0)
-  nim_wifi_rf_stage_rf1600_log[rfStageSnapshotSlot] = volatileLoad(addr rf.txcalTosdac600)
-  nim_wifi_rf_stage_rf162c_log[rfStageSnapshotSlot] = volatileLoad(addr rf.scanTxMeasureControl62c)
-  nim_wifi_rf_stage_rfb0_log[rfStageSnapshotSlot] = volatileLoad(addr rf.channelCalStrobeB0)
-  nim_wifi_rf_stage_rfb4_log[rfStageSnapshotSlot] = volatileLoad(addr rf.channelCalStatusB4)
-  nim_wifi_rf_stage_rfbc_log[rfStageSnapshotSlot] = volatileLoad(addr rf.channelFcalConfigBc)
+  when defined(bl808WifiRfTraceHistory):
+    let rf = rfRegs()
+    let rfStageSnapshotSlot = int(nim_wifi_rf_stage_snapshot_count mod
+      uint32(RfPriStageSnapshotEntries))
+    inc nim_wifi_rf_stage_snapshot_count
+    nim_wifi_rf_stage_tag_log[rfStageSnapshotSlot] = tag
+    nim_wifi_rf_stage_rf4c_log[rfStageSnapshotSlot] = volatileLoad(addr rf.scanRxLatch4c)
+    nim_wifi_rf_stage_rf70_log[rfStageSnapshotSlot] = volatileLoad(addr rf.txcalParam70)
+    nim_wifi_rf_stage_rf7c_log[rfStageSnapshotSlot] = volatileLoad(addr rf.roscalCtrl7c)
+    nim_wifi_rf_stage_rf80_log[rfStageSnapshotSlot] = volatileLoad(addr rf.rbbRccalCtrl80)
+    nim_wifi_rf_stage_rf88_log[rfStageSnapshotSlot] = volatileLoad(addr rf.txcalDfe88)
+    nim_wifi_rf_stage_rfa0_log[rfStageSnapshotSlot] = volatileLoad(addr rf.fcalCtrlA0)
+    nim_wifi_rf_stage_rfd0_log[rfStageSnapshotSlot] = volatileLoad(addr rf.optimizeCtrlD0)
+    nim_wifi_rf_stage_rf1600_log[rfStageSnapshotSlot] = volatileLoad(addr rf.txcalTosdac600)
+    nim_wifi_rf_stage_rf162c_log[rfStageSnapshotSlot] = volatileLoad(addr rf.scanTxMeasureControl62c)
+    nim_wifi_rf_stage_rfb0_log[rfStageSnapshotSlot] = volatileLoad(addr rf.channelCalStrobeB0)
+    nim_wifi_rf_stage_rfb4_log[rfStageSnapshotSlot] = volatileLoad(addr rf.channelCalStatusB4)
+    nim_wifi_rf_stage_rfbc_log[rfStageSnapshotSlot] = volatileLoad(addr rf.channelFcalConfigBc)
 
 proc writeRfPriFixedCommonPreBranch() =
   ## Common pre-branch writes from librf_bl808.a:rf_pri.c.o
   ## rf_pri_fixed_val_regs.
-  let rf = rfRegs()
-  let pll = rfPllRegs()
-  let dfe = rfDfeInitRegs()
-  updateReg32(addr rf.calSingenMeasurePrep21c, 0xEFFFEFFF'u32, 0'u32)
-  updateReg32(addr rf.bandwidthCtrl94, 0xFFFFFFFF'u32, 0x30010000'u32)
-  updateReg32(addr rf.rxMode220, 0xFFFFFFFF'u32, 0x00000600'u32)
-  updateReg32(addr rf.scanSynthControl608, 0xDFFFFFFF'u32, 0'u32)
-  volatileStore(addr rf.synthDfePathControl63c, 0'u32)
-  updateReg32(addr rf.calPathCtrl90, 0xFFFFFFF8'u32, 0x00000004'u32)
-  updateReg32(addr rf.measureCtrl618, 0x3FFFFFFF'u32, 0'u32)
-  updateReg32(addr rf.modemPathEnable504, 0xFFFFFFFF'u32, 0x00100000'u32)
-  updateReg32(addr dfe.dfeRfFixedDefault884, 0xCFFF1FFF'u32, 0x20008000'u32)
-  updateReg32(addr dfe.dfeRfFixedCtrl814, 0xFFFFF0FF'u32, 0x00000300'u32)
-  updateReg32(addr pll.pllFixedDefault84, 0xFFFF7FFF'u32, 0'u32)
-  updateReg32(addr rf.rxMode220, 0xFFFFFFEF'u32, 0'u32)
-  updateReg32(addr rf.rxModeCalibrationGate78, 0xCFFFFFFF'u32, 0'u32)
-  updateReg32(addr pll.refdivCtrl14, 0xFCCFFFFF'u32, 0x00100000'u32)
+  applyRegisterProgram([cast[uint](rfRegs()), cast[uint](rfPllRegs()), cast[uint](rfDfeInitRegs())], [
+    registerRmwStep(0, RfRegBlock, calSingenMeasurePrep21c, 0xEFFFEFFF'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, bandwidthCtrl94, 0xFFFFFFFF'u32, 0x30010000'u32),
+    registerRmwStep(0, RfRegBlock, rxMode220, 0xFFFFFFFF'u32, 0x00000600'u32),
+    registerRmwStep(0, RfRegBlock, scanSynthControl608, 0xDFFFFFFF'u32, 0'u32),
+    registerStoreStep(0, RfRegBlock, synthDfePathControl63c, 0'u32),
+    registerRmwStep(0, RfRegBlock, calPathCtrl90, 0xFFFFFFF8'u32, 0x00000004'u32),
+    registerRmwStep(0, RfRegBlock, measureCtrl618, 0x3FFFFFFF'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, modemPathEnable504, 0xFFFFFFFF'u32, 0x00100000'u32),
+    registerRmwStep(2, RfDfeInitBlock, dfeRfFixedDefault884, 0xCFFF1FFF'u32, 0x20008000'u32),
+    registerRmwStep(2, RfDfeInitBlock, dfeRfFixedCtrl814, 0xFFFFF0FF'u32, 0x00000300'u32),
+    registerRmwStep(1, RfPllBlock, pllFixedDefault84, 0xFFFF7FFF'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, rxMode220, 0xFFFFFFEF'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, rxModeCalibrationGate78, 0xCFFFFFFF'u32, 0'u32),
+    registerRmwStep(1, RfPllBlock, refdivCtrl14, 0xFCCFFFFF'u32, 0x00100000'u32)])
 
 proc writeRfPriFixedCommonPostBranch() =
   ## Common post-branch writes from librf_bl808.a:rf_pri.c.o
   ## rf_pri_fixed_val_regs.
-  let rf = rfRegs()
-  let dfe = rfDfeInitRegs()
-  updateReg32(addr dfe.hbnCtrl30, 0xF0FFFFFF'u32, 0x08000000'u32)
-  updateReg32(addr rf.priModeCtrl30, 0xFFFFFFFF'u32, 0x00001003'u32)
-  updateReg32(addr dfe.dfeRfFixedDefault884, 0xFFFFFFFF'u32, 0x00000004'u32)
-  # rf_pri_fixed_val_regs+0x138 reads this write back before accessing RF[B0].
-  discard volatileLoad(addr dfe.dfeRfFixedDefault884)
-  updateReg32(addr rf.channelCalStrobeB0, 0xFFFFFF3F'u32, 0x00000040'u32)
-  updateReg32(addr rf.rfPriBiasTrimCc, 0xFFFFFFFF'u32, 0x00200000'u32)
-  updateReg32(addr rf.acalCtrlA4, 0xFFFFFFF8'u32, 0x00000005'u32)
-  updateReg32(addr rf.acalCtrlA4, 0xFFFFF0FF'u32, 0x00000A00'u32)
-  updateReg32(addr rf.txcalCtrlB8, 0xFFFFFFFF'u32, 0x00000010'u32)
-  updateReg32(addr rf.calModeDefault138, 0xFFFFFFFF'u32, 0x00000003'u32)
-  updateReg32(addr rf.channelCalStrobeB0, 0xFFFFFFFE'u32, 0'u32)
-  updateReg32(addr rf.channelCalStatusB4, 0xFFFCC7FF'u32, 0x0000C000'u32)
-  updateReg32(addr rf.calCtrl1c, 0xFFFFFF7F'u32, 0'u32)
-  updateReg32(addr rf.baseCtrl1, 0xFFFFFFF3'u32, 0x00000004'u32)
-  updateReg32(addr rf.rfCodeConfig110c, 0xFFFFFF00'u32, 0x00000066'u32)
-  updateReg32(addr rf.roscalCtrl7c, 0xFFFFFF8F'u32, 0x00000030'u32)
-  updateReg32(addr rf.txcalDfe88, 0xFFFF8FFF'u32, 0x00004000'u32)
-  updateReg32(addr rf.channelCalStrobeB0, 0xFFFFFFFB'u32, 0'u32)
-  updateReg32(addr rf.txcalParam70, 0xFFFFF8FF'u32, 0x00000270'u32)
-  updateReg32(addr rf.txcalGain68, 0x0C00C088'u32, 0xE17E0244'u32)
-  updateReg32(addr rf.rfBiasTrimD4, 0xFFF0F00F'u32, 0x00F013C1'u32)
+  applyRegisterProgram([cast[uint](rfRegs()), cast[uint](rfDfeInitRegs())], [
+    registerRmwStep(1, RfDfeInitBlock, hbnCtrl30, 0xF0FFFFFF'u32, 0x08000000'u32),
+    registerRmwStep(0, RfRegBlock, priModeCtrl30, 0xFFFFFFFF'u32, 0x00001003'u32),
+    registerRmwStep(1, RfDfeInitBlock, dfeRfFixedDefault884, 0xFFFFFFFF'u32, 0x00000004'u32),
+    # rf_pri_fixed_val_regs+0x138 reads this write back before accessing RF[B0].
+    registerReadStep(1, RfDfeInitBlock, dfeRfFixedDefault884),
+    registerRmwStep(0, RfRegBlock, channelCalStrobeB0, 0xFFFFFF3F'u32, 0x00000040'u32),
+    registerRmwStep(0, RfRegBlock, rfPriBiasTrimCc, 0xFFFFFFFF'u32, 0x00200000'u32),
+    registerRmwStep(0, RfRegBlock, acalCtrlA4, 0xFFFFFFF8'u32, 0x00000005'u32),
+    registerRmwStep(0, RfRegBlock, acalCtrlA4, 0xFFFFF0FF'u32, 0x00000A00'u32),
+    registerRmwStep(0, RfRegBlock, txcalCtrlB8, 0xFFFFFFFF'u32, 0x00000010'u32),
+    registerRmwStep(0, RfRegBlock, calModeDefault138, 0xFFFFFFFF'u32, 0x00000003'u32),
+    registerRmwStep(0, RfRegBlock, channelCalStrobeB0, 0xFFFFFFFE'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, channelCalStatusB4, 0xFFFCC7FF'u32, 0x0000C000'u32),
+    registerRmwStep(0, RfRegBlock, calCtrl1c, 0xFFFFFF7F'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, baseCtrl1, 0xFFFFFFF3'u32, 0x00000004'u32),
+    registerRmwStep(0, RfRegBlock, rfCodeConfig110c, 0xFFFFFF00'u32, 0x00000066'u32),
+    registerRmwStep(0, RfRegBlock, roscalCtrl7c, 0xFFFFFF8F'u32, 0x00000030'u32),
+    registerRmwStep(0, RfRegBlock, txcalDfe88, 0xFFFF8FFF'u32, 0x00004000'u32),
+    registerRmwStep(0, RfRegBlock, channelCalStrobeB0, 0xFFFFFFFB'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, txcalParam70, 0xFFFFF8FF'u32, 0x00000270'u32),
+    registerRmwStep(0, RfRegBlock, txcalGain68, 0x0C00C088'u32, 0xE17E0244'u32),
+    registerRmwStep(0, RfRegBlock, rfBiasTrimD4, 0xFFF0F00F'u32, 0x00F013C1'u32)])
 
 proc writeRfPriFixedPowerCompTailDefaults() =
   ## TX power-compensation tail writes from librf_bl808.a:rf_pri.c.o
   ## rf_pri_fixed_val_regs.
   ## These eight writes program the trailing TX power-compensation defaults.
-  let rf = rfRegs()
-  updateReg32(addr rf.txPowerCompTail7bc, 0xFFC00000'u32, 0x00177124'u32)
-  updateReg32(addr rf.txPowerCompTail7c0, 0xFFC00000'u32, 0x0019E0A4'u32)
-  updateReg32(addr rf.txPowerCompTail7c4, 0xFFC00000'u32, 0x0019E0A4'u32)
-  updateReg32(addr rf.txPowerCompTail7c8, 0xFFC00000'u32, 0x0017C0A4'u32)
-  updateReg32(addr rf.txPowerCompTail7cc, 0xFFC00000'u32, 0x0017C0A4'u32)
-  updateReg32(addr rf.txPowerCompTail7d0, 0xFFC00000'u32, 0x0017C0A4'u32)
-  updateReg32(addr rf.txPowerCompTail7d4, 0xFFC00000'u32, 0x00191064'u32)
-  updateReg32(addr rf.txPowerCompTail7d8, 0xFFC00000'u32, 0x00177064'u32)
+  applyRegisterProgram([cast[uint](rfRegs())], [
+    registerRmwStep(0, RfRegBlock, txPowerCompTail7bc, 0xFFC00000'u32, 0x00177124'u32),
+    registerRmwStep(0, RfRegBlock, txPowerCompTail7c0, 0xFFC00000'u32, 0x0019E0A4'u32),
+    registerRmwStep(0, RfRegBlock, txPowerCompTail7c4, 0xFFC00000'u32, 0x0019E0A4'u32),
+    registerRmwStep(0, RfRegBlock, txPowerCompTail7c8, 0xFFC00000'u32, 0x0017C0A4'u32),
+    registerRmwStep(0, RfRegBlock, txPowerCompTail7cc, 0xFFC00000'u32, 0x0017C0A4'u32),
+    registerRmwStep(0, RfRegBlock, txPowerCompTail7d0, 0xFFC00000'u32, 0x0017C0A4'u32),
+    registerRmwStep(0, RfRegBlock, txPowerCompTail7d4, 0xFFC00000'u32, 0x00191064'u32),
+    registerRmwStep(0, RfRegBlock, txPowerCompTail7d8, 0xFFC00000'u32, 0x00177064'u32)])
 
 proc writeRfPriFixedValueRegs() =
   ## Port of librf_bl808.a:rf_pri.c.o rf_pri_fixed_val_regs.
@@ -3809,14 +3749,15 @@ var nim_wifi_rf_txcal_power_log* {.exportc.}: array[RfPriTxcalSearchRecords, uin
 var nim_wifi_rf_txcal_amp_log* {.exportc.}: array[RfPriTxcalSearchRecords, uint32]
 var nim_wifi_rf_txcal_tmxcs_power_log* {.exportc.}: array[RfTxcalOsdacTraceEntries, uint32]
 var rfTxcalOsdacCode: uint32
-var nim_wifi_rf_txcal_sample_count* {.exportc.}: uint32
-var nim_wifi_rf_txcal_sample_param_log* {.exportc.}: array[RfTxcalSampleTraceEntries, uint32]
-var nim_wifi_rf_txcal_sample_candidate_log* {.exportc.}: array[RfTxcalSampleTraceEntries, uint32]
-var nim_wifi_rf_txcal_sample_freq_log* {.exportc.}: array[RfTxcalSampleTraceEntries, uint32]
-var nim_wifi_rf_txcal_sample_ctrl_log* {.exportc.}: array[RfTxcalSampleTraceEntries, uint32]
-var nim_wifi_rf_txcal_sample_i_log* {.exportc.}: array[RfTxcalSampleTraceEntries, uint32]
-var nim_wifi_rf_txcal_sample_q_log* {.exportc.}: array[RfTxcalSampleTraceEntries, uint32]
-var nim_wifi_rf_txcal_sample_power_log* {.exportc.}: array[RfTxcalSampleTraceEntries, uint32]
+when defined(bl808WifiRfTraceHistory):
+  var nim_wifi_rf_txcal_sample_count* {.exportc.}: uint32
+  var nim_wifi_rf_txcal_sample_param_log* {.exportc.}: array[RfTxcalSampleTraceEntries, uint32]
+  var nim_wifi_rf_txcal_sample_candidate_log* {.exportc.}: array[RfTxcalSampleTraceEntries, uint32]
+  var nim_wifi_rf_txcal_sample_freq_log* {.exportc.}: array[RfTxcalSampleTraceEntries, uint32]
+  var nim_wifi_rf_txcal_sample_ctrl_log* {.exportc.}: array[RfTxcalSampleTraceEntries, uint32]
+  var nim_wifi_rf_txcal_sample_i_log* {.exportc.}: array[RfTxcalSampleTraceEntries, uint32]
+  var nim_wifi_rf_txcal_sample_q_log* {.exportc.}: array[RfTxcalSampleTraceEntries, uint32]
+  var nim_wifi_rf_txcal_sample_power_log* {.exportc.}: array[RfTxcalSampleTraceEntries, uint32]
 var wifiRfRxcalRecordWord0Log* {.exportc: "nim_wifi_rf_rxcal_word0_log".}: array[4, uint32]
 var wifiRfRxcalRecordWord1Log* {.exportc: "nim_wifi_rf_rxcal_word1_log".}: array[4, uint32]
 var nim_wifi_rf_rxcal_power_log* {.exportc.}: array[4, uint32]
@@ -3841,31 +3782,29 @@ proc sampleRfTxcalAverage(): tuple[ok: bool, value: int32, ctrl, mode, iRaw: uin
 proc rfPriWriteTxPowerTable(scope: RfPriPowerTableScope = rfPowerAll;
     phases: set[RfPriPowerTablePhase] = {rfPowerFields, rfPowerCalibration})
 proc rfPriConfigChannelForCal(loChannelIndex: int)
-var nim_wifi_rf_roscal_search_log* {.exportc.}: array[16, uint32]
-var nim_wifi_rf_fcal_search_log* {.exportc.}: array[16, uint32]
-var nim_wifi_rf_rccal_search_log* {.exportc.}: array[32, uint32]
-var nim_wifi_rf_rccal_power_log* {.exportc.}: array[32, uint32]
+when defined(bl808WifiRfTraceHistory):
+  var nim_wifi_rf_roscal_search_log* {.exportc.}: array[16, uint32]
+  var nim_wifi_rf_fcal_search_log* {.exportc.}: array[16, uint32]
+  var nim_wifi_rf_rccal_search_log* {.exportc.}: array[32, uint32]
+  var nim_wifi_rf_rccal_power_log* {.exportc.}: array[32, uint32]
 
 proc rfSignedByte(value: uint8): int16 {.inline.} =
   cast[int8](value).int16
 
-proc rfSignExtend16(value: int32): int16 {.inline.} =
-  cast[int16](uint16(value and 0xFFFF'i32))
-
-proc rfCalibWord(index: int): uint32 {.inline.} =
-  cast[ptr UncheckedArray[uint32]](rfCalibDataGlobal)[index]
+proc rfCalibWord(index: int; bank = rfCalibDataGlobal): uint32 {.inline.} =
+  cast[ptr UncheckedArray[uint32]](bank)[index]
 
 proc rfCalibSetWord(index: int, value: uint32) {.inline.} =
   cast[ptr UncheckedArray[uint32]](rfCalibDataGlobal)[index] = value
 
-proc rfCalibHalf(index: int): uint16 {.inline.} =
-  cast[ptr UncheckedArray[uint16]](rfCalibDataGlobal)[index]
+proc rfCalibHalf(index: int; bank = rfCalibDataGlobal): uint16 {.inline.} =
+  cast[ptr UncheckedArray[uint16]](bank)[index]
 
 proc rfCalibSetHalf(index: int, value: uint16) {.inline.} =
   cast[ptr UncheckedArray[uint16]](rfCalibDataGlobal)[index] = value
 
-proc rfCalibByte(offset: int): uint8 {.inline.} =
-  cast[ptr UncheckedArray[uint8]](rfCalibDataGlobal)[offset]
+proc rfCalibByte(offset: int; bank = rfCalibDataGlobal): uint8 {.inline.} =
+  cast[ptr UncheckedArray[uint8]](bank)[offset]
 
 proc rfCalibSetByte(offset: int, value: uint8) {.inline.} =
   cast[ptr UncheckedArray[uint8]](rfCalibDataGlobal)[offset] = value
@@ -3874,17 +3813,17 @@ proc rfCalibBzTxcalRecordByteOffset(bzTxcalRecordIndex: int): int {.inline.} =
   RfCalibBzTxcalRecordBaseByte +
     bzTxcalRecordIndex * RfCalibBzTxcalRecordStrideBytes
 
-proc rfCalibBzTxcalRecordWord0(bzTxcalRecordIndex: int): uint32 {.inline.} =
+proc rfCalibBzTxcalRecordWord0(bzTxcalRecordIndex: int; bank = rfCalibDataGlobal): uint32 {.inline.} =
   let bzTxcalRecordByteOffset =
     rfCalibBzTxcalRecordByteOffset(bzTxcalRecordIndex)
-  rfCalibByte(bzTxcalRecordByteOffset).uint32 or
-    (rfCalibByte(bzTxcalRecordByteOffset + 1).uint32 shl 8) or
-    (rfCalibHalf((bzTxcalRecordByteOffset + 2) div 2).uint32 shl 16)
+  rfCalibByte(bzTxcalRecordByteOffset, bank).uint32 or
+    (rfCalibByte(bzTxcalRecordByteOffset + 1, bank).uint32 shl 8) or
+    (rfCalibHalf((bzTxcalRecordByteOffset + 2) div 2, bank).uint32 shl 16)
 
-proc rfCalibBzTxcalRecordWord1(bzTxcalRecordIndex: int): uint32 {.inline.} =
+proc rfCalibBzTxcalRecordWord1(bzTxcalRecordIndex: int; bank = rfCalibDataGlobal): uint32 {.inline.} =
   let bzTxcalRecordByteOffset =
     rfCalibBzTxcalRecordByteOffset(bzTxcalRecordIndex)
-  rfCalibHalf((bzTxcalRecordByteOffset + 4) div 2).uint32
+  rfCalibHalf((bzTxcalRecordByteOffset + 4) div 2, bank).uint32
 
 proc rfCalibStoreBzTxcalRecordWords(bzTxcalRecordIndex: int;
                                     bzTxcalPackedWord0,
@@ -4075,67 +4014,69 @@ proc rfPriPopulateTxcalRf70ReplayFields() =
 
 
 proc rfPriCaptureWb03AuthTxPrePush() =
-  let rf = rfRegs()
-  nimFwDbgAuthRfPrePush[0] = volatileLoad(addr rf.txcalParam70)
-  nimFwDbgAuthRfPrePush[1] = volatileLoad(addr rf.txcalDfe88)
-  nimFwDbgAuthRfPrePush[2] = volatileLoad(addr rf.calPathConfig8c)
-  nimFwDbgAuthRfPrePush[3] = volatileLoad(addr rf.fcalCtrlA0)
-  nimFwDbgAuthRfPrePush[4] = volatileLoad(addr rf.channelCalStatusB4)
-  nimFwDbgAuthRfPrePush[5] = volatileLoad(addr rf.channelFcalConfigBc)
-  nimFwDbgAuthRfPrePush[6] = volatileLoad(addr rf.optimizeCtrlD0)
-  nimFwDbgAuthRfPrePush[7] = volatileLoad(addr rf.txcalTosdac600)
+  when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+    let rf = rfRegs()
+    nimFwDbgAuthRfPrePush[0] = volatileLoad(addr rf.txcalParam70)
+    nimFwDbgAuthRfPrePush[1] = volatileLoad(addr rf.txcalDfe88)
+    nimFwDbgAuthRfPrePush[2] = volatileLoad(addr rf.calPathConfig8c)
+    nimFwDbgAuthRfPrePush[3] = volatileLoad(addr rf.fcalCtrlA0)
+    nimFwDbgAuthRfPrePush[4] = volatileLoad(addr rf.channelCalStatusB4)
+    nimFwDbgAuthRfPrePush[5] = volatileLoad(addr rf.channelFcalConfigBc)
+    nimFwDbgAuthRfPrePush[6] = volatileLoad(addr rf.optimizeCtrlD0)
+    nimFwDbgAuthRfPrePush[7] = volatileLoad(addr rf.txcalTosdac600)
 
 proc captureAuthTxHwPrePush(desc: ptr HostTxDescView, thd: ptr HostTxHwDescView) =
-  nimFwDbgAuthHwPrePush[0] = desc.descriptorStatus
-  nimFwDbgAuthHwPrePush[1] = cast[uint32](desc.cfmDst)
-  nimFwDbgAuthHwPrePush[2] =
-    desc.frameLen.uint32 or (desc.seqAssigned.uint32 shl 16)
-  nimFwDbgAuthHwPrePush[3] =
-    desc.staIdx.uint32 or (desc.vifIdx.uint32 shl 8) or
-    (desc.hostVifType.uint32 shl 16) or (desc.staInfoIdx.uint32 shl 24)
-  nimFwDbgAuthHwPrePush[4] = desc.bufferPtrs[0]
-  nimFwDbgAuthHwPrePush[5] = desc.bufferLens[0]
-  nimFwDbgAuthHwPrePush[6] = desc.pendingMacTime
-  nimFwDbgAuthHwPrePush[7] = cast[uint32](desc.policy)
-  nimFwDbgAuthHwPrePush[8] =
-    desc.hdrLen.uint32 or (desc.qosExtLen.uint32 shl 8) or
-    (desc.secTailLen.uint32 shl 16)
-  nimFwDbgAuthHwPrePush[9] = desc.statusInfo
-  when defined(bl808m0) and cpuEndian == littleEndian:
-    # Slots 10..18 match the packed RV32 descriptor's words at bytes 16..51.
-    discard c_memcpy(addr nimFwDbgAuthHwPrePush[10], addr thd.status,
-                     csize_t(9 * sizeof(uint32)))
-  else:
-    nimFwDbgAuthHwPrePush[10] = thd.status
-    nimFwDbgAuthHwPrePush[11] = thd.payloadStart
-    nimFwDbgAuthHwPrePush[12] = thd.payloadEnd
-    nimFwDbgAuthHwPrePush[13] = thd.frameLen
-    nimFwDbgAuthHwPrePush[14] = thd.frameLenToRetryLimitPadding
-    nimFwDbgAuthHwPrePush[15] = thd.retryLimitControl
-    nimFwDbgAuthHwPrePush[16] = cast[uint32](thd.chainedThd)
-    nimFwDbgAuthHwPrePush[17] = thd.chainedThdToAckPolicyPadding0
-    nimFwDbgAuthHwPrePush[18] = thd.chainedThdToAckPolicyPadding1
-  nimFwDbgAuthHwPrePush[19] = thd.controlFlags
-  nimFwDbgAuthHwPrePush[20] = thd.chainedThdToAckPolicyPadding2
-  nimFwDbgAuthHwPrePush[21] = thd.ackPolicyControl
-  nimFwDbgAuthHwPrePush[22] = thd.confirmStatus
-  if thd.chainedThd != nil:
-    let rate = hostTxRateTemplateAt(thd.chainedThd)
+  when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+    nimFwDbgAuthHwPrePush[0] = desc.descriptorStatus
+    nimFwDbgAuthHwPrePush[1] = cast[uint32](desc.cfmDst)
+    nimFwDbgAuthHwPrePush[2] =
+      desc.frameLen.uint32 or (desc.seqAssigned.uint32 shl 16)
+    nimFwDbgAuthHwPrePush[3] =
+      desc.staIdx.uint32 or (desc.vifIdx.uint32 shl 8) or
+      (desc.hostVifType.uint32 shl 16) or (desc.staInfoIdx.uint32 shl 24)
+    nimFwDbgAuthHwPrePush[4] = desc.bufferPtrs[0]
+    nimFwDbgAuthHwPrePush[5] = desc.bufferLens[0]
+    nimFwDbgAuthHwPrePush[6] = desc.pendingMacTime
+    nimFwDbgAuthHwPrePush[7] = cast[uint32](desc.policy)
+    nimFwDbgAuthHwPrePush[8] =
+      desc.hdrLen.uint32 or (desc.qosExtLen.uint32 shl 8) or
+      (desc.secTailLen.uint32 shl 16)
+    nimFwDbgAuthHwPrePush[9] = desc.statusInfo
     when defined(bl808m0) and cpuEndian == littleEndian:
-      # Skip pendingCount and the three retry-rate words, as before.
-      discard c_memcpy(addr nimFwDbgAuthHwPrePush[23], addr rate.magic, 12)
-      discard c_memcpy(addr nimFwDbgAuthHwPrePush[26], addr rate.policyWord, 8)
-      discard c_memcpy(addr nimFwDbgAuthHwPrePush[28], addr rate.txPower, 16)
+      # Slots 10..18 match the packed RV32 descriptor's words at bytes 16..51.
+      discard c_memcpy(addr nimFwDbgAuthHwPrePush[10], addr thd.status,
+                       csize_t(9 * sizeof(uint32)))
     else:
-      nimFwDbgAuthHwPrePush[23] = rate.magic
-      nimFwDbgAuthHwPrePush[24] = rate.ntxConfig
-      nimFwDbgAuthHwPrePush[25] = rate.bwMask
-      nimFwDbgAuthHwPrePush[26] = rate.policyWord
-      nimFwDbgAuthHwPrePush[27] = rate.rateWord
-      nimFwDbgAuthHwPrePush[28] = rate.txPower.uint32
-      nimFwDbgAuthHwPrePush[29] = rate.retryTxPowerControl0
-      nimFwDbgAuthHwPrePush[30] = rate.retryTxPowerControl1
-      nimFwDbgAuthHwPrePush[31] = rate.retryTxPowerControl2
+      nimFwDbgAuthHwPrePush[10] = thd.status
+      nimFwDbgAuthHwPrePush[11] = thd.payloadStart
+      nimFwDbgAuthHwPrePush[12] = thd.payloadEnd
+      nimFwDbgAuthHwPrePush[13] = thd.frameLen
+      nimFwDbgAuthHwPrePush[14] = thd.frameLenToRetryLimitPadding
+      nimFwDbgAuthHwPrePush[15] = thd.retryLimitControl
+      nimFwDbgAuthHwPrePush[16] = cast[uint32](thd.chainedThd)
+      nimFwDbgAuthHwPrePush[17] = thd.chainedThdToAckPolicyPadding0
+      nimFwDbgAuthHwPrePush[18] = thd.chainedThdToAckPolicyPadding1
+    nimFwDbgAuthHwPrePush[19] = thd.controlFlags
+    nimFwDbgAuthHwPrePush[20] = thd.chainedThdToAckPolicyPadding2
+    nimFwDbgAuthHwPrePush[21] = thd.ackPolicyControl
+    nimFwDbgAuthHwPrePush[22] = thd.confirmStatus
+    if thd.chainedThd != nil:
+      let rate = hostTxRateTemplateAt(thd.chainedThd)
+      when defined(bl808m0) and cpuEndian == littleEndian:
+        # Skip pendingCount and the three retry-rate words, as before.
+        discard c_memcpy(addr nimFwDbgAuthHwPrePush[23], addr rate.magic, 12)
+        discard c_memcpy(addr nimFwDbgAuthHwPrePush[26], addr rate.policyWord, 8)
+        discard c_memcpy(addr nimFwDbgAuthHwPrePush[28], addr rate.txPower, 16)
+      else:
+        nimFwDbgAuthHwPrePush[23] = rate.magic
+        nimFwDbgAuthHwPrePush[24] = rate.ntxConfig
+        nimFwDbgAuthHwPrePush[25] = rate.bwMask
+        nimFwDbgAuthHwPrePush[26] = rate.policyWord
+        nimFwDbgAuthHwPrePush[27] = rate.rateWord
+        nimFwDbgAuthHwPrePush[28] = rate.txPower.uint32
+        nimFwDbgAuthHwPrePush[29] = rate.retryTxPowerControl0
+        nimFwDbgAuthHwPrePush[30] = rate.retryTxPowerControl1
+        nimFwDbgAuthHwPrePush[31] = rate.retryTxPowerControl2
 
 proc applyForcedInternalMgmtTxPower(thd: ptr HostTxHwDescView) {.inline.} =
   when declared(NimFwForcedMgmtTxPower):
@@ -4196,39 +4137,40 @@ proc setRfLoAcal(loChannelIndex: int, acal: uint16) =
   rfCalibSetHalf(loCalibrationHalfwordIndex, packedLoCalibrationHalfword)
   channelAcalTable[loChannelIndex] = acal
 
+include rf_bl808_channel_tables
+
 proc rfPriXtalTablesReady(): bool {.inline.} =
   bl808RfPriXtalTableIndex >= 0 and
-    bl808RfPriXtalTableIndex.int < RfChannelDivTables.len
+    bl808RfPriXtalTableIndex.int < RfChannelDivRows.len
 
 proc rfPriChannelDivValue(channel: int): uint32 {.inline.} =
-  RfChannelDivTables[bl808RfPriXtalTableIndex.int][channel]
+  rfChannelRowValue(unsafeAddr RfChannelDivRows[bl808RfPriXtalTableIndex.int], channel)
 
 proc rfPriChannelCntValue(channel: int): uint16 {.inline.} =
-  RfChannelCntTables[bl808RfPriXtalTableIndex.int][channel]
+  rfChannelRowValue(unsafeAddr RfChannelCntRows[bl808RfPriXtalTableIndex.int], channel).uint16
 
 proc rfPriLoFcalCountBound(bound: int): uint16 {.inline.} =
   RfChannelCntRanges[bl808RfPriXtalTableIndex.int][bound]
 
-proc saveRfPriCalState(): RfPriCalState
+proc saveLegacyRfCalibration(state: var RfPriCalState)
+proc saveRfPriCalState(): RfPriCalState {.noinit.}
 proc restoreRfPriCalState(state: RfPriCalState)
-
-include rf_bl808_calibration_snapshot
 
 when defined(bl808WifiNativeWlanCalibration):
   type RfLoCalState = object
-    case native: bool
-    of true: bl808: Bl808RfCalibrationSnapshot
-    of false: legacy: RfPriCalState
+    native: bool
+    registers: RfPriCalState
 
-  proc saveRfLoCalState(): RfLoCalState =
-    if rfBankUsesBl808LoCal():
-      RfLoCalState(native: true, bl808: saveBl808CalibrationState())
+  proc saveRfLoCalState(): RfLoCalState {.noinit.} =
+    result.native = rfBankUsesBl808LoCal()
+    if result.native:
+      saveCalibrationRegisters(Bl808CalibrationRegisters, result.registers)
     else:
-      RfLoCalState(native: false, legacy: saveRfPriCalState())
+      saveLegacyRfCalibration(result.registers)
 
   proc restoreRfLoCalState(saved: RfLoCalState) =
-    if saved.native: restoreBl808CalibrationState(saved.bl808)
-    else: restoreRfPriCalState(saved.legacy)
+    if saved.native: restoreBl808CalibrationState(saved.registers)
+    else: restoreRfPriCalState(saved.registers)
 
 proc waitRfFcalReady(): bool =
   let rf = rfRegs()
@@ -4277,10 +4219,11 @@ proc prepareRfPriLoFcal() =
   writeRfFcalCode(0x80'u16)
   updateReg32(addr rf.txcalCtrlB8, not 0x00003000'u32, 0'u32)
   updateReg32(addr rf.calResultA8, 0xFFFF0000'u32, bl808RfPriFcalDiv.uint32)
-  volatileStore(addr rf.sdmDivC4, 0x01000000'u32)
-  updateReg32(addr rf.sdmCtrlC0, not 0'u32, 0x00001000'u32)
-  updateReg32(addr rf.sdmCtrlC0, not 0x00010000'u32, 0'u32)
-  updateReg32(addr rf.txcalCtrlB8, not 0'u32, 0x00010000'u32)
+  applyRfRegisterProgram([
+    rfStoreStep(sdmDivC4, 0x01000000'u32),
+    rfRmwStep(sdmCtrlC0, not 0'u32, 0x00001000'u32),
+    rfRmwStep(sdmCtrlC0, not 0x00010000'u32, 0'u32),
+    rfRmwStep(txcalCtrlB8, not 0'u32, 0x00010000'u32)])
   waitRfCalibrationUs(10'u32)
   updateReg32(addr rf.sdmCtrlC0, not 0'u32, 0x00010000'u32)
   updateReg32(addr rf.txcalCtrlB8, not 0x00010000'u32, 0'u32)
@@ -4290,17 +4233,19 @@ proc prepareRfPriLoFcal() =
 
 proc chooseRfBaseFcalCode(): uint16 =
   var code = 0x80'u16
-  var logIndex = 0
+  when defined(bl808WifiRfTraceHistory):
+    var logIndex = 0
   while true:
     var fcalSearchStep = 0x40'u16
     while fcalSearchStep != 0'u16:
       writeRfFcalCode(code)
       waitRfCalibrationUs(100'u32)
       let count = sampleRfFcalCount()
-      if logIndex < nim_wifi_rf_fcal_search_log.len:
-        nim_wifi_rf_fcal_search_log[logIndex] =
-          (uint32(code) shl 24) or (uint32(fcalSearchStep) shl 16) or uint32(count)
-        inc logIndex
+      when defined(bl808WifiRfTraceHistory):
+        if logIndex < nim_wifi_rf_fcal_search_log.len:
+          nim_wifi_rf_fcal_search_log[logIndex] =
+            (uint32(code) shl 24) or (uint32(fcalSearchStep) shl 16) or uint32(count)
+          inc logIndex
       if count < rfPriLoFcalCountBound(0):
         code = uint16((uint32(code) - uint32(fcalSearchStep)) and 0x00FF'u32)
       elif count > rfPriLoFcalCountBound(1):
@@ -4346,51 +4291,49 @@ proc runRfPriLoFcal() =
       writeRfFcalCode(code)
     waitRfCalibrationUs(100'u32)
     measured[measuredLen] = sampleRfFcalCount()
-    if measuredLen < 7:
-      nim_wifi_rf_fcal_search_log[8 + measuredLen] =
-        (uint32(code) shl 16) or uint32(measured[measuredLen])
+    when defined(bl808WifiRfTraceHistory):
+      if measuredLen < 7:
+        nim_wifi_rf_fcal_search_log[8 + measuredLen] =
+          (uint32(code) shl 16) or uint32(measured[measuredLen])
     inc measuredLen
     if measuredLen > 1 and measured[measuredLen - 1] > rfPriLoFcalCountBound(2):
       break
     code = uint16((code.uint32 - 1'u32) and (if native: 0xFFFF'u32 else: 0xFF'u32))
 
-  nim_wifi_rf_fcal_search_log[15] =
-    if measuredLen == 0:
-      (uint32(baseCode) shl 24)
-    else:
-      (uint32(baseCode) shl 24) or (uint32(measuredLen) shl 16) or
-        uint32(measured[measuredLen - 1])
+  when defined(bl808WifiRfTraceHistory):
+    nim_wifi_rf_fcal_search_log[15] =
+      if measuredLen == 0:
+        (uint32(baseCode) shl 24)
+      else:
+        (uint32(baseCode) shl 24) or (uint32(measuredLen) shl 16) or
+          uint32(measured[measuredLen - 1])
 
-  var fcalCodes: array[RfLoChannelCount, uint16]
+  var codeBackoffs: array[RfLoChannelCount, uint8]
   var channelCountCrossingIndex = 0
   for loChannelCalIndex in 0 ..< RfLoChannelCount:
     let targetCount = rfPriChannelCntValue(loChannelCalIndex)
     while channelCountCrossingIndex < measuredLen and
         measured[channelCountCrossingIndex] < targetCount:
       inc channelCountCrossingIndex
-    var fcal: int
-    if measuredLen == 0:
-      fcal = int(baseCode) + 2
-    elif channelCountCrossingIndex == 0:
-      fcal = int(baseCode) + 2
-    elif channelCountCrossingIndex >= measuredLen:
-      fcal = int(baseCode) + 2 - (measuredLen - 1)
-    else:
-      fcal = int(baseCode) + 2 - channelCountCrossingIndex
-      if not native:
-        let belowDistance = targetCount.int - measured[channelCountCrossingIndex - 1].int
-        let aboveDistance = measured[channelCountCrossingIndex].int - targetCount.int
-        if belowDistance < aboveDistance:
-          inc fcal
-    fcalCodes[loChannelCalIndex] = uint16(fcal and 0xFFFF)
+    var backoff = min(channelCountCrossingIndex, max(0, measuredLen - 1))
+    if not native and channelCountCrossingIndex > 0 and
+        channelCountCrossingIndex < measuredLen:
+      let belowDistance = targetCount.int - measured[channelCountCrossingIndex - 1].int
+      let aboveDistance = measured[channelCountCrossingIndex].int - targetCount.int
+      if belowDistance < aboveDistance:
+        dec backoff
+    # The FCAL sweep has at most 40 samples. Keep only the distance from
+    # baseCode + 2 until the RF registers have been restored.
+    codeBackoffs[loChannelCalIndex] = backoff.uint8
     # BL808 rf_pri_lo_fcal+0x318..0x352 keeps the first crossing, not the
     # adjacent sample with minimum error. Stay bounded if none crosses.
     channelCountCrossingIndex = if native: 0 else: max(0, channelCountCrossingIndex - 1)
 
   when defined(bl808WifiNativeWlanCalibration): restoreRfLoCalState(saved)
   else: restoreRfPriCalState(saved)
-  for loChannelCalIndex in 0 ..< RfLoChannelCount:
-    setRfLoFcal(loChannelCalIndex, fcalCodes[loChannelCalIndex])
+  let first = baseCode.int + 2
+  for loChannelCalIndex, backoff in codeBackoffs:
+    setRfLoFcal(loChannelCalIndex, uint16((first - backoff.int) and 0xFFFF))
   updateReg32(addr rf.calMode14, not 0'u32, 0x00000030'u32)
   nim_wifi_rf_last_lo_fcal = uint32(rfLoFcal(RfLoChannelCount - 1))
 
@@ -4443,153 +4386,32 @@ proc runRfPriLoAcal() =
   updateReg32(addr rf.calMode14, not 0'u32, 0x000000C0'u32)
   nim_wifi_rf_last_lo_acal = uint32(rfLoAcal(RfLoChannelCount - 1))
 
-proc saveRfPriCalState(): RfPriCalState =
+proc saveLegacyRfCalibration(state: var RfPriCalState) =
   inc nimFwDbgRfCalSaveCount
-  let rf = rfRegs()
-  let dfe = rfDfeInitRegs()
-  result.baseCtrl1 = volatileLoad(addr rf.baseCtrl1)
-  result.synthCtrl2c = volatileLoad(addr rf.synthCtrl2c)
-  result.calCtrl1c = volatileLoad(addr rf.calCtrl1c)
-  result.priModeCtrl30 = volatileLoad(addr rf.priModeCtrl30)
-  result.txcalCtrlB8 = volatileLoad(addr rf.txcalCtrlB8)
-  result.sdmCtrlC0 = volatileLoad(addr rf.sdmCtrlC0)
-  result.sdmDivC4 = volatileLoad(addr rf.sdmDivC4)
-  result.hbnCtrl30 = volatileLoad(addr dfe.hbnCtrl30)
-  result.txcalDfe88 = volatileLoad(addr rf.txcalDfe88)
-  result.calPathCtrl90 = volatileLoad(addr rf.calPathCtrl90)
-  result.txcalTosdac600 = volatileLoad(addr rf.txcalTosdac600)
-  result.calMeasurePrep60c = volatileLoad(addr rf.calMeasurePrep60c)
-  result.measureCtrl618 = volatileLoad(addr rf.measureCtrl618)
-  result.measureMode61c = volatileLoad(addr rf.measureMode61c)
-  result.rccalTone48 = volatileLoad(addr rf.rccalTone48)
-  result.calSingenCtrl20c = volatileLoad(addr rf.calSingenCtrl20c)
-  result.calSingenAmpLo214 = volatileLoad(addr rf.calSingenAmpLo214)
-  result.calSingenAmpHi218 = volatileLoad(addr rf.calSingenAmpHi218)
-  result.calDfeGate23c = volatileLoad(addr rf.calDfeGate23c)
-  result.calDfeState240 = volatileLoad(addr rf.calDfeState240)
-  result.calDfeState244 = volatileLoad(addr rf.calDfeState244)
-  result.calMixerStateF0 = volatileLoad(addr rf.calMixerStateF0)
-  result.txcalGain64 = volatileLoad(addr rf.txcalGain64)
-  result.txcalBias58 = volatileLoad(addr rf.txcalBias58)
-  result.rxMode220 = volatileLoad(addr rf.rxMode220)
-  result.txcalParam74 = volatileLoad(addr rf.txcalParam74)
-  result.acalCtrlA4 = volatileLoad(addr rf.acalCtrlA4)
-  nimFwDbgRfCalSaveRf2c = result.synthCtrl2c
-  nimFwDbgRfCalSaveRf88 = result.txcalDfe88
+  saveCalibrationRegisters(LegacyCalibrationRegisters, state)
+  nimFwDbgRfCalSaveRf2c = state[LegacySynthSlot]
+  nimFwDbgRfCalSaveRf88 = state[LegacyDfeSlot]
+
+proc saveRfPriCalState(): RfPriCalState {.noinit.} =
+  saveLegacyRfCalibration(result)
 
 proc restoreRfPriCalState(state: RfPriCalState) =
   inc nimFwDbgRfCalRestoreCount
+  nimFwDbgRfCalRestoreRf2c = state[LegacySynthSlot]
+  nimFwDbgRfCalRestoreRf88 = state[LegacyDfeSlot]
+  restoreCalibrationRegisters(LegacyCalibrationRegisters, state)
   let rf = rfRegs()
-  let dfe = rfDfeInitRegs()
-  nimFwDbgRfCalRestoreRf2c = state.synthCtrl2c
-  nimFwDbgRfCalRestoreRf88 = state.txcalDfe88
-  volatileStore(addr rf.baseCtrl1, state.baseCtrl1)
-  volatileStore(addr rf.synthCtrl2c, state.synthCtrl2c)
-  volatileStore(addr rf.calCtrl1c, state.calCtrl1c)
-  volatileStore(addr rf.priModeCtrl30, state.priModeCtrl30)
-  volatileStore(addr rf.txcalCtrlB8, state.txcalCtrlB8)
-  volatileStore(addr rf.sdmCtrlC0, state.sdmCtrlC0)
-  volatileStore(addr rf.sdmDivC4, state.sdmDivC4)
-  volatileStore(addr dfe.hbnCtrl30, state.hbnCtrl30)
-  volatileStore(addr rf.txcalDfe88, state.txcalDfe88)
-  volatileStore(addr rf.calPathCtrl90, state.calPathCtrl90)
-  volatileStore(addr rf.txcalTosdac600, state.txcalTosdac600)
-  volatileStore(addr rf.calMeasurePrep60c, state.calMeasurePrep60c)
-  volatileStore(addr rf.measureCtrl618, state.measureCtrl618)
-  volatileStore(addr rf.measureMode61c, state.measureMode61c)
-  volatileStore(addr rf.rccalTone48, state.rccalTone48)
-  volatileStore(addr rf.calSingenCtrl20c, state.calSingenCtrl20c)
-  volatileStore(addr rf.calSingenAmpLo214, state.calSingenAmpLo214)
-  volatileStore(addr rf.calSingenAmpHi218, state.calSingenAmpHi218)
-  volatileStore(addr rf.calDfeGate23c, state.calDfeGate23c)
-  volatileStore(addr rf.calDfeState240, state.calDfeState240)
-  volatileStore(addr rf.calDfeState244, state.calDfeState244)
-  volatileStore(addr rf.calMixerStateF0, state.calMixerStateF0)
-  volatileStore(addr rf.txcalGain64, state.txcalGain64)
-  volatileStore(addr rf.txcalBias58, state.txcalBias58)
-  volatileStore(addr rf.rxMode220, state.rxMode220)
-  volatileStore(addr rf.txcalParam74, state.txcalParam74)
-  volatileStore(addr rf.acalCtrlA4, state.acalCtrlA4)
   nimFwDbgRfCalRestoreReadbackRf2c = volatileLoad(addr rf.synthCtrl2c)
   nimFwDbgRfCalRestoreReadbackRf88 = volatileLoad(addr rf.txcalDfe88)
   nimFwDbgRfCalRestoreRf8c = volatileLoad(addr rf.calPathConfig8c)
 
 proc rf_pri_save_state_before_cal() {.exportc, cdecl.} =
-  ## Port of librf_bl808.a:rf_pri.c.o
-  ## rf_pri_save_state_before_cal+0x0..0x13a.
-  ## The public ABI uses global snapshot storage; local calibrations keep
-  ## independent stack snapshots of the same vendor-owned registers.
-  inc nimFwDbgRfCalSaveCount
-  let rf = rfRegs()
-  let dfe = rfDfeInitRegs()
-  bl808RfPriVendorCalState.baseCtrl1 = volatileLoad(addr rf.baseCtrl1)
-  bl808RfPriVendorCalState.synthCtrl2c = volatileLoad(addr rf.synthCtrl2c)
-  bl808RfPriVendorCalState.calCtrl1c = volatileLoad(addr rf.calCtrl1c)
-  bl808RfPriVendorCalState.priModeCtrl30 = volatileLoad(addr rf.priModeCtrl30)
-  bl808RfPriVendorCalState.txcalCtrlB8 = volatileLoad(addr rf.txcalCtrlB8)
-  bl808RfPriVendorCalState.sdmCtrlC0 = volatileLoad(addr rf.sdmCtrlC0)
-  bl808RfPriVendorCalState.sdmDivC4 = volatileLoad(addr rf.sdmDivC4)
-  bl808RfPriVendorCalState.hbnCtrl30 = volatileLoad(addr dfe.hbnCtrl30)
-  bl808RfPriVendorCalState.txcalDfe88 = volatileLoad(addr rf.txcalDfe88)
-  bl808RfPriVendorCalState.calPathCtrl90 = volatileLoad(addr rf.calPathCtrl90)
-  bl808RfPriVendorCalState.txcalTosdac600 = volatileLoad(addr rf.txcalTosdac600)
-  bl808RfPriVendorCalState.calMeasurePrep60c = volatileLoad(addr rf.calMeasurePrep60c)
-  bl808RfPriVendorCalState.measureCtrl618 = volatileLoad(addr rf.measureCtrl618)
-  bl808RfPriVendorCalState.measureMode61c = volatileLoad(addr rf.measureMode61c)
-  bl808RfPriVendorCalState.rccalTone48 = volatileLoad(addr rf.rccalTone48)
-  bl808RfPriVendorCalState.calSingenCtrl20c = volatileLoad(addr rf.calSingenCtrl20c)
-  bl808RfPriVendorCalState.calSingenAmpLo214 = volatileLoad(addr rf.calSingenAmpLo214)
-  bl808RfPriVendorCalState.calSingenAmpHi218 = volatileLoad(addr rf.calSingenAmpHi218)
-  bl808RfPriVendorCalState.calDfeGate23c = volatileLoad(addr rf.calDfeGate23c)
-  bl808RfPriVendorCalState.calDfeState240 = volatileLoad(addr rf.calDfeState240)
-  bl808RfPriVendorCalState.calDfeState244 = volatileLoad(addr rf.calDfeState244)
-  bl808RfPriVendorCalState.calMixerStateF0 = volatileLoad(addr rf.calMixerStateF0)
-  bl808RfPriVendorCalState.txcalGain64 = volatileLoad(addr rf.txcalGain64)
-  bl808RfPriVendorCalState.txcalBias58 = volatileLoad(addr rf.txcalBias58)
-  bl808RfPriVendorCalState.rxMode220 = volatileLoad(addr rf.rxMode220)
-  bl808RfPriVendorCalState.txcalParam74 = volatileLoad(addr rf.txcalParam74)
-  bl808RfPriVendorCalState.acalCtrlA4 = volatileLoad(addr rf.acalCtrlA4)
-  nimFwDbgRfCalSaveRf2c = bl808RfPriVendorCalState.synthCtrl2c
-  nimFwDbgRfCalSaveRf88 = bl808RfPriVendorCalState.txcalDfe88
+  ## The vendor ABI uses global storage. Callers inside the firmware use
+  ## independent snapshots on the stack.
+  saveLegacyRfCalibration(bl808RfPriVendorCalState)
 
 proc rf_pri_restore_state_after_cal() {.exportc, cdecl.} =
-  ## Port of librf_bl808.a:rf_pri.c.o
-  ## rf_pri_restore_state_after_cal+0x0..0x13a.
-  inc nimFwDbgRfCalRestoreCount
-  let rf = rfRegs()
-  let dfe = rfDfeInitRegs()
-  nimFwDbgRfCalRestoreRf2c = bl808RfPriVendorCalState.synthCtrl2c
-  nimFwDbgRfCalRestoreRf88 = bl808RfPriVendorCalState.txcalDfe88
-  volatileStore(addr rf.baseCtrl1, bl808RfPriVendorCalState.baseCtrl1)
-  volatileStore(addr rf.synthCtrl2c, bl808RfPriVendorCalState.synthCtrl2c)
-  volatileStore(addr rf.calCtrl1c, bl808RfPriVendorCalState.calCtrl1c)
-  volatileStore(addr rf.priModeCtrl30, bl808RfPriVendorCalState.priModeCtrl30)
-  volatileStore(addr rf.txcalCtrlB8, bl808RfPriVendorCalState.txcalCtrlB8)
-  volatileStore(addr rf.sdmCtrlC0, bl808RfPriVendorCalState.sdmCtrlC0)
-  volatileStore(addr rf.sdmDivC4, bl808RfPriVendorCalState.sdmDivC4)
-  volatileStore(addr dfe.hbnCtrl30, bl808RfPriVendorCalState.hbnCtrl30)
-  volatileStore(addr rf.txcalDfe88, bl808RfPriVendorCalState.txcalDfe88)
-  volatileStore(addr rf.calPathCtrl90, bl808RfPriVendorCalState.calPathCtrl90)
-  volatileStore(addr rf.txcalTosdac600, bl808RfPriVendorCalState.txcalTosdac600)
-  volatileStore(addr rf.calMeasurePrep60c, bl808RfPriVendorCalState.calMeasurePrep60c)
-  volatileStore(addr rf.measureCtrl618, bl808RfPriVendorCalState.measureCtrl618)
-  volatileStore(addr rf.measureMode61c, bl808RfPriVendorCalState.measureMode61c)
-  volatileStore(addr rf.rccalTone48, bl808RfPriVendorCalState.rccalTone48)
-  volatileStore(addr rf.calSingenCtrl20c, bl808RfPriVendorCalState.calSingenCtrl20c)
-  volatileStore(addr rf.calSingenAmpLo214, bl808RfPriVendorCalState.calSingenAmpLo214)
-  volatileStore(addr rf.calSingenAmpHi218, bl808RfPriVendorCalState.calSingenAmpHi218)
-  volatileStore(addr rf.calDfeGate23c, bl808RfPriVendorCalState.calDfeGate23c)
-  volatileStore(addr rf.calDfeState240, bl808RfPriVendorCalState.calDfeState240)
-  volatileStore(addr rf.calDfeState244, bl808RfPriVendorCalState.calDfeState244)
-  volatileStore(addr rf.calMixerStateF0, bl808RfPriVendorCalState.calMixerStateF0)
-  volatileStore(addr rf.txcalGain64, bl808RfPriVendorCalState.txcalGain64)
-  volatileStore(addr rf.txcalBias58, bl808RfPriVendorCalState.txcalBias58)
-  volatileStore(addr rf.rxMode220, bl808RfPriVendorCalState.rxMode220)
-  volatileStore(addr rf.txcalParam74, bl808RfPriVendorCalState.txcalParam74)
-  volatileStore(addr rf.acalCtrlA4, bl808RfPriVendorCalState.acalCtrlA4)
-  nimFwDbgRfCalRestoreReadbackRf2c = volatileLoad(addr rf.synthCtrl2c)
-  nimFwDbgRfCalRestoreReadbackRf88 = volatileLoad(addr rf.txcalDfe88)
-  nimFwDbgRfCalRestoreRf8c = volatileLoad(addr rf.calPathConfig8c)
+  restoreRfPriCalState(bl808RfPriVendorCalState)
 
 proc rf_pri_cw_stop() {.exportc, cdecl.} =
   ## Port of librf_bl808.a:rf_pri.c.o rf_pri_cw_stop+0x0..0x1a:
@@ -4851,25 +4673,19 @@ proc saturatingRfUint32(value: uint64): uint32 {.inline.} =
   else:
     uint32(value)
 
-proc waitRfRoscalMeasurementReady(): bool =
+proc waitRfMeasurementReady(timeoutCount: var uint32): bool {.noinline.} =
   let rf = rfRegs()
   var stalledPolls = 0
   while true:
     if (volatileLoad(addr rf.measureCtrl618) and RfMeasureReadyMask) != 0'u32:
       return true
     inc stalledPolls
-    if stalledPolls == RfRoscalWaitLimit:
-      inc nim_wifi_rf_roscal_wait_timeout_count
+    if stalledPolls == RfMeasureWaitLimit:
+      inc timeoutCount
       stalledPolls = 0
 
-proc writeRfRoscalCandidate(iBranch: bool, code: uint32) =
-  let maskedRoscalCode = code and RfRoscalCodeMask
-  let rf = rfRegs()
-  if iBranch:
-    updateReg32(addr rf.rbbRccalCtrl80, not RfRoscalIRegMask,
-                maskedRoscalCode shl 8)
-  else:
-    updateReg32(addr rf.rbbRccalCtrl80, not RfRoscalQRegMask, maskedRoscalCode)
+proc waitRfRoscalMeasurementReady(): bool =
+  waitRfMeasurementReady(nim_wifi_rf_roscal_wait_timeout_count)
 
 type
   RfRoscalSample = object
@@ -4893,89 +4709,97 @@ proc sampleRfRoscalMeasurement(iBranch: bool): RfRoscalSample =
 
 proc logRfRoscalSearch(roscalSearchLogSlotIndex: var int, iBranch: bool,
                        code: uint32,
-                       sample: RfRoscalSample) =
-  if roscalSearchLogSlotIndex < nim_wifi_rf_roscal_search_log.len:
-    let branchBit =
-      if iBranch: 0x80000000'u32 else: 0'u32
-    let sampleBits = uint32(sample.signed) and 0x0000FFFF'u32
-    nim_wifi_rf_roscal_search_log[roscalSearchLogSlotIndex] =
-      branchBit or ((code and RfRoscalCodeMask) shl 16) or sampleBits
-    inc roscalSearchLogSlotIndex
+                       sample: RfRoscalSample) {.inline.} =
+  when defined(bl808WifiRfTraceHistory):
+    if roscalSearchLogSlotIndex < nim_wifi_rf_roscal_search_log.len:
+      let branchBit =
+        if iBranch: 0x80000000'u32 else: 0'u32
+      let sampleBits = uint32(sample.signed) and 0x0000FFFF'u32
+      nim_wifi_rf_roscal_search_log[roscalSearchLogSlotIndex] =
+        branchBit or ((code and RfRoscalCodeMask) shl 16) or sampleBits
+      inc roscalSearchLogSlotIndex
 
-proc chooseRfRoscalCode(iBranch: bool): uint8 =
-  var code = 0'i32
-  var roscalSearchStep = 32'i32
-  var logIndex =
-    if iBranch: 0 else: 8
+proc searchRfRoscalCode(iBranch: bool; lanes: ptr uint32;
+                        candidateMask: uint32): int32 {.noinline.} =
+  # Both profiles use the same coarse search and alternating-sign fine walk.
+  # The legacy register accepts six bits; the BL808 demo ORs the full code.
+  let shift = if iBranch: 8 else: 0
+  let keep = not (RfRoscalCodeMask shl shift)
+  template sampleCode(code: int32): RfRoscalSample =
+    updateReg32(lanes, keep, (cast[uint32](code) and candidateMask) shl shift)
+    sampleRfRoscalMeasurement(iBranch)
 
-  for _ in 0 ..< 6:
-    let candidate = code + roscalSearchStep
-    writeRfRoscalCandidate(iBranch, cast[uint32](candidate))
-    let sample = sampleRfRoscalMeasurement(iBranch)
+  var step = 32'i32
+  var logIndex = if iBranch: 0 else: 8
+  while step != 0:
+    let candidate = result + step
+    let sample = sampleCode(candidate)
     logRfRoscalSearch(logIndex, iBranch, cast[uint32](candidate), sample)
     if sample.signed <= 0:
-      code = candidate
-    roscalSearchStep = roscalSearchStep shr 1
+      result = candidate
+    step = step shr 1
 
   var history = 0'u32
   for attempt in 0 ..< 63:
-    writeRfRoscalCandidate(iBranch, cast[uint32](code))
-    let sample = sampleRfRoscalMeasurement(iBranch)
+    let sample = sampleCode(result)
     if attempt < 2:
-      logRfRoscalSearch(logIndex, iBranch, cast[uint32](code), sample)
-    history = (history shl 1) and 0x0F'u32
-    if sample.signed > 0:
-      history = (history + 1'u32) and 0x0F'u32
-      dec code
-      if history == 5'u32:
-        break
-    else:
-      inc code
-      if history == 10'u32:
-        break
+      logRfRoscalSearch(logIndex, iBranch, cast[uint32](result), sample)
+    let positive = sample.signed > 0
+    history = ((history shl 1) or uint32(positive)) and 0xF'u32
+    result += (if positive: -1'i32 else: 1'i32)
+    if history == 5 or history == 10:
+      break
 
+proc chooseRfRoscalCode(iBranch: bool): uint8 =
+  let code = searchRfRoscalCode(iBranch, addr rfRegs().rbbRccalCtrl80, RfRoscalCodeMask)
   uint8(cast[uint32](code) and 0xFF'u32)
 
-proc applyRfRoscalCode(iBranch: bool; code: uint32) =
-  let codeByte = code and 0xFF'u32
-  let codeBits = code and RfRoscalCodeMask
+proc storeRfRoscalCode(iBranch: bool; code: uint32; nativeWlan: bool) {.noinline.} =
   let byteShift = if iBranch: 0 else: 8
+  let packedShift = if nativeWlan and not iBranch: 6 else: byteShift
+  let packedMask = if nativeWlan: RfRoscalCodeMask else: 0xFF'u32
+  let liveCode = if nativeWlan: code else: code and RfRoscalCodeMask
   let rf = rfRegs()
-  # rf_pri_roscal.part.0+0x124/+0x1a4 bind one record base per I/Q result.
-  let records = cast[ptr UncheckedArray[uint32]](rfCalibDataGlobal)
-  for slot, calibrationWordIndex in [24, 22, 20, 18]:
-    if records != nil:
-      updateReg32(addr records[calibrationWordIndex], not (0xFF'u32 shl byteShift),
-                  codeByte shl byteShift)
-    let targetReg = if slot < 2: addr rf.roscalCal1 else: addr rf.roscalCal0
-    let laneShift = (if (slot and 1) == 0: 16 else: 0) + byteShift
-    updateReg32(targetReg, not (RfRoscalCodeMask shl laneShift), codeBits shl laneShift)
-  if iBranch:
-    nim_wifi_rf_last_roscal_i = codeBits
-  else:
-    nim_wifi_rf_last_roscal_q = codeBits
+  let legacyRecords = cast[ptr UncheckedArray[uint32]](rfCalibDataGlobal)
+  for slot, index in [24, 22, 20, 18]:
+    let records =
+      if nativeWlan: cast[ptr UncheckedArray[uint32]](rfCalibDataGlobal)
+      else: legacyRecords
+    if nativeWlan or records != nil:
+      updateReg32(addr records[index], not (packedMask shl packedShift),
+                  (code and packedMask) shl packedShift)
+    let reg = if slot < 2: addr rf.roscalCal1 else: addr rf.roscalCal0
+    let shift = byteShift + (if (slot and 1) == 0: 16 else: 0)
+    updateReg32(reg, not (RfRoscalCodeMask shl shift), liveCode shl shift)
+  if iBranch: nim_wifi_rf_last_roscal_i = code and RfRoscalCodeMask
+  else: nim_wifi_rf_last_roscal_q = code and RfRoscalCodeMask
+
+proc applyRfRoscalCode(iBranch: bool; code: uint32) =
+  storeRfRoscalCode(iBranch, code, false)
 
 proc prepareRfPriRoscal() =
   let rf = rfRegs()
   updateReg32(addr rf.baseCtrl1, not RfCtrlTuneEnableMask, 0'u32)
-  volatileStore(addr rf.synthCtrl2c, 0'u32)
-  updateReg32(addr rf.priModeCtrl30, not 0'u32, 0x00000002'u32)
-  updateReg32(addr rf.priModeCtrl30, 0x21F0FEFF'u32, 0x21F06E00'u32)
-  updateReg32(addr rf.channelFcalConfigBc, not 0'u32, 0x20000000'u32)
-  updateReg32(addr rf.txcalCtrlB8, not 0'u32, 0x01000000'u32)
+  applyRfRegisterProgram([
+    rfStoreStep(synthCtrl2c, 0'u32),
+    rfRmwStep(priModeCtrl30, not 0'u32, 0x00000002'u32),
+    rfRmwStep(priModeCtrl30, 0x21F0FEFF'u32, 0x21F06E00'u32),
+    rfRmwStep(channelFcalConfigBc, not 0'u32, 0x20000000'u32),
+    rfRmwStep(txcalCtrlB8, not 0'u32, 0x01000000'u32)])
   waitRfUs(1'u32)
 
-  updateReg32(addr rf.calDfeGate23c, not 0'u32, 0x00040000'u32)
-  updateReg32(addr rf.rxMode220, not 0x00000180'u32, 0'u32)
-  updateReg32(addr rf.rxMode220, 0xFFFFE7FF'u32, 0x00001082'u32)
-  updateReg32(addr rf.rxMode220, not 0x00000010'u32, 0x00000100'u32)
-  updateReg32(addr rf.calDfeGate23c, not 0'u32, 0x00040000'u32)
-  updateReg32(addr rf.rxMode220, not 0x00000060'u32, 0'u32)
-  updateReg32(addr rf.rxMode220, not 0'u32, 0x00000021'u32)
-  updateReg32(addr rf.rxMode220, not 0'u32, 0x00000040'u32)
-  updateReg32(addr rf.calCtrl1c, not 0'u32, 0x00000200'u32)
-  updateReg32(addr rf.rccalTone48, 0xFFFF8CFF'u32, 0x0000311F'u32)
-  updateReg32(addr rf.rbbRccalCtrl80, not 0x80000000'u32, 0'u32)
+  applyRfRegisterProgram([
+    rfRmwStep(calDfeGate23c, not 0'u32, 0x00040000'u32),
+    rfRmwStep(rxMode220, not 0x00000180'u32, 0'u32),
+    rfRmwStep(rxMode220, 0xFFFFE7FF'u32, 0x00001082'u32),
+    rfRmwStep(rxMode220, not 0x00000010'u32, 0x00000100'u32),
+    rfRmwStep(calDfeGate23c, not 0'u32, 0x00040000'u32),
+    rfRmwStep(rxMode220, not 0x00000060'u32, 0'u32),
+    rfRmwStep(rxMode220, not 0'u32, 0x00000021'u32),
+    rfRmwStep(rxMode220, not 0'u32, 0x00000040'u32),
+    rfRmwStep(calCtrl1c, not 0'u32, 0x00000200'u32),
+    rfRmwStep(rccalTone48, 0xFFFF8CFF'u32, 0x0000311F'u32),
+    rfRmwStep(rbbRccalCtrl80, not 0x80000000'u32, 0'u32)])
 
 proc runRfPriRoscal() =
   let rf = rfRegs()
@@ -5004,15 +4828,7 @@ proc rf_pri_roscal() {.exportc, cdecl.} =
   runRfPriRoscal()
 
 proc waitRfRccalMeasurementReady(): bool =
-  let rf = rfRegs()
-  var stalledPolls = 0
-  while true:
-    if (volatileLoad(addr rf.measureCtrl618) and RfMeasureReadyMask) != 0'u32:
-      return true
-    inc stalledPolls
-    if stalledPolls == RfRccalWaitLimit:
-      inc nim_wifi_rf_rccal_wait_timeout_count
-      stalledPolls = 0
+  waitRfMeasurementReady(nim_wifi_rf_rccal_wait_timeout_count)
 
 proc sampleRfRccalPower(): uint32 =
   let rf = rfRegs()
@@ -5039,13 +4855,12 @@ proc primeRfRccalPowerMeasurement() =
   discard volatileLoad(addr rf.measureI620)
   updateReg32(addr rf.measureCtrl618, not RfMeasureRccalTriggerMask, 0'u32)
 
-proc publishRfRccalResults() =
+proc storeRfRccalLanes(lanes: ptr uint32): ptr uint32 {.noinline.} =
   let records = cast[ptr UncheckedArray[uint32]](rfCalibDataGlobal)
   if records == nil:
-    return
-  let rf = rfRegs()
+    return nil
   let word = addr records[RfCalibRccalReplayWordIndex]
-  let searchLanes = volatileLoad(addr rf.rccalReplay84)
+  let searchLanes = volatileLoad(lanes)
   # rf_pri_rccal.part.0+0x510/+0x524/+0x538/+0x54e: four word stores, not one.
   updateReg32(word, 0xFFFFFFC0'u32, (searchLanes shr 24) and RfRccalCodeMask)
   updateReg32(word, 0xFFFC0FFF'u32, ((searchLanes shr 8) and RfRccalCodeMask) shl 12)
@@ -5055,125 +4870,124 @@ proc publishRfRccalResults() =
   updateReg32(word, 0xFF03FFFF'u32, lower shl 18)
   # Vendor RF84 publication uses saved fields 0 and 6.
   let upperCode = volatileLoad(word) and RfRccalCodeMask
-  updateReg32(addr rf.rccalReplay84, 0xC0FFC0FF'u32,
+  updateReg32(lanes, 0xC0FFC0FF'u32,
               (upperCode shl 24) or (upperCode shl 8))
   let lowerCode = (volatileLoad(word) shr 6) and RfRccalCodeMask
-  updateReg32(addr rf.rccalReplay84, 0xFFC0FFC0'u32,
+  updateReg32(lanes, 0xFFC0FFC0'u32,
               (lowerCode shl 16) or lowerCode)
+  word
 
-proc writeRfRccalSearchCode(code: uint32) =
-  let maskedRccalSearchCode = code and RfRccalCodeMask
-  let rf = rfRegs()
-  updateReg32(addr rf.rccalReplay84, 0xC0FFC0FF'u32,
-              (maskedRccalSearchCode shl 24) or (maskedRccalSearchCode shl 8))
+proc publishRfRccalResults() =
+  discard storeRfRccalLanes(addr rfRegs().rccalReplay84)
 
 proc prepareRfPriRccal() =
   let rf = rfRegs()
   updateReg32(addr rf.baseCtrl1, not RfCtrlTuneEnableMask, 0'u32)
-  volatileStore(addr rf.synthCtrl2c, 0'u32)
-  updateReg32(addr rf.priModeCtrl30, not 0'u32, 0x00000002'u32)
-  updateReg32(addr rf.priModeCtrl30, 0x2DF8F8FF'u32, 0x2DF87800'u32)
+  applyRegisterProgram([cast[uint](rf)], [
+    registerStoreStep(0, RfRegBlock, synthCtrl2c, 0'u32),
+    registerRmwStep(0, RfRegBlock, priModeCtrl30, not 0'u32, 0x00000002'u32),
+    registerRmwStep(0, RfRegBlock, priModeCtrl30, 0x2DF8F8FF'u32, 0x2DF87800'u32)])
   waitRfUs(1'u32)
 
   updateReg32(addr rf.calDfeGate23c, not 0'u32, 0x00040000'u32)
   startRfPriTxDfeForCal()
-  updateReg32(addr rf.calDfeGate23c, not 0'u32, 0x00040000'u32)
-  updateReg32(addr rf.rxMode220, not 0x00000060'u32, 0'u32)
-  updateReg32(addr rf.rxMode220, not 0'u32, 0x00000021'u32)
-  updateReg32(addr rf.rxMode220, not 0'u32, 0x00000040'u32)
-  updateReg32(addr rf.rbbRccalCtrl80, not 0'u32, 0x40000000'u32)
-  updateReg32(addr rf.txcalDfe88, not 0x00030000'u32, 0'u32)
-  updateReg32(addr rf.txcalDfe88, 0xFCFFFFFF'u32, 0x02000000'u32)
-  updateReg32(addr rf.calPathCtrl90, not 0'u32, 0x00001000'u32)
-  updateReg32(addr rf.calCtrl1c, not 0'u32, 0x00000800'u32)
-  updateReg32(addr rf.calMeasurePrep60c, not 0x00000800'u32, 0'u32)
-  updateReg32(addr rf.calMeasurePrep60c, not 0'u32, 0x08000000'u32)
-  updateReg32(addr rf.rccalTone48, 0xFFFF8CFF'u32, 0x00003100'u32)
-  updateReg32(addr rf.calSingenCtrl20c, 0xFC00FFFF'u32, 0x00030000'u32)
-  updateReg32(addr rf.calSingenAmpLo214, 0x003FFFFF'u32, 0'u32)
-  updateReg32(addr rf.calSingenAmpHi218, 0x003FFFFF'u32, 0xC0000000'u32)
-  updateReg32(addr rf.calSingenMeasurePrep21c, 0xEFFFEFFF'u32, 0'u32)
-  updateReg32(addr rf.calSingenAmpLo214, 0xFFFFF800'u32, 0x000000FF'u32)
-  updateReg32(addr rf.calSingenAmpHi218, 0xFFFFF800'u32, 0x000000FF'u32)
-  updateReg32(addr rf.calDfeGate23c, not 0'u32, 0x00040000'u32)
+  applyRfRegisterProgram([
+    rfRmwStep(calDfeGate23c, not 0'u32, 0x00040000'u32),
+    rfRmwStep(rxMode220, not 0x00000060'u32, 0'u32),
+    rfRmwStep(rxMode220, not 0'u32, 0x00000021'u32),
+    rfRmwStep(rxMode220, not 0'u32, 0x00000040'u32),
+    rfRmwStep(rbbRccalCtrl80, not 0'u32, 0x40000000'u32),
+    rfRmwStep(txcalDfe88, not 0x00030000'u32, 0'u32),
+    rfRmwStep(txcalDfe88, 0xFCFFFFFF'u32, 0x02000000'u32),
+    rfRmwStep(calPathCtrl90, not 0'u32, 0x00001000'u32),
+    rfRmwStep(calCtrl1c, not 0'u32, 0x00000800'u32),
+    rfRmwStep(calMeasurePrep60c, not 0x00000800'u32, 0'u32),
+    rfRmwStep(calMeasurePrep60c, not 0'u32, 0x08000000'u32),
+    rfRmwStep(rccalTone48, 0xFFFF8CFF'u32, 0x00003100'u32),
+    rfRmwStep(calSingenCtrl20c, 0xFC00FFFF'u32, 0x00030000'u32),
+    rfRmwStep(calSingenAmpLo214, 0x003FFFFF'u32, 0'u32),
+    rfRmwStep(calSingenAmpHi218, 0x003FFFFF'u32, 0xC0000000'u32),
+    rfRmwStep(calSingenMeasurePrep21c, 0xEFFFEFFF'u32, 0'u32),
+    rfRmwStep(calSingenAmpLo214, 0xFFFFF800'u32, 0x000000FF'u32),
+    rfRmwStep(calSingenAmpHi218, 0xFFFFF800'u32, 0x000000FF'u32),
+    rfRmwStep(calDfeGate23c, not 0'u32, 0x00040000'u32)])
   startRfPriTxDfeForCal()
   updateReg32(addr rf.calSingenCtrl20c, not 0x80000000'u32, 0'u32)
   updateReg32(addr rf.calSingenCtrl20c, not 0'u32, 0x80000000'u32)
 
 proc prepareRfPriRccalTone() =
   let rf = rfRegs()
-  updateReg32(addr rf.rccalTone48, 0xFFFF8CFF'u32, 0x00006200'u32)
-  updateReg32(addr rf.calSingenCtrl20c, 0xFC00FFFF'u32, 0x00B50000'u32)
-  updateReg32(addr rf.calSingenAmpLo214, 0x003FFFFF'u32, 0'u32)
-  updateReg32(addr rf.calSingenAmpHi218, 0x003FFFFF'u32, 0xC0000000'u32)
-  updateReg32(addr rf.calDfeGate23c, not 0'u32, 0x00040000'u32)
+  applyRfRegisterProgram([
+    rfRmwStep(rccalTone48, 0xFFFF8CFF'u32, 0x00006200'u32),
+    rfRmwStep(calSingenCtrl20c, 0xFC00FFFF'u32, 0x00B50000'u32),
+    rfRmwStep(calSingenAmpLo214, 0x003FFFFF'u32, 0'u32),
+    rfRmwStep(calSingenAmpHi218, 0x003FFFFF'u32, 0xC0000000'u32),
+    rfRmwStep(calDfeGate23c, not 0'u32, 0x00040000'u32)])
   startRfPriTxDfeForCal()
   updateReg32(addr rf.calSingenCtrl20c, not 0x80000000'u32, 0'u32)
   updateReg32(addr rf.calSingenCtrl20c, not 0'u32, 0x80000000'u32)
   updateReg32(addr rf.measureCtrl618, 0xFFF00000'u32, RfRccalToneMeasureCtrl)
 
-proc logRfRccalSearch(rccalSearchLogSlotIndex: var int, code, power: uint32) =
-  if rccalSearchLogSlotIndex < nim_wifi_rf_rccal_search_log.len:
-    nim_wifi_rf_rccal_search_log[rccalSearchLogSlotIndex] =
-      ((code and RfRccalCodeMask) shl 24) or (power and 0x00FF_FFFF'u32)
-    nim_wifi_rf_rccal_power_log[rccalSearchLogSlotIndex] = power
-    inc rccalSearchLogSlotIndex
+proc logRfRccalSearch(rccalSearchLogSlotIndex: var int, code, power: uint32) {.inline.} =
+  when defined(bl808WifiRfTraceHistory):
+    if rccalSearchLogSlotIndex < nim_wifi_rf_rccal_search_log.len:
+      nim_wifi_rf_rccal_search_log[rccalSearchLogSlotIndex] =
+        ((code and RfRccalCodeMask) shl 24) or (power and 0x00FF_FFFF'u32)
+      nim_wifi_rf_rccal_power_log[rccalSearchLogSlotIndex] = power
+      inc rccalSearchLogSlotIndex
+
+proc clearRfRccalSearchLog() {.inline.} =
+  when defined(bl808WifiRfTraceHistory):
+    nim_wifi_rf_rccal_search_log = default(typeof(nim_wifi_rf_rccal_search_log))
+    nim_wifi_rf_rccal_power_log = default(typeof(nim_wifi_rf_rccal_power_log))
+
+proc writeRfRccalSearchCode(lanes: ptr uint32; code: uint32) {.inline.} =
+  updateReg32(lanes, 0xC0FFC0FF'u32, (code shl 24) or (code shl 8))
+
+proc searchRfRccalLanes(lanes: ptr uint32; target: uint32;
+                        nativeWlan: bool): tuple[ok: bool, code: uint32] {.noinline.} =
+  var logIndex = 0
+  var lastCode, lastPower: uint32
+  template aboveTarget(candidate: int32): bool =
+    let raw = cast[uint32](candidate)
+    let codeBits = if nativeWlan: raw else: raw and RfRccalCodeMask
+    writeRfRccalSearchCode(lanes, codeBits)
+    lastPower = sampleRfRccalPower()
+    lastCode = raw and RfRccalCodeMask
+    if nativeWlan:
+      nim_wifi_rf_last_rccal_code = lastCode
+      nim_wifi_rf_last_rccal_power = lastPower
+    logRfRccalSearch(logIndex, raw, lastPower)
+    lastPower > target
+
+  var code = 0'i32
+  var step = RfRccalInitialStep
+  for _ in 0 ..< 6:
+    let candidate = code + step
+    if aboveTarget(candidate): code = candidate
+    step = step shr 1
+  var history = 0
+  for _ in 0 ..< 63:
+    let above = aboveTarget(code)
+    history = ((history shl 1) or ord(above)) and 15
+    if history == 5 or history == 10:
+      result.ok = true
+      break
+    code += (if above: 1'i32 else: -1'i32)
+  if not nativeWlan:
+    nim_wifi_rf_last_rccal_code = lastCode
+    nim_wifi_rf_last_rccal_power = lastPower
+  result.code = lastCode
 
 proc chooseRfRccalCode(): tuple[ok: bool, code: uint32] =
-  for rccalSearchLogSlotIndex in 0 ..< nim_wifi_rf_rccal_search_log.len:
-    nim_wifi_rf_rccal_search_log[rccalSearchLogSlotIndex] = 0
-    nim_wifi_rf_rccal_power_log[rccalSearchLogSlotIndex] = 0
-
+  clearRfRccalSearchLog()
   primeRfRccalPowerMeasurement()
   let baseline = sampleRfRccalPower()
   nim_wifi_rf_last_rccal_baseline = baseline
-  let target = (baseline * RfRccalTargetNumerator) div
-    RfRccalTargetDenominator
+  let target = (baseline * RfRccalTargetNumerator) div RfRccalTargetDenominator
   nim_wifi_rf_last_rccal_target = target
-
-  var logIndex = 0
-  var code = 0'i32
-  var rccalSearchStep = RfRccalInitialStep
-  var lastMeasuredCode = 0'u32
-  var lastMeasuredPower = baseline
   prepareRfPriRccalTone()
-
-  for _ in 0 ..< 6:
-    let candidate = code + rccalSearchStep
-    writeRfRccalSearchCode(candidate.uint32)
-    let power = sampleRfRccalPower()
-    lastMeasuredCode = candidate.uint32
-    lastMeasuredPower = power
-    logRfRccalSearch(logIndex, candidate.uint32, power)
-    if power > target:
-      code = candidate
-    rccalSearchStep = rccalSearchStep shr 1
-
-  var history = 0'u32
-  var ok = false
-  for _ in 0 ..< 63:
-    let candidate = cast[uint32](code) and RfRccalCodeMask
-    writeRfRccalSearchCode(candidate)
-    let power = sampleRfRccalPower()
-    lastMeasuredCode = candidate
-    lastMeasuredPower = power
-    logRfRccalSearch(logIndex, candidate, power)
-
-    history = (history shl 1) and 0x0F'u32
-    if power > target:
-      history = (history + 1'u32) and 0x0F'u32
-      inc code
-      if history == 0x05'u32:
-        ok = true
-        break
-    else:
-      dec code
-      if history == 0x0A'u32:
-        ok = true
-        break
-  nim_wifi_rf_last_rccal_code = lastMeasuredCode
-  nim_wifi_rf_last_rccal_power = lastMeasuredPower
-  (ok, lastMeasuredCode)
+  searchRfRccalLanes(addr rfRegs().rccalReplay84, target, false)
 
 proc runRfPriRccal() =
   let rf = rfRegs()
@@ -5227,15 +5041,7 @@ proc writeRfTxcalParam(paramInd: uint32, value: int32) =
     discard
 
 proc waitRfTxcalMeasurementReady(): bool =
-  let rf = rfRegs()
-  var stalledPolls = 0
-  while true:
-    if (volatileLoad(addr rf.measureCtrl618) and RfMeasureReadyMask) != 0'u32:
-      return true
-    inc stalledPolls
-    if stalledPolls == RfTxcalWaitLimit:
-      inc nim_wifi_rf_txcal_wait_timeout_count
-      stalledPolls = 0
+  waitRfMeasurementReady(nim_wifi_rf_txcal_wait_timeout_count)
 
 proc writeRfTxcalSingenAmplitude(amp: uint32) =
   let rf = rfRegs()
@@ -5387,29 +5193,29 @@ proc prepareRfTxcalSearchStage() =
   ## with the same signal-generator profile used by the BZ branch, then
   ## applies a one-shot RF64/RF58/RF21c/RF220 staging sequence before the
   ## per-record TXCAL gain table loop.
-  let rf = rfRegs()
-  updateReg32(addr rf.calSingenCtrl20c, 0xFC00_FFFF'u32, 0x0049_0000'u32)
-  updateReg32(addr rf.calSingenAmpLo214, 0x003F_FFFF'u32, 0'u32)
-  updateReg32(addr rf.calSingenAmpHi218, 0x003F_FFFF'u32, 0xC000_0000'u32)
-  updateReg32(addr rf.rxcalPrep60, not 0x0000_0003'u32, 0x0000_0003'u32)
-  updateReg32(addr rf.txcalGain64, 0x0F83_FFFF'u32, 0x9030_0000'u32)
-  updateReg32(addr rf.txcalBias58, 0xFFF8_FFFF'u32, 0x0004_0000'u32)
-  updateReg32(addr rf.rccalTone48, 0xCE0F_FFFF'u32, 0x0077_0000'u32)
-  updateReg32(addr rf.calPathCtrl90, not 0x0000_0030'u32, 0x0000_0010'u32)
-  updateReg32(addr rf.txcalGain64, 0xF8FF_FFFF'u32, 0x0400_0000'u32)
-  updateReg32(addr rf.txcalGain64, 0xFF83_FFFF'u32, 0xF040_0000'u32)
-  updateReg32(addr rf.rxcalPrep60, not 0x0000_0003'u32, 0x0000_0003'u32)
-  updateReg32(addr rf.priModeCtrl30, 0xFFFE_FFFF'u32, 0'u32)
-  updateReg32(addr rf.txcalBias58, 0xFFF8_FFFF'u32, 0x0001_0000'u32)
-  updateReg32(addr rf.calSingenMeasurePrep21c, 0xEFFF_EFFF'u32, 0'u32)
-  updateReg32(addr rf.calSingenAmpLo214, not 0x0000_07FF'u32, 0x0000_0010'u32)
-  updateReg32(addr rf.calSingenAmpHi218, not 0x0000_07FF'u32, 0x0000_0010'u32)
-  updateReg32(addr rf.calDfeGate23c, not 0x0004_0000'u32, 0x0004_0000'u32)
-  updateReg32(addr rf.rxMode220, not 0x0000_0180'u32, 0'u32)
-  updateReg32(addr rf.rxMode220, 0xFFFF_E7FF'u32, 0x0000_1082'u32)
-  updateReg32(addr rf.rxMode220, not 0x0000_0010'u32, 0x0000_0100'u32)
-  updateReg32(addr rf.calSingenCtrl20c, not 0x8000_0000'u32, 0'u32)
-  updateReg32(addr rf.calSingenCtrl20c, not 0x8000_0000'u32, 0x8000_0000'u32)
+  applyRfRegisterProgram([
+    rfRmwStep(calSingenCtrl20c, 0xFC00_FFFF'u32, 0x0049_0000'u32),
+    rfRmwStep(calSingenAmpLo214, 0x003F_FFFF'u32, 0'u32),
+    rfRmwStep(calSingenAmpHi218, 0x003F_FFFF'u32, 0xC000_0000'u32),
+    rfRmwStep(rxcalPrep60, not 0x0000_0003'u32, 0x0000_0003'u32),
+    rfRmwStep(txcalGain64, 0x0F83_FFFF'u32, 0x9030_0000'u32),
+    rfRmwStep(txcalBias58, 0xFFF8_FFFF'u32, 0x0004_0000'u32),
+    rfRmwStep(rccalTone48, 0xCE0F_FFFF'u32, 0x0077_0000'u32),
+    rfRmwStep(calPathCtrl90, not 0x0000_0030'u32, 0x0000_0010'u32),
+    rfRmwStep(txcalGain64, 0xF8FF_FFFF'u32, 0x0400_0000'u32),
+    rfRmwStep(txcalGain64, 0xFF83_FFFF'u32, 0xF040_0000'u32),
+    rfRmwStep(rxcalPrep60, not 0x0000_0003'u32, 0x0000_0003'u32),
+    rfRmwStep(priModeCtrl30, 0xFFFE_FFFF'u32, 0'u32),
+    rfRmwStep(txcalBias58, 0xFFF8_FFFF'u32, 0x0001_0000'u32),
+    rfRmwStep(calSingenMeasurePrep21c, 0xEFFF_EFFF'u32, 0'u32),
+    rfRmwStep(calSingenAmpLo214, not 0x0000_07FF'u32, 0x0000_0010'u32),
+    rfRmwStep(calSingenAmpHi218, not 0x0000_07FF'u32, 0x0000_0010'u32),
+    rfRmwStep(calDfeGate23c, not 0x0004_0000'u32, 0x0004_0000'u32),
+    rfRmwStep(rxMode220, not 0x0000_0180'u32, 0'u32),
+    rfRmwStep(rxMode220, 0xFFFF_E7FF'u32, 0x0000_1082'u32),
+    rfRmwStep(rxMode220, not 0x0000_0010'u32, 0x0000_0100'u32),
+    rfRmwStep(calSingenCtrl20c, not 0x8000_0000'u32, 0'u32),
+    rfRmwStep(calSingenCtrl20c, not 0x8000_0000'u32, 0x8000_0000'u32)])
   waitRfUs(10'u32)
 
 proc sampleRfTxcalPower(measFreq: uint32; initializeMeasurement = false):
@@ -5438,46 +5244,60 @@ proc measureRfTxcalCandidate(paramInd: uint32, candidate: int32,
   writeRfTxcalParam(paramInd, candidate)
   waitRfUs(10'u32)
   let sample = sampleRfTxcalPower(measFreq, initializeMeasurement)
-  let txcalSampleTraceSlot =
-    int(nim_wifi_rf_txcal_sample_count mod RfTxcalSampleTraceEntries.uint32)
-  inc nim_wifi_rf_txcal_sample_count
-  nim_wifi_rf_txcal_sample_param_log[txcalSampleTraceSlot] = paramInd
-  nim_wifi_rf_txcal_sample_candidate_log[txcalSampleTraceSlot] = cast[uint32](candidate)
-  nim_wifi_rf_txcal_sample_freq_log[txcalSampleTraceSlot] = measFreq
-  nim_wifi_rf_txcal_sample_ctrl_log[txcalSampleTraceSlot] = sample.ctrl
-  nim_wifi_rf_txcal_sample_i_log[txcalSampleTraceSlot] = sample.iRaw
-  nim_wifi_rf_txcal_sample_q_log[txcalSampleTraceSlot] = sample.qRaw
-  nim_wifi_rf_txcal_sample_power_log[txcalSampleTraceSlot] = sample.power
+  when defined(bl808WifiRfTraceHistory):
+    let txcalSampleTraceSlot =
+      int(nim_wifi_rf_txcal_sample_count mod RfTxcalSampleTraceEntries.uint32)
+    inc nim_wifi_rf_txcal_sample_count
+    nim_wifi_rf_txcal_sample_param_log[txcalSampleTraceSlot] = paramInd
+    nim_wifi_rf_txcal_sample_candidate_log[txcalSampleTraceSlot] = cast[uint32](candidate)
+    nim_wifi_rf_txcal_sample_freq_log[txcalSampleTraceSlot] = measFreq
+    nim_wifi_rf_txcal_sample_ctrl_log[txcalSampleTraceSlot] = sample.ctrl
+    nim_wifi_rf_txcal_sample_i_log[txcalSampleTraceSlot] = sample.iRaw
+    nim_wifi_rf_txcal_sample_q_log[txcalSampleTraceSlot] = sample.qRaw
+    nim_wifi_rf_txcal_sample_power_log[txcalSampleTraceSlot] = sample.power
   (sample.ok, sample.power)
 
-proc searchRfTxcalParam(paramInd: uint32, center, delta: int32,
-                        measFreq: uint32): tuple[ok: bool, value: int32,
-                                                  power: uint32] =
-  inc nim_wifi_rf_txcal_search_count
-  var bestValue = center
-  var bestPower = measureRfTxcalCandidate(paramInd, center, measFreq, true).power
+type TxcalPowerSampler = proc(parameter: uint32; value: int32;
+                             frequency: uint32; first: bool): uint32 {.nimcall.}
+
+proc searchTxcalParam(sample: TxcalPowerSampler; parameter: uint32;
+                      center, delta: int32; frequency: uint32):
+    tuple[value: int32, power: uint32] {.noinline.} =
+  let lowerBound = if parameter <= 2'u32: 0'i32 else: -512'i32
+  let upperBound =
+    if parameter <= 1'u32: 63'i32
+    elif parameter == 2'u32: 2047'i32
+    else: 511'i32
+  result = (center, sample(parameter, center, frequency, true))
   var step = delta
   while true:
-    let lowerBound = if paramInd <= 2'u32: 0'i32 else: -512'i32
-    let upperBound =
-      if paramInd <= 1'u32: 63'i32
-      elif paramInd == 2'u32: 2047'i32
-      else: 511'i32
-    let leftValue = max(lowerBound, bestValue -% step)
-    let rightValue = min(upperBound, bestValue +% step)
+    let left = max(lowerBound, result.value -% step)
+    let right = min(upperBound, result.value +% step)
     step = ashr(step, 1)
-    let leftSample = measureRfTxcalCandidate(paramInd, leftValue, measFreq)
-    if leftSample.power < bestPower:
-      bestValue = leftValue
-      bestPower = leftSample.power
+    let leftPower = sample(parameter, left, frequency, false)
+    if leftPower < result.power:
+      result = (left, leftPower)
     else:
-      let rightSample = measureRfTxcalCandidate(paramInd, rightValue, measFreq)
-      if rightSample.power < bestPower:
-        bestValue = rightValue
-        bestPower = rightSample.power
-    if step == 0'i32:
-      break
-  (true, bestValue, bestPower)
+      let rightPower = sample(parameter, right, frequency, false)
+      if rightPower < result.power:
+        result = (right, rightPower)
+    if step == 0:
+      return
+
+proc sampleLegacyTxcalSearch(parameter: uint32; value: int32;
+                             frequency: uint32; first: bool): uint32 =
+  measureRfTxcalCandidate(parameter, value, frequency, first).power
+
+proc searchRfTxcalParam(paramInd: uint32; center, delta: int32; measFreq: uint32):
+    tuple[ok: bool, value: int32, power: uint32] =
+  inc nim_wifi_rf_txcal_search_count
+  let best = searchTxcalParam(sampleLegacyTxcalSearch, paramInd, center, delta, measFreq)
+  (true, best.value, best.power)
+
+const
+  TxcalRowCenters = [0x20'i32, 0x20'i32, 0x400'i32, 0'i32]
+  TxcalRowPasses = [(0'u8, 0x10'u8), (1'u8, 0x10'u8), (0'u8, 0x08'u8), (1'u8, 0x08'u8),
+                   (2'u8, 0x80'u8), (3'u8, 0x40'u8), (2'u8, 0x40'u8), (3'u8, 0x20'u8)]
 
 proc packRfTxcalCalWord0(txcalParam0, txcalParam1,
                          txcalParam2: int32): uint32 {.inline.} =
@@ -5528,27 +5348,49 @@ proc storeRfPriBzTxcalRecord(bzTxcalRecordIndex: int;
   nim_wifi_rf_bz_txcal_word0_log[bzTxcalRecordIndex] = bzTxcalRecordWord0
   nim_wifi_rf_bz_txcal_word1_log[bzTxcalRecordIndex] = bzTxcalRecordWord1
 
-proc configureRfPriTxcalGain(txcalPowerSetup: RfPriTxPowerTableRow,
-                             txcalGainParams: array[7, uint32]) =
+type RfPriTxcalGain = distinct uint32
+
+func rfPriTxcalGain(params: array[7, uint32]): RfPriTxcalGain =
+  doAssert params[4] <= high(uint16).uint32
+  # Amplitude, tone, preparation, bias, output gain, and mixer gain.
+  # Tone and mixer are already in their destination register positions.
+  RfPriTxcalGain(params[4] or ((params[5] and 7) shl 16) or
+    ((params[3] and 3) shl 19) or ((params[1] and 7) shl 21) or
+    ((params[6] and 7) shl 24) or (params[0] shl 28))
+
+func targetAmplitude(gain: RfPriTxcalGain): uint32 {.inline.} =
+  gain.uint32 and 0xFFFF
+
+func packRfPriTxcalTable[N: static[int]](rows: array[N, array[7, uint32]]):
+    array[N, RfPriTxcalGain] =
+  for i, row in rows:
+    result[i] = rfPriTxcalGain(row)
+
+const
+  # Retain the original rows for auditing. Only these narrower rows are used
+  # at runtime. Column 2 is superseded by the measured OSDAC code.
+  RfPriWlanTxcalGains = packRfPriTxcalTable(RfPriTxcalParams)
+  RfPriBzTxcalGains = packRfPriTxcalTable(RfPriBzTxcalParams)
+
+proc configureRfPriTxcalGain(txcalPowerSetup: RfPriTxPowerTableRow;
+                            gain: RfPriTxcalGain) =
   let rf = rfRegs()
-  updateReg32(addr rf.rxcalPrep60, not 0x00000003'u32,
-              txcalGainParams[3] and 0x03'u32)
+  let fields = gain.uint32
+  updateReg32(addr rf.rxcalPrep60, not 0x00000003'u32, (fields shr 19) and 3)
   updateReg32(addr rf.txcalGain64, 0x0F83FFFF'u32,
-              (txcalGainParams[0] shl 28) or
+              (fields and 0xF0000000'u32) or
               ((rfTxcalOsdacCode shl 18) and 0x007C0000'u32))
   updateReg32(addr rf.txcalBias58, 0xFFF8FFFF'u32,
-              (txcalGainParams[1] and 0x07'u32) shl 16)
+              (fields shr 5) and 0x00070000'u32)
   updateReg32(addr rf.rccalTone48, 0xCE08FFFF'u32,
               ((cast[uint32](txcalPowerSetup[0].int32) and 0x03'u32) shl 28) or
               ((cast[uint32](txcalPowerSetup[3].int32) and 0x1F'u32) shl 20) or
-              ((txcalGainParams[5] and 0x07'u32) shl 16))
+              (fields and 0x00070000'u32))
   updateReg32(addr rf.txcalGain68, 0x1DFFFFFF'u32,
-              (txcalGainParams[6] and 0x07'u32) shl 29)
+              (fields and 0x07000000'u32) shl 5)
 
-proc configureRfPriTxcalGain(txcalPowerSetupIndex: int,
-                             txcalGainParams: array[7, uint32]) =
-  configureRfPriTxcalGain(bl808RfTxPowerTable[txcalPowerSetupIndex],
-                          txcalGainParams)
+proc configureRfPriTxcalGain(txcalPowerSetupIndex: int; gain: RfPriTxcalGain) =
+  configureRfPriTxcalGain(rfPriDefaultWlanPowerRow(txcalPowerSetupIndex), gain)
 
 include rf_bl808_tx_gain
 include rf_bl808_txcal
@@ -5558,25 +5400,28 @@ proc prepareRfPriTxcal() =
   # BL808 demo rf_pri_txcal+0x3c..0xf8 starts DFE without changing RF23C.
   programRfPriModeRegisters(0xCEFFF8FF'u32, 0xCEFF7800'u32)
   startRfPriTxDfeForCal()
-  updateReg32(addr rf.rxMode220, not 0x00000060'u32, 0'u32)
-  updateReg32(addr rf.rxMode220, not 0'u32, 0x00000021'u32)
-  updateReg32(addr rf.rxMode220, not 0'u32, 0x00000040'u32)
+  applyRegisterProgram([cast[uint](rf)], [
+    registerRmwStep(0, RfRegBlock, rxMode220, not 0x00000060'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, rxMode220, not 0'u32, 0x00000021'u32),
+    registerRmwStep(0, RfRegBlock, rxMode220, not 0'u32, 0x00000040'u32)])
   rfPriConfigChannelForCal(9)
-  updateReg32(addr rf.calCtrl1c, not 0'u32, 0x00003000'u32)
-  updateReg32(addr rf.txcalDfe88, not 0x80000000'u32, 0x80000000'u32)
-  updateReg32(addr rf.txcalGain64, not 0x00800000'u32, 0x00800000'u32)
+  applyRegisterProgram([cast[uint](rf)], [
+    registerRmwStep(0, RfRegBlock, calCtrl1c, not 0'u32, 0x00003000'u32),
+    registerRmwStep(0, RfRegBlock, txcalDfe88, not 0x80000000'u32, 0x80000000'u32),
+    registerRmwStep(0, RfRegBlock, txcalGain64, not 0x00800000'u32, 0x00800000'u32)])
   # rf_pri_txcal+0x148..0x158 seeds RF70 before the initial TXCAL
   # signal-generator amplitude search and later RF70 replay-window scans.
   updateReg32(addr rf.txcalParam70, not 0x0000000F'u32,
               RfPriTxcalRf70InitialSearchSeedNibble)
-  updateReg32(addr rf.calSingenCtrl20c, 0xFC00FFFF'u32, 0x000B0000'u32)
-  updateReg32(addr rf.calSingenAmpLo214, 0x003FFFFF'u32, 0'u32)
-  updateReg32(addr rf.calSingenAmpHi218, 0x003FFFFF'u32, 0xC0000000'u32)
-  updateReg32(addr rf.rxcalPrep60, not 0'u32, 0x00000003'u32)
-  updateReg32(addr rf.txcalGain64, 0x0F83FFFF'u32, 0x50000000'u32)
-  updateReg32(addr rf.txcalBias58, 0xFFF8FFFF'u32, 0x00040000'u32)
-  updateReg32(addr rf.rccalTone48, 0xCE08FFFF'u32, 0x00870000'u32)
-  updateReg32(addr rf.txcalGain68, 0x1DFFFFFF'u32, 0xE0000000'u32)
+  applyRfRegisterProgram([
+    rfRmwStep(calSingenCtrl20c, 0xFC00FFFF'u32, 0x000B0000'u32),
+    rfRmwStep(calSingenAmpLo214, 0x003FFFFF'u32, 0'u32),
+    rfRmwStep(calSingenAmpHi218, 0x003FFFFF'u32, 0xC0000000'u32),
+    rfRmwStep(rxcalPrep60, not 0'u32, 0x00000003'u32),
+    rfRmwStep(txcalGain64, 0x0F83FFFF'u32, 0x50000000'u32),
+    rfRmwStep(txcalBias58, 0xFFF8FFFF'u32, 0x00040000'u32),
+    rfRmwStep(rccalTone48, 0xCE08FFFF'u32, 0x00870000'u32),
+    rfRmwStep(txcalGain68, 0x1DFFFFFF'u32, 0xE0000000'u32)])
   preRf70TxcalSingenAmplitude =
     tuneRfTxcalSingenPower(RfTxcalInitialAmp,
                            RfTxcalInitialAdcMax,
@@ -5593,30 +5438,33 @@ proc prepareRfPriTxcal() =
 proc prepareRfPriBzTxcal() =
   let rf = rfRegs()
   updateReg32(addr rf.baseCtrl1, not RfCtrlTuneEnableMask, 0'u32)
-  volatileStore(addr rf.synthCtrl2c, 0'u32)
-  updateReg32(addr rf.priModeCtrl30, not 0'u32, 0x00000002'u32)
-  updateReg32(addr rf.priModeCtrl30, 0xCEFFF8FF'u32, 0xCEFF7800'u32)
+  applyRegisterProgram([cast[uint](rf)], [
+    registerStoreStep(0, RfRegBlock, synthCtrl2c, 0'u32),
+    registerRmwStep(0, RfRegBlock, priModeCtrl30, not 0'u32, 0x00000002'u32),
+    registerRmwStep(0, RfRegBlock, priModeCtrl30, 0xCEFFF8FF'u32, 0xCEFF7800'u32)])
   waitRfUs(1'u32)
 
   updateReg32(addr rf.calDfeGate23c, not 0x00040000'u32, 0x00040000'u32)
   startRfPriTxDfeForCal()
-  updateReg32(addr rf.calDfeGate23c, not 0x00040000'u32, 0x00040000'u32)
-  updateReg32(addr rf.rxMode220, not 0x00000060'u32, 0'u32)
-  updateReg32(addr rf.rxMode220, not 0'u32, 0x00000021'u32)
-  updateReg32(addr rf.rxMode220, not 0'u32, 0x00000040'u32)
+  applyRfRegisterProgram([
+    rfRmwStep(calDfeGate23c, not 0x00040000'u32, 0x00040000'u32),
+    rfRmwStep(rxMode220, not 0x00000060'u32, 0'u32),
+    rfRmwStep(rxMode220, not 0'u32, 0x00000021'u32),
+    rfRmwStep(rxMode220, not 0'u32, 0x00000040'u32)])
   rfPriConfigChannelForCal(9)
-  updateReg32(addr rf.calCtrl1c, not 0'u32, 0x00003000'u32)
-  updateReg32(addr rf.txcalDfe88, not 0x80000000'u32, 0x80000000'u32)
-  updateReg32(addr rf.txcalGain64, not 0x00800000'u32, 0x00800000'u32)
-  updateReg32(addr rf.calSingenCtrl20c, 0xFC00FFFF'u32, 0x00490000'u32)
-  updateReg32(addr rf.calSingenAmpLo214, 0x003FFFFF'u32, 0'u32)
-  updateReg32(addr rf.calSingenAmpHi218, 0x003FFFFF'u32, 0xC0000000'u32)
-  updateReg32(addr rf.rxcalPrep60, not 0'u32, 0x00000003'u32)
-  updateReg32(addr rf.txcalGain64, 0x0F83FFFF'u32, 0x90300000'u32)
-  updateReg32(addr rf.txcalBias58, 0xFFF8FFFF'u32, 0x00040000'u32)
-  updateReg32(addr rf.rccalTone48, 0xCE0FFFFF'u32, 0x00770000'u32)
-  updateReg32(addr rf.calPathCtrl90, not 0x00000030'u32, 0x00000010'u32)
-  updateReg32(addr rf.txcalGain64, 0xF8FFFFFF'u32, 0x04000000'u32)
+  applyRfRegisterProgram([
+    rfRmwStep(calCtrl1c, not 0'u32, 0x00003000'u32),
+    rfRmwStep(txcalDfe88, not 0x80000000'u32, 0x80000000'u32),
+    rfRmwStep(txcalGain64, not 0x00800000'u32, 0x00800000'u32),
+    rfRmwStep(calSingenCtrl20c, 0xFC00FFFF'u32, 0x00490000'u32),
+    rfRmwStep(calSingenAmpLo214, 0x003FFFFF'u32, 0'u32),
+    rfRmwStep(calSingenAmpHi218, 0x003FFFFF'u32, 0xC0000000'u32),
+    rfRmwStep(rxcalPrep60, not 0'u32, 0x00000003'u32),
+    rfRmwStep(txcalGain64, 0x0F83FFFF'u32, 0x90300000'u32),
+    rfRmwStep(txcalBias58, 0xFFF8FFFF'u32, 0x00040000'u32),
+    rfRmwStep(rccalTone48, 0xCE0FFFFF'u32, 0x00770000'u32),
+    rfRmwStep(calPathCtrl90, not 0x00000030'u32, 0x00000010'u32),
+    rfRmwStep(txcalGain64, 0xF8FFFFFF'u32, 0x04000000'u32)])
 
 proc publishRfTxcalActiveRecord() =
   if rfCalibDataGlobal == nil:
@@ -5629,6 +5477,20 @@ proc publishRfTxcalActiveRecord() =
               ((word0 shl 8) and 0x003F0000'u32))
   updateReg32(addr rf.txcalTosdac600, 0xFF800C00'u32,
               ((word0 shr 4) and 0x007FF000'u32) or (word1 and 0x3FF'u32))
+
+proc searchRfPriTxcalRow(row: var RfPriTxcalSearchRow) {.noinline.} =
+  # Search I and Q before refining them, then do the same for the OSDAC pair.
+  # Every parameter is visited twice, so the caller can leave the row uninitialized.
+  row.values = TxcalRowCenters
+  row.okMask = 0
+  for phase, (parameter, delta) in TxcalRowPasses:
+    let frequency = if parameter < 2: RfTxcalSearchFreqIq else: RfTxcalSearchFreqOsdac
+    let measured = searchRfTxcalParam(parameter.uint32, row.values[parameter],
+                                      delta.int32, frequency)
+    writeRfTxcalParam(parameter.uint32, measured.value)
+    row.values[parameter] = measured.value
+    row.powers[parameter] = measured.power
+    row.okMask = row.okMask or (measured.ok.uint32 shl phase)
 
 proc runRfPriTxcal() =
   if rfCalibDataGlobal == nil:
@@ -5644,11 +5506,10 @@ proc runRfPriTxcal() =
   rfTxcalOsdacCode = chooseRfTxcalOsdacCode()
 
   for txcalSearchRecordIndex in 0 ..< RfPriTxcalSearchRecords:
-    configureRfPriTxcalGain(txcalSearchRecordIndex,
-                            RfPriTxcalParams[txcalSearchRecordIndex])
+    let gain = RfPriWlanTxcalGains[txcalSearchRecordIndex]
+    configureRfPriTxcalGain(txcalSearchRecordIndex, gain)
     waitRfUs(10'u32)
-    let amp = tuneRfTxcalRowPower(RfPriTxcalParams[txcalSearchRecordIndex][4],
-                                 rfTxcalOsdacCode)
+    let amp = tuneRfTxcalRowPower(gain.targetAmplitude, rfTxcalOsdacCode)
     nim_wifi_rf_txcal_amp_log[txcalSearchRecordIndex] = amp
     if amp == 0'u32:
       storeRfTxcalRecord(txcalSearchRecordIndex, 0x20'i32, 0x20'i32,
@@ -5656,44 +5517,11 @@ proc runRfPriTxcal() =
       continue
     primeRfTxcalSearch()
 
-    let txcalParam0Coarse =
-      searchRfTxcalParam(0'u32, 0x20'i32, 0x10'i32, RfTxcalSearchFreqIq)
-    writeRfTxcalParam(0'u32, txcalParam0Coarse.value)
-    let txcalParam1Coarse =
-      searchRfTxcalParam(1'u32, 0x20'i32, 0x10'i32, RfTxcalSearchFreqIq)
-    writeRfTxcalParam(1'u32, txcalParam1Coarse.value)
-    let txcalParam0Refined =
-      searchRfTxcalParam(0'u32, txcalParam0Coarse.value, 0x08'i32,
-                         RfTxcalSearchFreqIq)
-    writeRfTxcalParam(0'u32, txcalParam0Refined.value)
-    let txcalParam1Refined =
-      searchRfTxcalParam(1'u32, txcalParam1Coarse.value, 0x08'i32,
-                         RfTxcalSearchFreqIq)
-    writeRfTxcalParam(1'u32, txcalParam1Refined.value)
-    let txcalParam2Coarse =
-      searchRfTxcalParam(2'u32, 0x400'i32, 0x80'i32,
-                         RfTxcalSearchFreqOsdac)
-    writeRfTxcalParam(2'u32, txcalParam2Coarse.value)
-    let txcalParam3Coarse =
-      searchRfTxcalParam(3'u32, 0'i32, 0x40'i32, RfTxcalSearchFreqOsdac)
-    writeRfTxcalParam(3'u32, txcalParam3Coarse.value)
-    let txcalParam2Refined =
-      searchRfTxcalParam(2'u32, txcalParam2Coarse.value, 0x40'i32,
-                         RfTxcalSearchFreqOsdac)
-    writeRfTxcalParam(2'u32, txcalParam2Refined.value)
-    let txcalParam3Refined =
-      searchRfTxcalParam(3'u32, txcalParam3Coarse.value, 0x20'i32,
-                         RfTxcalSearchFreqOsdac)
-    writeRfTxcalParam(3'u32, txcalParam3Refined.value)
-
-    storeRfTxcalRecord(
-      txcalSearchRecordIndex,
-      txcalParam0Refined.value,
-      txcalParam1Refined.value,
-      txcalParam2Refined.value,
-      txcalParam3Refined.value,
-      txcalParam0Refined.power or txcalParam1Refined.power or
-        txcalParam2Refined.power or txcalParam3Refined.power)
+    var row {.noInit.}: RfPriTxcalSearchRow
+    searchRfPriTxcalRow(row)
+    storeRfTxcalRecord(txcalSearchRecordIndex, row.values[0], row.values[1],
+                       row.values[2], row.values[3],
+                       row.powers[0] or row.powers[1] or row.powers[2] or row.powers[3])
 
   rfPriWriteTxPowerTable(rfPowerWlan, {rfPowerCalibration})
   updateReg32(addr rf.calCtrl1c, not 0x00003000'u32, 0'u32)
@@ -5712,11 +5540,10 @@ proc runRfPriBzTxcal() =
   rfPriSnapshotBzTxcalState(0xB3'u32)
 
   for bzTxcalSearchRecordIndex in 0 ..< RfPriBzTxcalSearchRecords:
-    configureRfPriTxcalGain(RfPriBzTxPowerTableDefault[bzTxcalSearchRecordIndex],
-                            RfPriBzTxcalParams[bzTxcalSearchRecordIndex])
+    let gain = RfPriBzTxcalGains[bzTxcalSearchRecordIndex]
+    configureRfPriTxcalGain(rfPriDefaultBzPowerRow(bzTxcalSearchRecordIndex), gain)
     waitRfUs(10'u32)
-    let amp = tuneRfTxcalRowPower(RfPriBzTxcalParams[bzTxcalSearchRecordIndex][4],
-                                 rfTxcalOsdacCode)
+    let amp = tuneRfTxcalRowPower(gain.targetAmplitude, rfTxcalOsdacCode)
     if amp == 0'u32:
       storeRfPriBzTxcalRecord(bzTxcalSearchRecordIndex,
                               0x20'i32, 0x20'i32, 0x400'i32, 0'i32)
@@ -5725,57 +5552,13 @@ proc runRfPriBzTxcal() =
       continue
     primeRfTxcalSearch()
 
-    let txcalParam0Coarse =
-      searchRfTxcalParam(0'u32, 0x20'i32, 0x10'i32, RfBzTxcalSearchFreqIq)
-    writeRfTxcalParam(0'u32, txcalParam0Coarse.value)
-    let txcalParam1Coarse =
-      searchRfTxcalParam(1'u32, 0x20'i32, 0x10'i32, RfBzTxcalSearchFreqIq)
-    writeRfTxcalParam(1'u32, txcalParam1Coarse.value)
-    let txcalParam0Refined =
-      searchRfTxcalParam(0'u32, txcalParam0Coarse.value, 0x08'i32,
-                         RfBzTxcalSearchFreqIq)
-    writeRfTxcalParam(0'u32, txcalParam0Refined.value)
-    let txcalParam1Refined =
-      searchRfTxcalParam(1'u32, txcalParam1Coarse.value, 0x08'i32,
-                         RfBzTxcalSearchFreqIq)
-    writeRfTxcalParam(1'u32, txcalParam1Refined.value)
-    let txcalParam2Coarse =
-      searchRfTxcalParam(2'u32, 0x400'i32, 0x80'i32,
-                         RfBzTxcalSearchFreqOsdac)
-    writeRfTxcalParam(2'u32, txcalParam2Coarse.value)
-    let txcalParam3Coarse =
-      searchRfTxcalParam(3'u32, 0'i32, 0x40'i32,
-                         RfBzTxcalSearchFreqOsdac)
-    writeRfTxcalParam(3'u32, txcalParam3Coarse.value)
-    let txcalParam2Refined =
-      searchRfTxcalParam(2'u32, txcalParam2Coarse.value, 0x40'i32,
-                         RfBzTxcalSearchFreqOsdac)
-    writeRfTxcalParam(2'u32, txcalParam2Refined.value)
-    let txcalParam3Refined =
-      searchRfTxcalParam(3'u32, txcalParam3Coarse.value, 0x20'i32,
-                         RfBzTxcalSearchFreqOsdac)
-    writeRfTxcalParam(3'u32, txcalParam3Refined.value)
-
-    let okMask =
-      (if txcalParam0Coarse.ok: 0x01'u32 else: 0'u32) or
-      (if txcalParam1Coarse.ok: 0x02'u32 else: 0'u32) or
-      (if txcalParam0Refined.ok: 0x04'u32 else: 0'u32) or
-      (if txcalParam1Refined.ok: 0x08'u32 else: 0'u32) or
-      (if txcalParam2Coarse.ok: 0x10'u32 else: 0'u32) or
-      (if txcalParam3Coarse.ok: 0x20'u32 else: 0'u32) or
-      (if txcalParam2Refined.ok: 0x40'u32 else: 0'u32) or
-      (if txcalParam3Refined.ok: 0x80'u32 else: 0'u32)
-    nim_wifi_rf_bz_txcal_ok_mask_log[bzTxcalSearchRecordIndex] = okMask
+    var row {.noInit.}: RfPriTxcalSearchRow
+    searchRfPriTxcalRow(row)
+    nim_wifi_rf_bz_txcal_ok_mask_log[bzTxcalSearchRecordIndex] = row.okMask
     nim_wifi_rf_bz_txcal_power_log[bzTxcalSearchRecordIndex] =
-      (txcalParam0Refined.power and 0xFFFF'u32) or
-      ((txcalParam1Refined.power and 0xFFFF'u32) shl 16)
-
-    storeRfPriBzTxcalRecord(
-      bzTxcalSearchRecordIndex,
-      txcalParam0Refined.value,
-      txcalParam1Refined.value,
-      txcalParam2Refined.value,
-      txcalParam3Refined.value)
+      (row.powers[0] and 0xFFFF'u32) or ((row.powers[1] and 0xFFFF'u32) shl 16)
+    storeRfPriBzTxcalRecord(bzTxcalSearchRecordIndex, row.values[0], row.values[1],
+                            row.values[2], row.values[3])
 
   rfPriWriteTxPowerTable(rfPowerBz, {rfPowerCalibration})
   rfPriSnapshotBzTxcalState(0xB4'u32)
@@ -5785,15 +5568,7 @@ proc runRfPriBzTxcal() =
   updateReg32(addr rf.calMode14, not 0'u32, RfTxcalDoneMode)
 
 proc waitRfRxcalMeasurementReady(): bool =
-  let rf = rfRegs()
-  var stalledPolls = 0
-  while true:
-    if (volatileLoad(addr rf.measureCtrl618) and RfMeasureReadyMask) != 0'u32:
-      return true
-    inc stalledPolls
-    if stalledPolls == RfRxcalWaitLimit:
-      inc nim_wifi_rf_rxcal_wait_timeout_count
-      stalledPolls = 0
+  waitRfMeasurementReady(nim_wifi_rf_rxcal_wait_timeout_count)
 
 proc writeRfRxcalParam(paramInd: uint32, value: int32) =
   let rf = rfRegs()
@@ -5901,32 +5676,35 @@ proc prepareRfPriRxcal() =
   rfPhyTraceCheckpoint(0x30'u32)
   let rf = rfRegs()
   updateReg32(addr rf.baseCtrl1, not RfCtrlTuneEnableMask, 0'u32)
-  volatileStore(addr rf.synthCtrl2c, 0'u32)
-  updateReg32(addr rf.priModeCtrl30, not 0'u32, 0x00000002'u32)
-  updateReg32(addr rf.priModeCtrl30, 0x8FFFFEFF'u32, 0x8FFF7E00'u32)
+  applyRegisterProgram([cast[uint](rf)], [
+    registerStoreStep(0, RfRegBlock, synthCtrl2c, 0'u32),
+    registerRmwStep(0, RfRegBlock, priModeCtrl30, not 0'u32, 0x00000002'u32),
+    registerRmwStep(0, RfRegBlock, priModeCtrl30, 0x8FFFFEFF'u32, 0x8FFF7E00'u32)])
   rfPriConfigChannelForCal(9)
 
   updateReg32(addr rf.channelFcalConfigBc, not 0x20000000'u32, 0x20000000'u32)
   updateReg32(addr rf.txcalCtrlB8, not 0'u32, 0x01000000'u32)
   waitRfUs(1'u32)
-  updateReg32(addr rf.calDfeGate23c, not 0x00040000'u32, 0x00040000'u32)
-  updateReg32(addr rf.rxMode220, not 0x00000180'u32, 0'u32)
-  updateReg32(addr rf.rxMode220, 0xFFFFE7FF'u32, 0x00001082'u32)
-  updateReg32(addr rf.rxMode220, not 0x00000010'u32, 0x00000100'u32)
-  updateReg32(addr rf.calDfeGate23c, not 0x00040000'u32, 0x00040000'u32)
-  updateReg32(addr rf.rxMode220, not 0x00000060'u32, 0'u32)
-  updateReg32(addr rf.rxMode220, not 0'u32, 0x00000021'u32)
-  updateReg32(addr rf.rxMode220, not 0'u32, 0x00000040'u32)
-  updateReg32(addr rf.txcalDfe88, not 0x10000000'u32, 0x10000000'u32)
-  updateReg32(addr rf.txcalGain64, not 0x00800000'u32, 0x00800000'u32)
+  applyRfRegisterProgram([
+    rfRmwStep(calDfeGate23c, not 0x00040000'u32, 0x00040000'u32),
+    rfRmwStep(rxMode220, not 0x00000180'u32, 0'u32),
+    rfRmwStep(rxMode220, 0xFFFFE7FF'u32, 0x00001082'u32),
+    rfRmwStep(rxMode220, not 0x00000010'u32, 0x00000100'u32),
+    rfRmwStep(calDfeGate23c, not 0x00040000'u32, 0x00040000'u32),
+    rfRmwStep(rxMode220, not 0x00000060'u32, 0'u32),
+    rfRmwStep(rxMode220, not 0'u32, 0x00000021'u32),
+    rfRmwStep(rxMode220, not 0'u32, 0x00000040'u32),
+    rfRmwStep(txcalDfe88, not 0x10000000'u32, 0x10000000'u32),
+    rfRmwStep(txcalGain64, not 0x00800000'u32, 0x00800000'u32)])
   updateReg32(addr rf.txcalParam70, not 0x0000000F'u32,
               rfPriRf70ReplayWindow0Nibble())
-  updateReg32(addr rf.calPathCtrl90, not 0x00000030'u32, 0x00000010'u32)
-  updateReg32(addr rf.txcalDfe88, 0xFCFFFFFF'u32, 0x02000000'u32)
-  updateReg32(addr rf.rxcalPrep60, not 0x00000003'u32, 0x00000003'u32)
-  updateReg32(addr rf.txcalGain64, 0x0F83FFFF'u32, 0x201C0000'u32)
-  updateReg32(addr rf.txcalBias58, 0xFFF8FFFF'u32, 0x00040000'u32)
-  let rxcalToneRow = bl808RfTxPowerTable[bl808RfTxPowerTableIndex[8].int]
+  applyRfRegisterProgram([
+    rfRmwStep(calPathCtrl90, not 0x00000030'u32, 0x00000010'u32),
+    rfRmwStep(txcalDfe88, 0xFCFFFFFF'u32, 0x02000000'u32),
+    rfRmwStep(rxcalPrep60, not 0x00000003'u32, 0x00000003'u32),
+    rfRmwStep(txcalGain64, 0x0F83FFFF'u32, 0x201C0000'u32),
+    rfRmwStep(txcalBias58, 0xFFF8FFFF'u32, 0x00040000'u32)])
+  let rxcalToneRow = rfPriDefaultWlanPowerRow(rfPriTxPowerIndex(8).int)
   updateReg32(addr rf.rccalTone48, 0xCE08FFFF'u32,
               ((cast[uint32](rxcalToneRow[0].int32) shl 28) and 0x30000000'u32) or
               ((cast[uint32](rxcalToneRow[3].int32) shl 20) and 0x01F00000'u32) or
@@ -5949,18 +5727,19 @@ proc prepareRfPriRxcal() =
   let p1 = volatileLoad(addr calib[record8])
   updateReg32(addr rf.txcalParam74, 0xFFC0FFFF'u32,
               (p1 shl 8) and 0x003F0000'u32)
-  updateReg32(addr rf.measureMode61c, 0x0000FFFF'u32, 0x50000000'u32)
-  updateReg32(addr rf.measureCtrl618, 0x3FFFFFFF'u32, 0x40000000'u32)
-  updateReg32(addr rf.rxcalSearch614, 0xFF800FFF'u32, 0x00C00000'u32)
-  updateReg32(addr rf.rxcalSearch614, not 0x000003FF'u32, 0x00000400'u32)
-  updateReg32(addr rf.calSingenCtrl20c, 0xFC00FFFF'u32, 0x00400000'u32)
-  updateReg32(addr rf.calSingenAmpLo214, 0x003FFFFF'u32, 0x40000000'u32)
-  updateReg32(addr rf.calSingenAmpHi218, 0x003FFFFF'u32, 0'u32)
-  updateReg32(addr rf.calSingenMeasurePrep21c, 0xEFFFEFFF'u32, 0'u32)
-  updateReg32(addr rf.calSingenAmpLo214, not 0x000007FF'u32, 0x00000110'u32)
-  updateReg32(addr rf.calSingenAmpHi218, not 0x000007FF'u32, 0x00000110'u32)
-  updateReg32(addr rf.calSingenCtrl20c, not 0x80000000'u32, 0'u32)
-  updateReg32(addr rf.calSingenCtrl20c, not 0x80000000'u32, 0x80000000'u32)
+  applyRfRegisterProgram([
+    rfRmwStep(measureMode61c, 0x0000FFFF'u32, 0x50000000'u32),
+    rfRmwStep(measureCtrl618, 0x3FFFFFFF'u32, 0x40000000'u32),
+    rfRmwStep(rxcalSearch614, 0xFF800FFF'u32, 0x00C00000'u32),
+    rfRmwStep(rxcalSearch614, not 0x000003FF'u32, 0x00000400'u32),
+    rfRmwStep(calSingenCtrl20c, 0xFC00FFFF'u32, 0x00400000'u32),
+    rfRmwStep(calSingenAmpLo214, 0x003FFFFF'u32, 0x40000000'u32),
+    rfRmwStep(calSingenAmpHi218, 0x003FFFFF'u32, 0'u32),
+    rfRmwStep(calSingenMeasurePrep21c, 0xEFFFEFFF'u32, 0'u32),
+    rfRmwStep(calSingenAmpLo214, not 0x000007FF'u32, 0x00000110'u32),
+    rfRmwStep(calSingenAmpHi218, not 0x000007FF'u32, 0x00000110'u32),
+    rfRmwStep(calSingenCtrl20c, not 0x80000000'u32, 0'u32),
+    rfRmwStep(calSingenCtrl20c, not 0x80000000'u32, 0x80000000'u32)])
   rfPhyTraceCheckpoint(0x31'u32)
 
 proc runRfPriRxcal() =
@@ -5995,97 +5774,95 @@ proc runRfPriRxcal() =
 
   rfPhyTraceCheckpoint(0x32'u32)
 
-proc rfPriApplyPowerRowToTable(words: var array[43, uint32]; start: int;
-                               row: RfPriTxPowerTableRow; wlan: bool) =
-  ## RF power fields share these words with the TXCAL fields replayed below.
-  var first = (words[start] and 0xC00007FF'u32) or
-    ((cast[uint32](row[0].int32) and 3) shl 26) or
-    ((cast[uint32](row[1].int32) and 3) shl 28) or
-    ((cast[uint32](row[2].int32) and 7) shl 18) or
-    ((cast[uint32](row[3].int32) and 31) shl 21) or
-    ((cast[uint32](row[7].int32) and 127) shl 11)
+proc rfPriPublishPowerRow(index: int; packed: uint32; trim: int16; wlan: bool) {.noinline.} =
+  let words = addr rfTxPowerCompTableRegs().txPowerCompWords700
+  template field(fieldIndex: static int): uint32 =
+    cast[uint32](rfPowerRowField(packed, fieldIndex).int32)
+  let adjustedBias = cast[uint32](rfPowerRowField(packed, 7).int32 + trim.int32) and 127
+  let power = (field(0) shl 26) or (field(1) shl 28) or
+    (field(2) shl 18) or (field(3) shl 21) or (adjustedBias shl 11)
+  let auxiliary = (field(5) shl 24) or (field(6) shl 27)
+  # WLAN programs each pair in reverse word order, Bluetooth in address order.
   if wlan:
-    first = (first and 0x3FFFFFFF'u32) or
-      ((cast[uint32](row[4].int32) and 3) shl 30)
-  words[start] = first
-  words[start + 1] = (words[start + 1] and 0xF0FFFFFF'u32) or
-    ((cast[uint32](row[5].int32) and 7) shl 24) or
-    ((cast[uint32](row[6].int32) and 1) shl 27)
+    updateReg32(addr words[][index + 1], 0xF0FFFFFF'u32, auxiliary)
+    updateReg32(addr words[][index], 0x000007FF'u32, power or (field(4) shl 30))
+  else:
+    updateReg32(addr words[][index], 0xC00007FF'u32, power)
+    updateReg32(addr words[][index + 1], 0xF0FFFFFF'u32, auxiliary)
 
-proc rfPriPowerTableIndicesValid(scope: RfPriPowerTableScope): bool =
-  if scope != rfPowerBz:
-    for index in bl808RfTxPowerTableIndex:
-      if index < 0 or index.int >= bl808RfTxPowerTable.len: return false
-  if scope != rfPowerWlan:
-    for index in bl808RfBzTargetPowerRecords:
-      if index < 0 or index >= RfPriBzTxPowerTableDefault.len: return false
-  true
+type RfPriPowerSelection = object
+  wlan: array[RfPriTxPowerTableIndexDefault.len, uint8]
+  bluetooth: array[RfPriBzTxcalTableStarts.len, uint8]
 
-proc rfPriApplyRuntimePowerTables(words: var array[43, uint32];
-    scope: RfPriPowerTableScope = rfPowerAll): bool =
-  if not rfPriPowerTableIndicesValid(scope): return false
+proc rfPriCapturePowerSelection(scope: RfPriPowerTableScope; adjust: RfPriPowerAdjustment;
+                               selection: var RfPriPowerSelection): bool =
   if scope != rfPowerBz:
-    for slot, index in bl808RfTxPowerTableIndex:
-      let row = bl808RfTxPowerTable[index.int]
-      let gainWord = if slot < 8: slot div 4 else: 2
-      let shift = if slot < 8: (slot mod 4) * 6 else: (slot - 8) * 6
-      let gain = cast[uint32](rfPriDivTowardZeroBy10(
-        row[RfPriTxPowerRowPowerThresholdTenthsIndex].int32)) and 63
-      words[gainWord] = (words[gainWord] and not (63'u32 shl shift)) or
-        (gain shl shift)
-      rfPriApplyPowerRowToTable(words, 3 + slot * 2, row, true)
+    for slot in 0 ..< selection.wlan.len:
+      let index = rfPriTxPowerIndex(slot, adjust)
+      if index < 0 or index.int >= RfPriTxPowerTableDefault.len: return false
+      selection.wlan[slot] = index.uint8
   if scope != rfPowerWlan:
     for slot, index in bl808RfBzTargetPowerRecords:
-      let row = RfPriBzTxPowerTableDefault[index]
-      let shift = slot * 6
-      let gain = cast[uint32](rfPriDivTowardZeroBy10(
-        row[RfPriTxPowerRowPowerThresholdTenthsIndex].int32)) and 63
-      words[34] = (words[34] and not (63'u32 shl shift)) or (gain shl shift)
-      rfPriApplyPowerRowToTable(words, RfPriBzTxcalTableStarts[slot], row, false)
+      if index < 0 or index >= RfPriBzTxPowerTableDefault.len: return false
+      selection.bluetooth[slot] = index.uint8
   true
 
-proc rfPriApplyTxcalRecordToTable(txPowerTableWords: var array[43, uint32],
-                                  txPowerTableWordIndex,
-                                  txcalRecordIndex: int) =
-  ## Zero-valued records still own all calibration fields.
-  let txcalRecordWord0 =
-    rfCalibWord(RfCalibTxcalRecordBaseWord + txcalRecordIndex * 2)
-  let txcalRecordWord1 =
-    rfCalibWord(RfCalibTxcalRecordBaseWord + txcalRecordIndex * 2 + 1)
-  let txcalParam0 = txcalRecordWord0 and 0x3F'u32
-  let txcalParam1 = (txcalRecordWord0 shr 8) and 0x3F'u32
-  let txcalParam2 = (txcalRecordWord0 shr 16) and 0x7FF'u32
-  let txcalParam3 = txcalRecordWord1 and 0x3FF'u32
-  txPowerTableWords[txPowerTableWordIndex] =
-    (txPowerTableWords[txPowerTableWordIndex] and 0xFFFFF800'u32) or
-      txcalParam2
-  txPowerTableWords[txPowerTableWordIndex + 1] =
-    (txPowerTableWords[txPowerTableWordIndex + 1] and 0xFF000003'u32) or
-      (txcalParam3 shl 14) or (txcalParam0 shl 8) or (txcalParam1 shl 2)
+proc rfPriPackGainSlots(records: openArray[uint8]; wlan: bool;
+                        adjust: RfPriPowerAdjustment): uint32 {.noinline.} =
+  for lane, index in records:
+    let threshold =
+      if wlan: rfPriTxPowerThreshold(index.int, adjust)
+      else: rfPowerRowField(PackedBzPowerRows[index], RfPriTxPowerRowPowerThresholdTenthsIndex)
+    let gain = cast[uint32](rfPriDivTowardZeroBy10(threshold.int32)) and 63
+    result = result or (gain shl (lane * 6))
 
-proc rfPriApplyBzTxcalRecordToTable(txPowerTableWords: var array[43, uint32],
-                                    txPowerTableStartWordIndex,
-                                    bzTxcalRecordIndex: int) =
+proc rfPriPublishPowerFields(records: openArray[uint8]; wlan: bool;
+                             adjust: RfPriPowerAdjustment) =
+  let words = addr rfTxPowerCompTableRegs().txPowerCompWords700
+  if wlan:
+    updateReg32(addr words[][2], 0xC0000000'u32,
+                rfPriPackGainSlots(records.toOpenArray(8, 12), true, adjust))
+    updateReg32(addr words[][1], 0xFF000000'u32,
+                rfPriPackGainSlots(records.toOpenArray(4, 7), true, adjust))
+    updateReg32(addr words[][0], 0xFF000000'u32,
+                rfPriPackGainSlots(records.toOpenArray(0, 3), true, adjust))
+    for slot in countdown(records.high, 0):
+      let index = records[slot]
+      let trim = rfPriTxPowerBiasTrim(index.int, adjust)
+      rfPriPublishPowerRow(3 + slot * 2, PackedWlanPowerRows[index], trim, true)
+  else:
+    updateReg32(addr words[][34], 0xFF000000'u32, rfPriPackGainSlots(records, false, adjust))
+    for slot, first in RfPriBzTxcalTableStarts:
+      rfPriPublishPowerRow(first, PackedBzPowerRows[records[slot]], 0, false)
+
+proc rfPriPublishCalibration(index: int; word0, word1: uint32) {.noinline.} =
   ## Zero-valued records still own all calibration fields.
-  let bzTxcalRecordWord0 = rfCalibBzTxcalRecordWord0(bzTxcalRecordIndex)
-  let bzTxcalRecordWord1 = rfCalibBzTxcalRecordWord1(bzTxcalRecordIndex)
-  let txcalParam0 = bzTxcalRecordWord0 and 0x3F'u32
-  let txcalParam1 = (bzTxcalRecordWord0 shr 8) and 0x3F'u32
-  let txcalParam2 = (bzTxcalRecordWord0 shr 16) and 0x07FF'u32
-  let txcalParam3 = bzTxcalRecordWord1 and 0x03FF'u32
-  txPowerTableWords[txPowerTableStartWordIndex] =
-    (txPowerTableWords[txPowerTableStartWordIndex] and 0xFFFFF800'u32) or
-      txcalParam2
-  txPowerTableWords[txPowerTableStartWordIndex + 1] =
-    (txPowerTableWords[txPowerTableStartWordIndex + 1] and 0xFF000003'u32) or
-      (txcalParam3 shl 14) or (txcalParam0 shl 8) or (txcalParam1 shl 2)
+  let words = addr rfTxPowerCompTableRegs().txPowerCompWords700
+  let txcalParam0 = word0 and 0x3F'u32
+  let txcalParam1 = (word0 shr 8) and 0x3F'u32
+  let txcalParam2 = (word0 shr 16) and 0x7FF'u32
+  let txcalParam3 = word1 and 0x3FF'u32
+  updateReg32(addr words[][index], 0xFFFFF800'u32, txcalParam2)
+  updateReg32(addr words[][index + 1], 0xFF000003'u32,
+              (txcalParam3 shl 14) or (txcalParam0 shl 8) or (txcalParam1 shl 2))
+
+proc rfPriPublishCalibrations(records: openArray[uint8]; wlan: bool; bank: pointer) =
+  if wlan:
+    for slot, record in records:
+      let word = RfCalibTxcalRecordBaseWord + 2 * record.int
+      rfPriPublishCalibration(3 + slot * 2, rfCalibWord(word, bank), rfCalibWord(word + 1, bank))
+  else:
+    for slot, record in records:
+      rfPriPublishCalibration(RfPriBzTxcalTableStarts[slot],
+        rfCalibBzTxcalRecordWord0(record.int, bank), rfCalibBzTxcalRecordWord1(record.int, bank))
 
 proc rfPriTxcalReplayRecordsComplete(): bool =
   ## Storage and indices are required; zero calibration values are valid.
   if rfCalibDataGlobal == nil:
     return false
-  for selectedRecord in bl808RfTxPowerTableIndex:
-    if selectedRecord < 0 or selectedRecord.int >= bl808RfTxPowerTable.len:
+  for slot in 0 ..< RfPriTxPowerTableIndexDefault.len:
+    let selectedRecord = rfPriTxPowerIndex(slot)
+    if selectedRecord < 0 or selectedRecord.int >= RfPriTxPowerTableDefault.len:
       return false
   true
 
@@ -6107,45 +5884,37 @@ proc rfPriWriteTxPowerTable(scope: RfPriPowerTableScope;
         if rfPowerFields in phases: programBl808TxGainTable()
         if rfPowerCalibration in phases: replayBl808TxcalCorrections()
       return
-  if phases == {} or not rfPriPowerTableIndicesValid(scope):
+  if phases == {}:
     return
+  # Capture the validated selection once. The serialized RF operation owns the
+  # calibration bank while its records are read and published in register order.
+  let adjust = rfPriTxPowerAdjustment
+  var selection {.noinit.}: RfPriPowerSelection
+  if not rfPriCapturePowerSelection(scope, adjust, selection): return
   let wantsCalibration = rfPowerCalibration in phases
-  let useCalReplay = wantsCalibration and rfCalibDataGlobal != nil
+  let calibrationBank = rfCalibDataGlobal
+  let useCalReplay = wantsCalibration and calibrationBank != nil
   nim_wifi_rf_tx_power_txcal_complete = uint32(rfPriTxcalReplayRecordsComplete())
   nim_wifi_rf_tx_power_bz_txcal_complete = uint32(rfPriBzTxcalReplayRecordsComplete())
   nim_wifi_rf_tx_power_replay_mode =
     if useCalReplay: RfPriTxPowerReplayCalRecords else: RfPriTxPowerReplayBaseOnly
   nim_wifi_rf_tx_power_replay_skip_reason =
-    if wantsCalibration and rfCalibDataGlobal == nil:
+    if wantsCalibration and calibrationBank == nil:
       RfPriTxPowerSkipNoCalData
     else:
       RfPriTxPowerSkipNone
-  var txPowerTableWords = rfPriReadTxPowerTable(scope)
-  if rfPowerFields in phases:
-    if not rfPriApplyRuntimePowerTables(txPowerTableWords, scope):
-      return
-  if useCalReplay:
-    if scope != rfPowerBz:
-      for txPowerReplaySlotIndex, selectedRecord in bl808RfTxPowerTableIndex:
-        rfPriApplyTxcalRecordToTable(
-          txPowerTableWords, 3 + txPowerReplaySlotIndex * 2, selectedRecord.int)
-    if scope != rfPowerWlan:
-      for bzTxcalTargetPowerSlotIndex in 0 ..< bl808RfBzTargetPowerRecords.len:
-        rfPriApplyBzTxcalRecordToTable(txPowerTableWords,
-          RfPriBzTxcalTableStarts[bzTxcalTargetPowerSlotIndex],
-          bl808RfBzTargetPowerRecords[bzTxcalTargetPowerSlotIndex])
+  readRfPriPowerRegisters(scope)
   rfPriSnapshotBzTxcalState(0xB1'u32)
-  for domain in [rfPowerWlan, rfPowerBz]:
-    if scope != rfPowerAll and scope != domain:
-      continue
+  if scope != rfPowerBz:
     if rfPowerFields in phases:
-      rfPriPublishTxPowerTable(txPowerTableWords, domain, rfPowerFields)
+      rfPriPublishPowerFields(selection.wlan, true, adjust)
     if useCalReplay:
-      rfPriPublishTxPowerTable(txPowerTableWords, domain, rfPowerCalibration)
-
-proc rfPriResetTxPowerRuntimeTables() =
-  bl808RfTxPowerTable = RfPriTxPowerTableDefault
-  bl808RfTxPowerTableIndex = RfPriTxPowerTableIndexDefault
+      rfPriPublishCalibrations(selection.wlan, true, calibrationBank)
+  if scope != rfPowerWlan:
+    if rfPowerFields in phases:
+      rfPriPublishPowerFields(selection.bluetooth, false, adjust)
+    if useCalReplay:
+      rfPriPublishCalibrations(selection.bluetooth, false, calibrationBank)
 
 proc rfPriApplyLowPowerRuntimeDelta(delta: int16) =
   ## Vendor splits compensation into a coarse row selection and a residual.
@@ -6164,16 +5933,8 @@ proc rfPriApplyLowPowerRuntimeDelta(delta: int16) =
     elif residual < -6:
       dec coarse
       residual += 12
-  rfPriResetTxPowerRuntimeTables()
-  for row in 7 ..< bl808RfTxPowerTable.len:
-    bl808RfTxPowerTable[row][7] =
-      rfSignExtend16(bl808RfTxPowerTable[row][7].int32 + residual)
-    bl808RfTxPowerTable[row][RfPriTxPowerRowPowerThresholdTenthsIndex] =
-      rfSignExtend16(bl808RfTxPowerTable[row][RfPriTxPowerRowPowerThresholdTenthsIndex].int32 -
-        coarse * 30)
-  for txPowerIndexSlot in 7 ..< bl808RfTxPowerTableIndex.len:
-    bl808RfTxPowerTableIndex[txPowerIndexSlot] =
-      (bl808RfTxPowerTableIndex[txPowerIndexSlot].int32 - coarse).int16
+  rfPriTxPowerAdjustment = (7'u8, rfSignExtend16(residual),
+                            rfSignExtend16(-coarse * 30), rfSignExtend16(-coarse))
   rfPriWriteTxPowerTable(rfPowerWlan)
 
 proc replayRfPriCalRegisters() =
@@ -6216,13 +5977,8 @@ proc rfPriApplyTotalPowerRuntimeDelta(delta: int16) =
   if residual > 1:
     inc coarse
     residual -= 4
-  rfPriResetTxPowerRuntimeTables()
-  for row in bl808RfTxPowerTable.mitems:
-    row[7] = rfSignExtend16(row[7].int32 + residual)
-    row[RfPriTxPowerRowPowerThresholdTenthsIndex] =
-      rfSignExtend16(row[RfPriTxPowerRowPowerThresholdTenthsIndex].int32 - coarse * 10)
-  for index in bl808RfTxPowerTableIndex.mitems:
-    index = rfSignExtend16(index.int32 - coarse)
+  rfPriTxPowerAdjustment = (0'u8, rfSignExtend16(residual),
+                            rfSignExtend16(-coarse * 10), rfSignExtend16(-coarse))
   rfPriWriteTxPowerTable(rfPowerWlan, {rfPowerFields})
 
 proc rfPriWriteTotalPowerComp(channelIndex: uint32) =
@@ -6475,23 +6231,26 @@ proc rfPriWifiPllConfig() =
   let wb03 = rfPriIsWb03()
   let wb03Xtal26 = wb03 and bl808RfPriXtal26mFlag != 0
   if wb03Xtal26:
-    updateReg32(addr pll.fractionalDividerWord28, 0x7BFFFFFF'u32, 0'u32)
-    updateReg32(addr pll.modeCtrl2c, 0xFFFFFECF'u32, 0'u32)
-    updateReg32(addr rf.optimizeCtrlD0, 0xFFFFFFF0'u32, 0'u32)
-    updateReg32(addr pll.loopFilter18, 0xFFFFFE0F'u32, 0x00000020'u32)
-    updateReg32(addr pll.fractionalCtrl1c, 0xFFF80FFE'u32, 0x00036100'u32)
+    applyRegisterProgram([cast[uint](pll), cast[uint](rf)], [
+      registerRmwStep(0, RfPllBlock, fractionalDividerWord28, 0x7BFFFFFF'u32, 0'u32),
+      registerRmwStep(0, RfPllBlock, modeCtrl2c, 0xFFFFFECF'u32, 0'u32),
+      registerRmwStep(1, RfRegBlock, optimizeCtrlD0, 0xFFFFFFF0'u32, 0'u32),
+      registerRmwStep(0, RfPllBlock, loopFilter18, 0xFFFFFE0F'u32, 0x00000020'u32),
+      registerRmwStep(0, RfPllBlock, fractionalCtrl1c, 0xFFF80FFE'u32, 0x00036100'u32)])
   elif not wb03 or bl808RfPriXtal40mFlag != 0:
-    updateReg32(addr pll.fractionalDividerWord28, not 0'u32, 0x84000000'u32)
-    updateReg32(addr pll.modeCtrl2c, not 0'u32, 0x00000130'u32)
-    updateReg32(addr rf.optimizeCtrlD0, 0xFFFFFFFE'u32, 0x0000000E'u32)
-    updateReg32(addr pll.loopFilter18, 0xFFFFFE0F'u32, 0x00000020'u32)
-    updateReg32(addr pll.fractionalCtrl1c, 0xFFF80FFE'u32, 0x00036100'u32)
-    updateReg32(addr pll.modeCtrl2c, 0xFFFCFFFF'u32, 0x00010000'u32)
+    applyRegisterProgram([cast[uint](pll), cast[uint](rf)], [
+      registerRmwStep(0, RfPllBlock, fractionalDividerWord28, not 0'u32, 0x84000000'u32),
+      registerRmwStep(0, RfPllBlock, modeCtrl2c, not 0'u32, 0x00000130'u32),
+      registerRmwStep(1, RfRegBlock, optimizeCtrlD0, 0xFFFFFFFE'u32, 0x0000000E'u32),
+      registerRmwStep(0, RfPllBlock, loopFilter18, 0xFFFFFE0F'u32, 0x00000020'u32),
+      registerRmwStep(0, RfPllBlock, fractionalCtrl1c, 0xFFF80FFE'u32, 0x00036100'u32),
+      registerRmwStep(0, RfPllBlock, modeCtrl2c, 0xFFFCFFFF'u32, 0x00010000'u32)])
 
-  updateReg32(addr pll.pllReset10, 0xFFFFFFFA'u32, 0'u32)
-  updateReg32(addr pll.pllReset10, not 0'u32, 0x00000001'u32)
-  updateReg32(addr pll.pllReset10, not 0'u32, 0x00000004'u32)
-  updateReg32(addr pll.enableCtrl30, 0xFFFFFFF3'u32, 0x00001FF3'u32)
+  applyRegisterProgram([cast[uint](pll)], [
+    registerRmwStep(0, RfPllBlock, pllReset10, 0xFFFFFFFA'u32, 0'u32),
+    registerRmwStep(0, RfPllBlock, pllReset10, not 0'u32, 0x00000001'u32),
+    registerRmwStep(0, RfPllBlock, pllReset10, not 0'u32, 0x00000004'u32),
+    registerRmwStep(0, RfPllBlock, enableCtrl30, 0xFFFFFFF3'u32, 0x00001FF3'u32)])
   for _ in 0 ..< 12:
     discard volatileLoad(addr pll.enableCtrl30)
 
@@ -6575,57 +6334,67 @@ proc rfPriEfuseInit() =
 
 proc prepareBl808RfColdRegisters() =
   ## BL808 demo rf_pri.o:rf_pri_init+0x0a..0x29a, without diagnostic reads.
-  let rf = rfRegs()
-  let pll = rfPllRegs()
-  let dfe = rfDfeInitRegs()
-  updateReg32(addr pll.enableCtrl30, 0xFFFFF9FF'u32, 0x000001FC'u32)
-  updateReg32(addr pll.enableCtrl30, not 0'u32, 0x2'u32)
-  updateReg32(addr pll.enableCtrl30, not 0'u32, 0x1'u32)
-  updateReg32(addr rf.rxMode220, 0xFFFFE67D'u32, 0'u32)
-  updateReg32(addr rf.rxMode220, 0xFFFFFF9E'u32, 0'u32)
-  updateReg32(addr dfe.dfeStaticCtrl820, 0xFF0FFFFF'u32, 0x00300000'u32)
-  updateReg32(addr dfe.hbnCtrl30, 0xF0FFFFFF'u32, 0x08000000'u32)
-  updateReg32(addr rf.priModeCtrl30, not 0'u32, 0x00001003'u32)
-  updateReg32(addr dfe.dfeRfFixedDefault884, 0xF000FFFF'u32, 0x082000F4'u32)
-  updateReg32(addr rf.rfPriBiasTrimCc, not 0'u32, 0x10000000'u32)
-  volatileStore(addr rf.synthDfePathControl63c, 0'u32)
-  updateReg32(addr rf.txcalGain64, 0xFFFE0008'u32, 0x00004C2C'u32)
-  updateReg32(addr rf.txcalDefaultProfile128, 0xFF800800'u32, 0x004C2491'u32)
-  updateReg32(addr rf.txcalDefaultProfile12c, 0xFF800800'u32, 0x004C24C2'u32)
-  updateReg32(addr rf.txcalDefaultProfile130, 0xFF800FFF'u32, 0x00491000'u32)
-  updateReg32(addr rf.rfBiasTrimD4, 0xFFF0F00F'u32, 0x00F013C1'u32)
-  updateReg32(addr rf.calPathCtrl90, not 0'u32, 0x00010000'u32)
-  updateReg32(addr rf.txcalCtrlB8, not 0'u32, 0x00000010'u32)
-  updateReg32(addr rf.calModeDefault138, not 0'u32, 0x00000003'u32)
-  updateReg32(addr rf.txcalDefaultProfile130, 0xFFFFFE92'u32, 0x00000092'u32)
-  updateReg32(addr rf.calPathConfig8c, 0xFFFFFFF8'u32, 0x00000002'u32)
-  updateReg32(addr rf.measureCtrl618, 0x3FFFFFFF'u32, 0'u32)
-  updateReg32(addr rf.rxMode220, 0xFFFFFFEF'u32, 0'u32)
+  applyRegisterProgram([cast[uint](rfRegs()), cast[uint](rfPllRegs()), cast[uint](rfDfeInitRegs())], [
+    registerRmwStep(1, RfPllBlock, enableCtrl30, 0xFFFFF9FF'u32, 0x000001FC'u32),
+    registerRmwStep(1, RfPllBlock, enableCtrl30, not 0'u32, 0x2'u32),
+    registerRmwStep(1, RfPllBlock, enableCtrl30, not 0'u32, 0x1'u32),
+    registerRmwStep(0, RfRegBlock, rxMode220, 0xFFFFE67D'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, rxMode220, 0xFFFFFF9E'u32, 0'u32),
+    registerRmwStep(2, RfDfeInitBlock, dfeStaticCtrl820, 0xFF0FFFFF'u32, 0x00300000'u32),
+    registerRmwStep(2, RfDfeInitBlock, hbnCtrl30, 0xF0FFFFFF'u32, 0x08000000'u32),
+    registerRmwStep(0, RfRegBlock, priModeCtrl30, not 0'u32, 0x00001003'u32),
+    registerRmwStep(2, RfDfeInitBlock, dfeRfFixedDefault884, 0xF000FFFF'u32, 0x082000F4'u32),
+    registerRmwStep(0, RfRegBlock, rfPriBiasTrimCc, not 0'u32, 0x10000000'u32),
+    registerStoreStep(0, RfRegBlock, synthDfePathControl63c, 0'u32),
+    registerRmwStep(0, RfRegBlock, txcalGain64, 0xFFFE0008'u32, 0x00004C2C'u32),
+    registerRmwStep(0, RfRegBlock, txcalDefaultProfile128, 0xFF800800'u32, 0x004C2491'u32),
+    registerRmwStep(0, RfRegBlock, txcalDefaultProfile12c, 0xFF800800'u32, 0x004C24C2'u32),
+    registerRmwStep(0, RfRegBlock, txcalDefaultProfile130, 0xFF800FFF'u32, 0x00491000'u32),
+    registerRmwStep(0, RfRegBlock, rfBiasTrimD4, 0xFFF0F00F'u32, 0x00F013C1'u32),
+    registerRmwStep(0, RfRegBlock, calPathCtrl90, not 0'u32, 0x00010000'u32),
+    registerRmwStep(0, RfRegBlock, txcalCtrlB8, not 0'u32, 0x00000010'u32),
+    registerRmwStep(0, RfRegBlock, calModeDefault138, not 0'u32, 0x00000003'u32),
+    registerRmwStep(0, RfRegBlock, txcalDefaultProfile130, 0xFFFFFE92'u32, 0x00000092'u32),
+    registerRmwStep(0, RfRegBlock, calPathConfig8c, 0xFFFFFFF8'u32, 0x00000002'u32),
+    registerRmwStep(0, RfRegBlock, measureCtrl618, 0x3FFFFFFF'u32, 0'u32),
+    registerRmwStep(0, RfRegBlock, rxMode220, 0xFFFFFFEF'u32, 0'u32)])
 
+proc runRfPriFullCalibration(nativeWlan: bool) {.noinline.}
 proc runRfPriFullCalRestoreBaseline() =
-  ## Porting boundary for librf_bl808.a:rf_pri.c.o rf_pri_full_cal.
-  ## Recovered from the linked BL808 scan image:
-  ##   rf_pri_lo_fcal -> rf_pri_lo_acal -> optional rf_pri_roscal.part.0
-  ##   -> optional rf_pri_rccal.part.0 -> rf_pri_txcal -> rf_pri_bz_txcal
-  ##   -> rf_pri_rxcal.
-  let rf = rfRegs()
-  updateReg32(addr rf.rxMode220, 0xFFFFE67D'u32, 0'u32)
-  updateReg32(addr rf.rxMode220, 0xFFFFFF9E'u32, 0'u32)
-  runRfPriLoFcal()
-  runRfPriLoAcal()
-  runRfPriRoscal()
-  runRfPriRccal()
-  runRfPriTxcal()
-  runRfPriBzTxcal()
-  runRfPriRxcal()
-  updateReg32(addr rf.rxMode220, 0xFFFFE67D'u32, 0'u32)
-  updateReg32(addr rf.rxMode220, 0xFFFFFF9E'u32, 0'u32)
-  rfPriSnapshotStage(0xF300'u32)
+  runRfPriFullCalibration(false)
 
 when defined(bl808WifiNativeWlanCalibration):
   include rf_bl808_roscal
   include rf_bl808_rccal
   include rf_bl808_wlan_init
+
+proc stopRfCalibrationDfe() =
+  let rf = rfRegs()
+  updateReg32(addr rf.rxMode220, 0xFFFFE67D'u32, 0'u32)
+  updateReg32(addr rf.rxMode220, 0xFFFFFF9E'u32, 0'u32)
+
+proc runRfPriFullCalibration(nativeWlan: bool) {.noinline.} =
+  stopRfCalibrationDfe()
+  runRfPriLoFcal()
+  if nativeWlan: rfPriSnapshotStage(0xF310'u32)
+  runRfPriLoAcal()
+  if nativeWlan: rfPriSnapshotStage(0xF311'u32)
+  block stages:
+    when defined(bl808WifiNativeWlanCalibration):
+      if nativeWlan:
+        runBl808Roscal()
+        rfPriSnapshotStage(0xF312'u32)
+        runBl808Rccal()
+        rfPriSnapshotStage(0xF313'u32)
+        runBl808Txcal()
+        break stages
+    runRfPriRoscal()
+    runRfPriRccal()
+    runRfPriTxcal()
+    runRfPriBzTxcal()
+    runRfPriRxcal()
+  stopRfCalibrationDfe()
+  rfPriSnapshotStage(0xF300'u32)
 
 proc rf_pri_lo_fcal() {.exportc, cdecl.} =
   ## Public ABI wrapper for librf_bl808.a:rf_pri.c.o rf_pri_lo_fcal.
@@ -6745,10 +6514,11 @@ proc rf_pri_init(coldInit, mode: uint32) {.exportc, cdecl.} =
   rfPriWriteTxPowerTable(phases = {rfPowerFields})
   rfPriSnapshotStage(0xF408'u32)
   rfPriSnapshotStage(0xF409'u32)
-  updateReg32(addr rf.synthCtrl2c, not 0'u32, 0x6'u32)
-  updateReg32(addr rf.synthCtrl2c, not 0'u32, 0x4021'u32)
-  updateReg32(addr rf.synthDfePathControl63c, not 0'u32, 0x8080'u32)
-  updateReg32(addr rf.rxMode220, not 0x600'u32, 0'u32)
+  applyRfRegisterProgram([
+    rfRmwStep(synthCtrl2c, not 0'u32, 0x6'u32),
+    rfRmwStep(synthCtrl2c, not 0'u32, 0x4021'u32),
+    rfRmwStep(synthDfePathControl63c, not 0'u32, 0x8080'u32),
+    rfRmwStep(rxMode220, not 0x600'u32, 0'u32)])
   rfPriSnapshotStage(0xF40A'u32)
   rfPriSnapshotStage(0xF40B'u32)
   rfPhyTraceCheckpoint(0x22'u32)
@@ -6778,10 +6548,11 @@ proc lp_rf_pri_init(coldInit, chipVersion: uint32) {.exportc, cdecl.} =
   else:
     replayRfPriCalRegisters()
   rfPriWriteTxPowerTable(phases = {rfPowerFields})
-  updateReg32(addr rf.synthCtrl2c, not 0'u32, 0x6'u32)
-  updateReg32(addr rf.synthCtrl2c, not 0'u32, 0x4021'u32)
-  updateReg32(addr rf.synthDfePathControl63c, not 0'u32, 0x8080'u32)
-  updateReg32(addr rf.rxMode220, not 0x600'u32, 0'u32)
+  applyRfRegisterProgram([
+    rfRmwStep(synthCtrl2c, not 0'u32, 0x6'u32),
+    rfRmwStep(synthCtrl2c, not 0'u32, 0x4021'u32),
+    rfRmwStep(synthDfePathControl63c, not 0'u32, 0x8080'u32),
+    rfRmwStep(rxMode220, not 0x600'u32, 0'u32)])
 
 proc rf_pri_config_mode(mode: uint32) {.exportc, cdecl.} =
   ## Port of librf_bl808.a:rf_pri.c.o rf_pri_config_mode+0x0..0xd0.
@@ -6837,11 +6608,12 @@ proc rf_pri_optimize(channelMhz: uint32) {.exportc, cdecl.} =
   ## replayed from wl_cal word 4 for 2462..2484 MHz and word 3 otherwise.
   ## Vendor WB03/40M reaches this same branch; the RF[0x818]/RF[0x81c] writes
   ## are on the WB03/26M branch at rf_pri_optimize+0x82..0x14e.
-  let traceIdx = int(nim_wifi_rf_optimize_count mod
-    uint32(RfPriStageSnapshotEntries))
-  inc nim_wifi_rf_optimize_count
-  nim_wifi_rf_optimize_channel_log[traceIdx] = channelMhz
-  nim_wifi_rf_optimize_device_log[traceIdx] = rfPriDeviceTraceWord()
+  when defined(bl808WifiRfTraceHistory):
+    let traceIdx = int(nim_wifi_rf_optimize_count mod
+      uint32(RfPriStageSnapshotEntries))
+    inc nim_wifi_rf_optimize_count
+    nim_wifi_rf_optimize_channel_log[traceIdx] = channelMhz
+    nim_wifi_rf_optimize_device_log[traceIdx] = rfPriDeviceTraceWord()
   let rf = rfRegs()
   var optimizeControl = volatileLoad(addr rf.optimizeCtrlD0)
   if bl808RfPriXtal40mFlag != 0 and
@@ -6852,7 +6624,8 @@ proc rf_pri_optimize(channelMhz: uint32) {.exportc, cdecl.} =
     else:
       optimizeControl = optimizeControl or RfOptimizeMidBandMask
     volatileStore(addr rf.optimizeCtrlD0, optimizeControl)
-  nim_wifi_rf_optimize_rfd0_log[traceIdx] = optimizeControl
+  when defined(bl808WifiRfTraceHistory):
+    nim_wifi_rf_optimize_rfd0_log[traceIdx] = optimizeControl
   rfPriApplyWb03Non40OptimizePll(channelMhz)
   if rfCalibDataGlobal != nil:
     let useHighBandTxcalReplayWindow =
@@ -6863,12 +6636,14 @@ proc rf_pri_optimize(channelMhz: uint32) {.exportc, cdecl.} =
         rfPriRf70ReplayWindow2Nibble()
       else:
         rfPriRf70ReplayWindow0Nibble()
-    nim_wifi_rf_optimize_nibble_log[traceIdx] =
-      txcalNibble or (uint32(useHighBandTxcalReplayWindow) shl 8)
+    when defined(bl808WifiRfTraceHistory):
+      nim_wifi_rf_optimize_nibble_log[traceIdx] =
+        txcalNibble or (uint32(useHighBandTxcalReplayWindow) shl 8)
     updateReg32(addr rf.txcalParam70, 0xFFFFFFF0'u32, txcalNibble)
-  else:
-    nim_wifi_rf_optimize_nibble_log[traceIdx] = 0xFFFF_FFFF'u32
-  nim_wifi_rf_optimize_rf70_log[traceIdx] = volatileLoad(addr rf.txcalParam70)
+  when defined(bl808WifiRfTraceHistory):
+    if rfCalibDataGlobal == nil:
+      nim_wifi_rf_optimize_nibble_log[traceIdx] = 0xFFFF_FFFF'u32
+    nim_wifi_rf_optimize_rf70_log[traceIdx] = volatileLoad(addr rf.txcalParam70)
 
 proc rfPriBzOptimizeEnabled(): bool {.inline.} =
   ## librf_bl808.a:rf_pri.c.o rf_pri_bz_optimize gates RF[0x10d0] bit 2 on
@@ -7351,20 +7126,14 @@ proc rfc_config_bandwidth*(bandwidth: uint32) {.exportc, cdecl.} =
   let rf = rfRegs()
   updateReg32(addr rf.rxMode220, 0xFEFFFFFF'u32,
               if bandwidth != 0'u32: 0x01000000'u32 else: 0'u32)
-  if bandwidth == 1'u32:
-    updateReg32(addr rf.bandwidthCtrl94, 0xEFFFFFFF'u32, 0x10000000'u32)
-    updateReg32(addr rf.bandwidthCtrl94, 0xDFFFFFFF'u32, 0x20000000'u32)
-    updateReg32(addr rf.scanSynthControl608, 0xDFFFFFFF'u32, 0'u32)
-    updateReg32(addr rf.channelTuneGate228, not 0x4'u32, 0'u32)
-    updateReg32(addr rf.txcalDfe88, 0xFCFFFFFF'u32, 0x03000000'u32)
-  else:
-    updateReg32(addr rf.bandwidthCtrl94, 0xEFFFFFFF'u32, 0x10000000'u32)
-    updateReg32(addr rf.bandwidthCtrl94, 0xDFFFFFFF'u32, 0'u32)
-    updateReg32(addr rf.scanSynthControl608, 0xDFFFFFFF'u32, 0x20000000'u32)
-    updateReg32(addr rf.channelTuneGate228, not 0x4'u32, 0'u32)
-    updateReg32(addr rf.txcalDfe88, 0xFCFFFFFF'u32, 0x02000000'u32)
+  let wide = bandwidth == 1'u32
+  updateReg32(addr rf.bandwidthCtrl94, 0xEFFFFFFF'u32, 0x10000000'u32)
+  updateReg32(addr rf.bandwidthCtrl94, 0xDFFFFFFF'u32, if wide: 0x20000000'u32 else: 0'u32)
+  updateReg32(addr rf.scanSynthControl608, 0xDFFFFFFF'u32, if wide: 0'u32 else: 0x20000000'u32)
+  updateReg32(addr rf.channelTuneGate228, not 0x4'u32, 0'u32)
+  updateReg32(addr rf.txcalDfe88, 0xFCFFFFFF'u32, if wide: 0x03000000'u32 else: 0x02000000'u32)
   updateReg32(addr rf.roscalCtrl7c, not 0x100'u32, 0'u32)
-  rf_pri_set_bandwidth(if bandwidth == 1'u32: 20'u32 else: 10'u32)
+  rf_pri_set_bandwidth(if wide: 20'u32 else: 10'u32)
 
 proc rfc_config_power*(mode, tbbBoost, tbb, tmx: uint32) {.exportc, cdecl.} =
   ## librf_bl808.a:rfc_helper.c.o rfc_config_power is ret-only.
@@ -7408,8 +7177,10 @@ proc rfcPowerMeasureFrequencyWord(clockSelect: uint32;
   ## rfc_power_meas+0x6e..0xbe adds the carrier clock before double division,
   ## then multiplies by 524288 and adds 0.5 before truncating to int32.
   ## Its nonzero test precedes the 20-bit RF field mask.
-  let clockHz = float64(rfcPowerMeasureClockHz(clockSelect))
-  let scaled = ((float64(offsetHz) + clockHz) / clockHz) * 524_288.0 + 0.5
+  # The clock denominators retain an odd factor after the power-of-two
+  # scale, so the quotient cannot land on or round across a half-integer.
+  let clockHz = rfcPowerMeasureClockHz(clockSelect).int64
+  let scaled = ((offsetHz.int64 + clockHz) * 1_048_576 + clockHz) div (2 * clockHz)
   cast[uint32](int32(scaled))
 
 proc rfc_power_meas*(clockSelect: uint32; offsetHz: int32;
@@ -7439,12 +7210,7 @@ proc rfc_power_meas*(clockSelect: uint32; offsetHz: int32;
   updateReg32(addr rf.measureCtrl618, 0x3FFF_FFFF'u32, clockSelectBits)
   updateReg32(addr rf.measureCtrl618, not 0x2000_0000'u32, 0x2000_0000'u32)
 
-  var stalledPolls = 0
-  while (volatileLoad(addr rf.measureCtrl618) and RfMeasureReadyMask) == 0'u32:
-    inc stalledPolls
-    if stalledPolls == RfRccalWaitLimit:
-      inc nim_wifi_rf_measure_wait_timeout_count
-      stalledPolls = 0
+  discard waitRfMeasurementReady(nim_wifi_rf_measure_wait_timeout_count)
 
   let iSample = signedRfAverageMeasurement(volatileLoad(addr rf.measureI620))
   let qSample = signedRfAverageMeasurement(volatileLoad(addr rf.measureQ624))
@@ -7464,14 +7230,12 @@ proc rfc_sg_start*(frequencyHz: int32; amplitude: uint32;
   ## Programs the RF signal generator frequency field, 11-bit amplitude
   ## fields, optional signed high-path phase, then asserts the enable latch.
   let rf = rfRegs()
-  # The signed RV32 absolute-value sequence wraps at low(int32).
-  let magnitudeHz =
-    if frequencyHz == low(int32): frequencyHz
-    elif frequencyHz < 0'i32: -frequencyHz
-    else: frequencyHz
-  let frequencyControl =
-    cast[uint32](int32(float64(float32(magnitudeHz) * 1024.0'f32) /
-      80_000_000.0)) and 0x03FF'u32
+  # Preserve the vendor's initial single-precision rounding and signed
+  # absolute-value wrap. The remaining scale is exactly 1 / 78,125.
+  let frequencyCode =
+    if frequencyHz == low(int32): -(0x8000_0000'u32 div 78_125).int32
+    else: (abs(frequencyHz).float32.uint32 div 78_125).int32
+  let frequencyControl = cast[uint32](frequencyCode) and 0x03FF'u32
   let amplitudeCode =
     if amplitude > 1023'u32: 1023'u32 else: amplitude
   let highPathPhase =
@@ -7603,51 +7367,53 @@ proc rfc_dump*() {.exportc, cdecl.} =
   updateReg32(addr rf.rxMode220, 0x0FFFFFFF'u32, 0x20000000'u32)
   discard volatileLoad(addr rf.rxModeDumpReadback224)
 
+proc programRfcSynthDefaults() {.noinline.} =
+  # Both modem init paths use the same ordered synth and DFE register writes.
+  applyRfRegisterProgram([
+    rfRmwStep(baseCtrl1, not 0x800'u32, 0'u32),
+    rfRmwStep(channelTuneCtrl26c, not 0x8'u32, 0'u32),
+    rfRmwStep(channelTuneStrobe268, 0xFFFF0000'u32, 0x1040'u32),
+    rfRmwStep(baseCtrl1, not 0'u32, 0x2'u32),
+    rfRmwStep(synthCtrl2c, not 0'u32, 0x4'u32),
+    rfRmwStep(synthDfePathControl63c, not 0'u32, 0x80'u32),
+    rfRmwStep(synthDfePathControl63c, not 0x8000'u32, 0x8000'u32),
+    rfRmwStep(synthDfePathControl63c, not 0x7F'u32, 0'u32),
+    rfRmwStep(synthDfePathControl63c, not 0x7F00'u32, 0'u32),
+    rfRmwStep(synthCtrl2c, not 0'u32, 0x2'u32),
+    rfRmwStep(synthCtrl2c, not 0x4000'u32, 0x4000'u32),
+    rfRmwStep(synthCtrl2c, not 0'u32, 0x20'u32)])
+
 proc programRfcModemLateInit() =
   ## Typed portion of librf_bl808.a:rfc.c.o modem_init_core+0x1a2..0x3b6.
   ## The 0x400/0x540/0x544/0x28a8 fields are still recovered from sequence
   ## context rather than a public register manual; names describe the modem
   ## bring-up roles implied by the vendor write order.
-  let rf = rfRegs()
-  let bba = bbaAgcRegs()
-  let phy = phyRegs()
-  let aux = rfAuxCtrlRegs()
-  updateReg32(addr rf.baseCtrl1, 0xFFFFF7FF'u32, 0x00000000'u32)
-  updateReg32(addr rf.channelTuneCtrl26c, 0xFFFFFFF7'u32, 0x00000000'u32)
-  updateReg32(addr rf.channelTuneStrobe268, 0xFFFF0000'u32, 0x00001040'u32)
-  updateReg32(addr rf.baseCtrl1, 0xFFFFFFFF'u32, 0x00000002'u32)
-  updateReg32(addr rf.synthCtrl2c, 0xFFFFFFFF'u32, 0x00000004'u32)
-  updateReg32(addr rf.synthDfePathControl63c, 0xFFFFFFFF'u32, 0x00000080'u32)
-  updateReg32(addr rf.synthDfePathControl63c, 0xFFFF7FFF'u32, 0x00008000'u32)
-  updateReg32(addr rf.synthDfePathControl63c, 0xFFFFFF80'u32, 0x00000000'u32)
-  updateReg32(addr rf.synthDfePathControl63c, 0xFFFF80FF'u32, 0x00000000'u32)
-  updateReg32(addr rf.synthCtrl2c, 0xFFFFFFFF'u32, 0x00000002'u32)
-  updateReg32(addr rf.synthCtrl2c, 0xFFFFBFFF'u32, 0x00004000'u32)
-  updateReg32(addr rf.synthCtrl2c, 0xFFFFFFFF'u32, 0x00000020'u32)
-  updateReg32(addr rf.rfcSequencerBias400, 0xFF7FFFFF'u32, 0x00800000'u32)
-  updateReg32(addr rf.rfcSequencerBias400, 0xFFFF7FFF'u32, 0x00008000'u32)
-  updateReg32(addr rf.rfcSequencerBias400, 0xFFFFBFFF'u32, 0x00004000'u32)
-  updateReg32(addr rf.rfcSequencerBias400, 0xFFFFFFFF'u32, 0x00000200'u32)
-  updateReg32(addr rf.rfcSequencerBias400, 0xFFFFFFFF'u32, 0x00000100'u32)
-  updateReg32(addr aux.rfcAuxPathSelect540, 0xFFFFFCFF'u32, 0x00000C00'u32)
-  updateReg32(addr aux.rfcAuxPathGate544, 0xFFFFFFFB'u32, 0x00000000'u32)
-  updateReg32(addr rf.rxMode220, 0xF7FFFFFF'u32, 0x00000000'u32)
-  updateReg32(addr rf.baseCtrl1, 0xFFFFFFFF'u32, 0x00000002'u32)
-  updateReg32(addr rf.synthCtrl2c, 0xFFFFFFDF'u32, 0x00000000'u32)
-  updateReg32(addr rf.bandwidthCtrl94, 0xFFFEFFFF'u32, 0x00010000'u32)
-  updateReg32(addr rf.rbbRccalCtrl80, 0xBFFFFFFF'u32, 0x40000000'u32)
-  updateReg32(addr rf.channelSequencer260, 0xBFFFFFFF'u32, 0x40000000'u32)
-  updateReg32(addr rf.channelSequencer260, 0xDFFFFFFF'u32, 0x20000000'u32)
-  updateReg32(addr phy.rfcSettlingTimerA8, 0x00000000'u32, 0x000000C8'u32)
-  updateReg32(addr rf.channelSequencer2c4, 0xFFFFFFFF'u32, 0x00000002'u32)
-  updateReg32(addr rf.channelSequencer2c4, 0xFFFFFFFE'u32, 0x00000000'u32)
-  updateReg32(addr bba.macActiveC01c, 0xFFFFFC00'u32, 0x00000050'u32)
-  updateReg32(addr bba.macActiveC020, 0xFFFFFC00'u32, 0x00000050'u32)
-  updateReg32(addr rf.channelTuneCtrl26c, 0xFFF003FF'u32, 0x00014000'u32)
-  updateReg32(addr rf.channelTuneStrobe268, 0xC00FFFFF'u32, 0x0F000000'u32)
-  updateReg32(addr bba.macActiveC01c, 0xFC00FFFF'u32, 0x00010000'u32)
-  updateReg32(addr bba.macActiveC020, 0xFC00FFFF'u32, 0x00010000'u32)
-  updateReg32(addr bba.macActiveC02c, 0xFFFFFF00'u32, 0x00000001'u32)
+  programRfcSynthDefaults()
+  applyRegisterProgram([cast[uint](rfRegs()), cast[uint](bbaAgcRegs()), cast[uint](phyRegs()), cast[uint](rfAuxCtrlRegs())], [
+    registerRmwStep(0, RfRegBlock, rfcSequencerBias400, 0xFF7FFFFF'u32, 0x00800000'u32),
+    registerRmwStep(0, RfRegBlock, rfcSequencerBias400, 0xFFFF7FFF'u32, 0x00008000'u32),
+    registerRmwStep(0, RfRegBlock, rfcSequencerBias400, 0xFFFFBFFF'u32, 0x00004000'u32),
+    registerRmwStep(0, RfRegBlock, rfcSequencerBias400, 0xFFFFFFFF'u32, 0x00000200'u32),
+    registerRmwStep(0, RfRegBlock, rfcSequencerBias400, 0xFFFFFFFF'u32, 0x00000100'u32),
+    registerRmwStep(3, RfAuxCtrlBlock, rfcAuxPathSelect540, 0xFFFFFCFF'u32, 0x00000C00'u32),
+    registerRmwStep(3, RfAuxCtrlBlock, rfcAuxPathGate544, 0xFFFFFFFB'u32, 0x00000000'u32),
+    registerRmwStep(0, RfRegBlock, rxMode220, 0xF7FFFFFF'u32, 0x00000000'u32),
+    registerRmwStep(0, RfRegBlock, baseCtrl1, 0xFFFFFFFF'u32, 0x00000002'u32),
+    registerRmwStep(0, RfRegBlock, synthCtrl2c, 0xFFFFFFDF'u32, 0x00000000'u32),
+    registerRmwStep(0, RfRegBlock, bandwidthCtrl94, 0xFFFEFFFF'u32, 0x00010000'u32),
+    registerRmwStep(0, RfRegBlock, rbbRccalCtrl80, 0xBFFFFFFF'u32, 0x40000000'u32),
+    registerRmwStep(0, RfRegBlock, channelSequencer260, 0xBFFFFFFF'u32, 0x40000000'u32),
+    registerRmwStep(0, RfRegBlock, channelSequencer260, 0xDFFFFFFF'u32, 0x20000000'u32),
+    registerRmwStep(2, PhyAgcBlock, rfcSettlingTimerA8, 0x00000000'u32, 0x000000C8'u32),
+    registerRmwStep(0, RfRegBlock, channelSequencer2c4, 0xFFFFFFFF'u32, 0x00000002'u32),
+    registerRmwStep(0, RfRegBlock, channelSequencer2c4, 0xFFFFFFFE'u32, 0x00000000'u32),
+    registerRmwStep(1, BbaAgcBlock, macActiveC01c, 0xFFFFFC00'u32, 0x00000050'u32),
+    registerRmwStep(1, BbaAgcBlock, macActiveC020, 0xFFFFFC00'u32, 0x00000050'u32),
+    registerRmwStep(0, RfRegBlock, channelTuneCtrl26c, 0xFFF003FF'u32, 0x00014000'u32),
+    registerRmwStep(0, RfRegBlock, channelTuneStrobe268, 0xC00FFFFF'u32, 0x0F000000'u32),
+    registerRmwStep(1, BbaAgcBlock, macActiveC01c, 0xFC00FFFF'u32, 0x00010000'u32),
+    registerRmwStep(1, BbaAgcBlock, macActiveC020, 0xFC00FFFF'u32, 0x00010000'u32),
+    registerRmwStep(1, BbaAgcBlock, macActiveC02c, 0xFFFFFF00'u32, 0x00000001'u32)])
 
 proc rfcModemXtalConfig(hz: uint32; nominal: RfcXtalConfig): RfcXtalConfig =
   # Exact nominal rows already encode the demo's rounded fields, including
@@ -7658,15 +7424,24 @@ proc rfcModemXtalConfig(hz: uint32; nominal: RfcXtalConfig): RfcXtalConfig =
   # divides by zero). Use legacy row-zero defaults outside the proven domain.
   if hz <= 3_187_500'u32:
     return nominal
-  # BL808 demo rfc.o:rfc_init+0xde..0x23e: binary64 divide, scale by
-  # 2^22, add 0.5, then truncate. The counter numerators are .LC7/.LC8.
-  template roundedField(numerator: float64): uint32 =
-    uint32((numerator / float64(hz)) * 4_194_304.0 + 0.5)
+  # BL808 demo rfc.o:rfc_init+0xde..0x23e divides, scales by 2^22,
+  # adds 0.5, then truncates. Reproduce the binary64 divider's round to
+  # an exact half-integer when the rational is within half an ULP below it.
+  const Scale = 1'u64 shl 22
+  const DividerNumerator = 3_264_000_000'u64 * Scale
+  let divider = (DividerNumerator div hz.uint64).uint32
+  let twiceRemainder = 2 * (DividerNumerator - divider.uint64 * hz.uint64)
+  var leadingZeros: uint32
+  {.emit: [leadingZeros, " = __builtin_clz((unsigned int)", divider, ");"].}
+  let distanceToHalfUlp = hz shr (21 + leadingZeros)
+  let countDenominator = 3 * hz.uint64
   result.xtalHz = hz
   result.xtalControlCode = 0x990'u32
-  result.xtalDividerConfig = roundedField(3_264_000_000.0)
-  result.xtalCountWindowMin = roundedField(4_000_000.0 / 3.0)
-  result.xtalCountWindowMax = roundedField(5_000_000.0 / 3.0)
+  result.xtalDividerConfig = divider + uint32(twiceRemainder >= hz - distanceToHalfUlp)
+  result.xtalCountWindowMin = uint32((4_000_000'u64 * Scale + countDenominator div 2) div
+    countDenominator)
+  result.xtalCountWindowMax = uint32((5_000_000'u64 * Scale + countDenominator div 2) div
+    countDenominator)
 
 when defined(bl808WifiNativeWlanCalibration):
   include rf_bl808_rfc_tail

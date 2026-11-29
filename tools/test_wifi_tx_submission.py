@@ -52,7 +52,10 @@ var
   wifi_hw: BlHwView
   txCntrlStaTrigger, txCntrlStaTriggerPending: uint32
   packets: array[4, PbufView]
-  packetBytes: array[4, array[256, uint8]]
+  # The chained output fixtures include a 1,538-byte tail and a 1,514-byte
+  # frame after link headroom; reserve enough host-side test storage for both.
+  packetBytes: array[4, array[1600, uint8]]
+  references: array[4, int]
   released: array[4, int]
   publications: seq[Publication]
   onFree: proc()
@@ -71,11 +74,18 @@ proc bl_os_printf(text: cstring) =
     callback()
 proc bl_irq_handler() = discard
 proc bl_tx_try_flush*(param: cint; txFcField: ptr KeTxFc) {.exportc, cdecl.}
-proc pbuf_free(p: ptr Pbuf): uint8 =
-  var index = -1
+proc packetIndex(p: ptr Pbuf): int =
   for i in 0 ..< packets.len:
-    if cast[pointer](p) == addr packets[i]: index = i
-  doAssert index >= 0, "released an unowned source packet"
+    if cast[pointer](p) == addr packets[i]: return i
+  doAssert false, "released an unowned source packet"
+  -1
+proc pbuf_ref(p: ptr Pbuf) =
+  inc references[packetIndex(p)]
+proc pbuf_free(p: ptr Pbuf): uint8 =
+  let index = packetIndex(p)
+  if references[index] != 0:
+    dec references[index]
+    return 0
   inc released[index]
   doAssert released[index] == 1, "released the source packet twice"
   doAssert enabled == incoming
@@ -118,6 +128,7 @@ proc install() =
   onPublish = nil
   onPrint = nil
   printCalls = 0
+  references = default(typeof(references))
   criticalStack.setLen(0)
 proc enqueue(index: int; stationIndex = 0) =
   let bytes = addr packetBytes[index][0]
@@ -336,10 +347,10 @@ listPushBack(addr wifi_hw.stas[0].pendingList, header)
 for i in 0 .. 3: discard submit(E(), (i + 1).uint)
 publications.setLen(0)
 enqueue(0)
-onPrint = proc() =
-  markConfirmed(2)
-  dispatch(E())
 bl_tx_try_flush(0, nil)
+doAssert printCalls == 0 and publications.len == 0
+markConfirmed(2)
+dispatch(E())
 bl_tx_try_flush(0, nil)
 checkPublished(2)
 doAssert publications[0].buffer == buffer and publications[0].marker == 9,
@@ -451,10 +462,32 @@ doAssert not listEmpty(addr wifi_hw.stas[0].waitingList)
 install()
 enqueue(0)
 for i in 0 .. 3: doAssert ipc_host_txbuf_get(E()) != nil
-onPrint = proc() = resetHost(E(), P())
 bl_tx_try_flush(0, nil)
+doAssert printCalls == 0
+resetHost(E(), P())
 doAssert publications.len == 0 and released[0] == 0
 doAssert ipcHostActiveDispatch == nil
+checkPartition(E(), P())
+""",
+    "copy_reset": r"""
+install()
+enqueue(0)
+let header = txHdrView(wifi_hw.stas[0].waitingList.first)
+header.len = 1400
+packets[0].len = 1400
+packets[0].totLen = 1400
+var interrupted = false
+let first = ptrAt(P(), SharedTxbufOff)
+onAccess = proc(base: pointer; offset: uint; write: bool) =
+  if base == first and offset == 0 and write:
+    onAccess = nil
+    interrupt(proc() =
+      interrupted = true
+      doAssert publications.len == 0
+      resetHost(E(), P()))
+bl_tx_try_flush(0, nil)
+doAssert interrupted and publications.len == 0 and released[0] == 0
+doAssert references[0] == 0 and enabled and ipcHostActiveDispatch == nil
 checkPartition(E(), P())
 """,
 }
@@ -464,6 +497,7 @@ MUTANTS = {
     "flush_lock": "interrupted_allocator",
     "scope_guard": "free_reset",
     "early_release": "free_after_publish",
+    "copy_scope": "copy_reset",
     "free_count_lock": "free_count_irq",
 }
 
@@ -484,6 +518,10 @@ def source(case: str, mutation: str | None = None) -> str:
         old = "  txPush(station, descriptor, buffer, header)\n"
         assert old in functions
         functions = functions.replace(old, "  if packet != buffer: discard pbuf_free(cast[ptr Pbuf](packet))\n" + old)
+    elif mutation == "copy_scope":
+        old = "if not ipcHostDispatchCurrent(scope, hwView().ipcEnv):"
+        assert old in push
+        functions = push.replace(old, "if false:") + flush
     elif mutation == "free_count_lock":
         body = procedure(prefix, "ipc_host_txdesc_left")
         old = "  let saved = ipcHostIrqSave()\n"

@@ -23,6 +23,7 @@ const
   TASK_MM = 0'u8
   TASK_ME = 3'u8
   TASK_SM = 4'u8
+  TASK_APM = 5'u8
   TASK_API = 9'u8
   TASK_SCAN = 1'u8
   SmWaitingState = 2'u16
@@ -239,6 +240,8 @@ def types() -> str:
 def source(types: str, scan: str) -> str:
     code = types + PLATFORM.replace("proc setup() =", station_sm_source(
         "smGo", "smSendReserved", "smAwaits", "smTakeReply", "smTakeAnswer") + "proc setup() =", 1)
+    code += (FW / "control_requests.nim").read_text()
+    code += (FW / "bss_requests.nim").read_text()
     code += (FW / "station_bss.nim").read_text()
     code += r'''
 proc acknowledgeBss() =

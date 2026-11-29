@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from test_wifi_disconnect_tx import FW, procedure
+from test_wifi_disconnect_tx import FAKE_EVENT_DISPATCH, FW, procedure
 from test_wifi_message_allocation import run_program
 
 
@@ -16,6 +16,7 @@ const
   MACHW_INTC_BASE = 0x1000'u
   KE_EVT_MM_TIMER = 0x40000000'u32
   WifiTimerDrainLimit = 8'u32
+  NimFwTraceEnabled = true
 type
   CoListHdr = object
     next: ptr CoListHdr
@@ -311,7 +312,7 @@ finish()
 def test_timer_poll_services_only_due_fallbacks(tmp_path: Path, mode: str) -> None:
     kernel = (FW / "kernel_mac_channel.nim").read_text()
     service = (FW / "task_init_main.nim").read_text()
-    code = source() + SERVICE_PLATFORM
+    code = source() + SERVICE_PLATFORM + FAKE_EVENT_DISPATCH
     for name in ("keTimerExpired", "eventIndex32", "keDispatchEvent"):
         code += procedure(kernel, name)
     boundary = SERVICE_CHECKS.index("proc mmEvent")
@@ -591,6 +592,22 @@ doAssert queueIds().len == 0 and hardware.len == 0
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 def test_mm_timer_lifetime(tmp_path: Path, case: str, mode: str) -> None:
     run_program(tmp_path, mode, source() + CASES[case] + "\nfinish()\n")
+
+
+@pytest.mark.parametrize("mode", ["checked", "release", "asan"])
+def test_trace_disabled_publishes_timer_before_opening_irqs(tmp_path: Path, mode: str) -> None:
+    no_trace = source().replace("NimFwTraceEnabled = true", "NimFwTraceEnabled = false", 1)
+    run_program(tmp_path, mode, no_trace + r'''
+var opened = false
+onTrace = proc(tag: string) = doAssert false
+onRestore = proc() =
+  opened = true
+  doAssert queueIds() == @[1'u]
+  doAssert timers[0].expiry == 100
+mm_timer_set(addr timers[0], 100)
+doAssert opened and enabled and hardware == @[(0, 100'u32)]
+finish()
+''')
 
 
 @pytest.mark.parametrize("action", ["clear", "replace", "reset", "insert_tail", "clear_tail", "rearm_tail"])

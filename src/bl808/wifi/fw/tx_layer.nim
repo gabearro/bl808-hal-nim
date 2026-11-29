@@ -28,10 +28,10 @@ proc txlInvalidateDmaAll() =
     if owner != nil:
       owner.cancelled = true
 
-proc txlResetting(): bool {.inline.} =
+proc txlResetting(): bool {.inline, raises: [].} =
   txControlEnv().resetInProgress != 0
 
-proc txlCaptureSession(desc: ptr HostTxDescView): TxSessionIdentity =
+proc txlCaptureSession(desc: ptr HostTxDescView): TxSessionIdentity {.raises: [].} =
   # The caller holds interrupts through preparation and publication.
   if desc == nil or desc.vifIdx >= MAX_VIFS.uint8 or
       (desc.staInfoIdx >= STA_INFO_TAB_ENTRIES.uint8 and desc.staInfoIdx != 0xFF):
@@ -40,8 +40,8 @@ proc txlCaptureSession(desc: ptr HostTxDescView): TxSessionIdentity =
     station: desc.staInfoIdx, vifEpoch: rxVifEpochs[desc.vifIdx],
     stationEpoch: staDeleteEpoch(desc.staInfoIdx), resetEpoch: txResetEpoch)
 
-proc txlSessionCurrent(identity: TxSessionIdentity; desc: ptr HostTxDescView;
-                       checkDescriptor = true): bool =
+proc txlSessionCurrent(identity {.byref.}: TxSessionIdentity; desc: ptr HostTxDescView;
+                       checkDescriptor = true): bool {.raises: [].} =
   if txlResetting() or not identity.captured or identity.resetEpoch != txResetEpoch or
       identity.vif >= MAX_VIFS.uint8:
     return false
@@ -67,7 +67,7 @@ proc txlStationAdmits(desc: ptr HostTxDescView): bool =
     (staIdx >= STA_MGMT_FREE_STAS.uint8 or sta.valid != 0)
 
 proc txlFramePreparationCurrent(desc: ptr HostTxDescView;
-    identity: TxSessionIdentity; generation: uint32): bool =
+    identity {.byref.}: TxSessionIdentity; generation: uint32): bool =
   if desc == nil or not txlFrameLeaseMatches(desc, generation):
     return false
   if not txlSessionCurrent(identity, desc) or not txlStationAdmits(desc) or
@@ -588,70 +588,73 @@ proc txl_cfm_init*() {.exportc, cdecl.} =
 const WifiTxFrameSuccessfulBit = 1'u32 shl 23
 
 proc noteMgmtTxConfirm(desc: ptr HostTxDescView; status: uint32; phase: uint32) {.inline.} =
-  if desc == nil or desc.bufDesc == nil or desc.hwDesc == nil:
-    return
-  let link = hostTxLinkDescAt(desc.bufDesc)
-  let fc = link.macHeader[0].uint32 or (link.macHeader[1].uint32 shl 8)
-  when defined(bl808WifiApDiscoveryDiag):
-    if phase == 2 and (fc and 0xFC'u32) == 0x50'u32:
-      let thd = hostTxHeadThd(hostTxHwDescAt(desc.hwDesc))
-      let flags = if thd != nil: thd.flags else: 0'u32
-      apProbeNoteCompletion(txlFrameLeaseToken(desc), status, flags)
-  if fc != 0x00B0'u32 and fc != 0x0000'u32:
-    return
-  let hw = hostTxHwDescAt(desc.hwDesc)
-  let meta =
-    desc.frameLen.uint32 or
-    (desc.staInfoIdx.uint32 shl 16) or
-    (desc.vifIdx.uint32 shl 24) or
-    (phase shl 28)
-  let thd = hostTxHeadThd(hw)
-  let thdFlags = if thd != nil: thd.flags else: 0'u32
-  # me_tx_cfm_singleton adds bit 16 to the failed-attempt count.
-  let finalFailed = (thdFlags and 0x00010000'u32) != 0
-  let acked = not finalFailed and (status and WifiTxFrameSuccessfulBit) != 0
-  # Software flushes retire frames through the same event without a MAC result.
-  let hardwareDone = cast[int32](status) < 0 # Completion bit, as in txl_transmit_trigger.
-  if fc == 0x00B0'u32:
-    case phase
-    of 0'u32:
-      inc nimFwDbgAuthCfmPush
-    of 1'u32:
-      inc nimFwDbgAuthCfmFrame
-    of 2'u32:
-      inc nimFwDbgAuthCfmEvt
-    else:
-      discard
-    nimFwDbgAuthCfmStatus = status
-    nimFwDbgAuthCfmHwStatus = hw.confirmStatus or (hw.status shl 16)
-    nimFwDbgAuthCfmThdFlags = thdFlags
-    if phase == 2 and hardwareDone:
-      if finalFailed: inc nimFwDbgAuthCfmFinalFail16
-      if acked: inc nimFwDbgAuthCfmAckOk23
-      else: inc nimFwDbgAuthCfmAckFail
-    nimFwDbgAuthCfmDesc = pointerAddrU32(cast[pointer](desc))
-    nimFwDbgAuthCfmMeta = meta
-    nimFwDbgAuthCfmFc = fc
-  else:
-    case phase
-    of 0'u32:
-      inc nimFwDbgAssocCfmPush
-    of 1'u32:
-      inc nimFwDbgAssocCfmFrame
-    of 2'u32:
-      inc nimFwDbgAssocCfmEvt
-    else:
-      discard
-    nimFwDbgAssocCfmStatus = status
-    nimFwDbgAssocCfmHwStatus = hw.confirmStatus or (hw.status shl 16)
-    nimFwDbgAssocCfmThdFlags = thdFlags
-    if phase == 2 and hardwareDone:
-      if finalFailed: inc nimFwDbgAssocCfmFinalFail16
-      if acked: inc nimFwDbgAssocCfmAckOk23
-      else: inc nimFwDbgAssocCfmAckFail
-    nimFwDbgAssocCfmDesc = pointerAddrU32(cast[pointer](desc))
-    nimFwDbgAssocCfmMeta = meta
-    nimFwDbgAssocCfmFc = fc
+  when defined(bl808WifiPacketSnapshots) or not defined(bl808m0) or
+      defined(bl808WifiApDiscoveryDiag):
+    if desc == nil or desc.bufDesc == nil or desc.hwDesc == nil:
+      return
+    let link = hostTxLinkDescAt(desc.bufDesc)
+    let fc = link.macHeader[0].uint32 or (link.macHeader[1].uint32 shl 8)
+    when defined(bl808WifiApDiscoveryDiag):
+      if phase == 2 and (fc and 0xFC'u32) == 0x50'u32:
+        let thd = hostTxHeadThd(hostTxHwDescAt(desc.hwDesc))
+        let flags = if thd != nil: thd.flags else: 0'u32
+        apProbeNoteCompletion(txlFrameLeaseToken(desc), status, flags)
+    when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+      if fc != 0x00B0'u32 and fc != 0x0000'u32:
+        return
+      let hw = hostTxHwDescAt(desc.hwDesc)
+      let meta =
+        desc.frameLen.uint32 or
+        (desc.staInfoIdx.uint32 shl 16) or
+        (desc.vifIdx.uint32 shl 24) or
+        (phase shl 28)
+      let thd = hostTxHeadThd(hw)
+      let thdFlags = if thd != nil: thd.flags else: 0'u32
+      # me_tx_cfm_singleton adds bit 16 to the failed-attempt count.
+      let finalFailed = (thdFlags and 0x00010000'u32) != 0
+      let acked = not finalFailed and (status and WifiTxFrameSuccessfulBit) != 0
+      # Software flushes retire frames through the same event without a MAC result.
+      let hardwareDone = cast[int32](status) < 0 # Completion bit, as in txl_transmit_trigger.
+      if fc == 0x00B0'u32:
+        case phase
+        of 0'u32:
+          inc nimFwDbgAuthCfmPush
+        of 1'u32:
+          inc nimFwDbgAuthCfmFrame
+        of 2'u32:
+          inc nimFwDbgAuthCfmEvt
+        else:
+          discard
+        nimFwDbgAuthCfmStatus = status
+        nimFwDbgAuthCfmHwStatus = hw.confirmStatus or (hw.status shl 16)
+        nimFwDbgAuthCfmThdFlags = thdFlags
+        if phase == 2 and hardwareDone:
+          if finalFailed: inc nimFwDbgAuthCfmFinalFail16
+          if acked: inc nimFwDbgAuthCfmAckOk23
+          else: inc nimFwDbgAuthCfmAckFail
+        nimFwDbgAuthCfmDesc = pointerAddrU32(cast[pointer](desc))
+        nimFwDbgAuthCfmMeta = meta
+        nimFwDbgAuthCfmFc = fc
+      else:
+        case phase
+        of 0'u32:
+          inc nimFwDbgAssocCfmPush
+        of 1'u32:
+          inc nimFwDbgAssocCfmFrame
+        of 2'u32:
+          inc nimFwDbgAssocCfmEvt
+        else:
+          discard
+        nimFwDbgAssocCfmStatus = status
+        nimFwDbgAssocCfmHwStatus = hw.confirmStatus or (hw.status shl 16)
+        nimFwDbgAssocCfmThdFlags = thdFlags
+        if phase == 2 and hardwareDone:
+          if finalFailed: inc nimFwDbgAssocCfmFinalFail16
+          if acked: inc nimFwDbgAssocCfmAckOk23
+          else: inc nimFwDbgAssocCfmAckFail
+        nimFwDbgAssocCfmDesc = pointerAddrU32(cast[pointer](desc))
+        nimFwDbgAssocCfmMeta = meta
+        nimFwDbgAssocCfmFc = fc
 
 proc txl_cfm_push*(desc: pointer, status: uint32, acIdx: uint32) {.exportc, cdecl.} =
   ## Push a TX descriptor to confirmation queue.
@@ -813,6 +816,18 @@ when defined(bl808m0):
 proc txlCfmPending(acList: ptr CoList): bool {.inline.} =
   acList.first != nil
 
+type TxHostCompletion = enum
+  txHostNormal, txHostForced, txHostUnqueued
+
+proc txlPublishHostCompletion(desc: pointer; mode: TxHostCompletion) {.noinline.} =
+  txu_cntrl_cfm(desc)
+  if mode != txHostUnqueued:
+    let txCtrl = txControlEnv()
+    txCtrl.packetCounter = txCtrl.packetCounter - 1
+  if mode != txHostNormal:
+    hostTxDescAt(desc).bufDesc = nil
+  ipc_emb_txcfm(desc)
+
 proc txl_cfm_evt*(ac: uint8) {.exportc, cdecl.} =
   ## Process TX confirmation events (212 bytes in blob).
   ## Blob (txl_cfm.o): ke_evt_field[ac] lookup, assert event pending,
@@ -821,8 +836,6 @@ proc txl_cfm_evt*(ac: uint8) {.exportc, cdecl.} =
   ##   → ipc_emb_txcfm_ind (per-descriptor, inside loop).
   inc nimFwDbgCfmEvt
   let acIdx = ac.uint32
-
-  let txCtrl = txControlEnv()
 
   # Compute event field for this AC (blob uses .LANCHOR0 = txl_cfm_evt_bit array).
   let evtField = if acIdx < 5'u32: txl_cfm_evt_bit[acIdx] else: 0'u32
@@ -903,10 +916,8 @@ proc txl_cfm_evt*(ac: uint8) {.exportc, cdecl.} =
           defer: irqRestore(commitIrq)
           if completing.confirmations.first == node:
             completing.confirmations = default(CoList)
-            txu_cntrl_cfm(cast[pointer](node))
-            txCtrl.packetCounter = txCtrl.packetCounter - 1
             # Publish before an interrupt can recycle the completed wrapper.
-            ipc_emb_txcfm(cast[pointer](node))
+            txlPublishHostCompletion(cast[pointer](node), txHostNormal)
             published = true
       snapshot
     if trace.enabled:
@@ -941,7 +952,6 @@ proc txl_cfm_flush*(ac: uint8; cfmList: ptr CoList;
   ##   5. After loop: call txl_frame_evt()
   ##   6. If count > 0: tail-call ipc_emb_txcfm_ind(1 << ac)
   let acIdx = ac.uint32
-  let txCtrl = txControlEnv()
   let forcedStatus = 0x3C000000'u32 or status
   var flushedHostConfirmCount: uint32 = 0
   defer:
@@ -980,15 +990,7 @@ proc txl_cfm_flush*(ac: uint8; cfmList: ptr CoList;
       txl_frame_cfm(cast[pointer](node))
       continue
 
-    # Have callback: process upper-layer confirm
-    txu_cntrl_cfm(cast[pointer](node))
-    # Decrement pending MPDU count (txl_cntrl_env[80]--).
-    txCtrl.packetCounter = txCtrl.packetCounter - 1
-    # Clear desc+108 buffer descriptor pointer.
-    if txDesc.bufDesc != nil:
-      txDesc.bufDesc = nil
-    # IPC TX confirm to host
-    ipc_emb_txcfm(cast[pointer](node))
+    txlPublishHostCompletion(cast[pointer](node), txHostForced)
     flushedHostConfirmCount += 1
 
   # After loop: signal frame event processing
@@ -1020,11 +1022,7 @@ proc txl_cfm_flush_desc*(ac: uint8; desc: pointer; status: uint32) {.exportc, cd
       txl_frame_cfm(cast[pointer](txDesc))
       false
     else:
-      txu_cntrl_cfm(cast[pointer](txDesc))
-      let txCtrl = txControlEnv()
-      txCtrl.packetCounter = txCtrl.packetCounter - 1
-      txDesc.bufDesc = nil
-      ipc_emb_txcfm(cast[pointer](txDesc))
+      txlPublishHostCompletion(desc, txHostForced)
       true
   if hostCompletion:
     ipc_emb_txcfm_ind(1'u32 shl ac)
@@ -1037,9 +1035,7 @@ proc txlConfirmUnqueuedHost(desc: pointer; status: uint32; ac: uint8) =
   defer: irqRestore(saved)
   let txDesc = hostTxDescAt(desc)
   hostTxHeadThd(hostTxHwDescAt(txDesc.hwDesc)).flags = status
-  txu_cntrl_cfm(desc)
-  txDesc.bufDesc = nil
-  ipc_emb_txcfm(desc)
+  txlPublishHostCompletion(desc, txHostUnqueued)
   ipc_emb_txcfm_ind(1'u32 shl ac)
 
 proc txl_cfm_dump*() {.exportc, cdecl, noinline.} =
@@ -1126,14 +1122,7 @@ proc txl_cntrl_init*() {.exportc, cdecl.} =
   discard c_memset(txCtrl, 0, 92.csize_t)
   for ac in 0'u32 ..< NUM_TX_QUEUES.uint32:
     let acCtrl = txControlAc(ac)
-    # co_list_init on the list at offset 4
-    co_list_init(addr acCtrl.pending)
-    # Clear first descriptor pointer
-    acCtrl.current = nil
     acCtrl.packetCount = ipcTxHwDescWordHalfword(ac)
-    # Clear busy flag
-    acCtrl.busyFlag = 0
-  txCtrl.seqCounter = 0
   txlCntrlBusy = 0
   # Also update convenience arrays
   for accessCategoryIndex in 0 ..< NUM_TX_QUEUES:
@@ -1151,6 +1140,25 @@ proc txl_cntrl_tx_check*(vifEntry: pointer): bool {.exportc, cdecl.} =
   if txControlEnv().resetInProgress != 0:
     return false
   return chan_is_tx_allowed(vifEntry)
+
+when WifiTxAdaptiveAirtime:
+  proc wifi_nimfw_airtime_mac_state(vifIdx: uint8): uint8 {.exportc, cdecl.} =
+    ## Read under the host refill lock. IPC staging and channel transitions
+    ## are separate from a ready MAC running out of DMA work.
+    if vifIdx >= MAX_VIFS.uint8 or napScheduleState != 0 or txlResetting() or
+        txControlEnv().resetInProgress != 0 or chanEnvView().scheduledCtxt != nil or
+        (keEnvEventField()[] and KE_EVT_RESET) != 0 or
+        (regRead(MACHW_STATE_CNTRL_REG) and 0xFF'u32) != 0x33'u32:
+      return hostIpc.AirtimeMacPaused
+    let vif = vifChannelForIdx(vifIdx)
+    if vif.state == 0 or not chan_is_on_operational_channel(vif):
+      return hostIpc.AirtimeMacPaused
+    for index in 0'u32 ..< NUM_TX_QUEUES.uint32:
+      let ac = txControlAc(index)
+      if ac.pending.first != nil or ac.current != nil:
+        return hostIpc.AirtimeMacFed
+    if ipcHostTxHead(ipcEmbEnvView()) != nil: return hostIpc.AirtimeMacPaused
+    hostIpc.AirtimeMacIdle
 
 proc txl_cntrl_push*(param: pointer, ac: uint8): uint8 {.exportc, cdecl.} =
   ## Push a frame descriptor to the TX control queue (224 bytes in blob).
@@ -1241,6 +1249,11 @@ proc txl_cntrl_push_int*(param: pointer, ac: uint8): uint8 {.exportc, cdecl.} =
   ## Blob call graph: txl_cntrl_tx_check, apm_tx_int_ps_check,
   ##   txl_int_fake_transfer, co_list_push_back(x2), txl_payload_handle_backup,
   ##   txl_frame_release, apm_tx_int_ps_postpone.
+  const TxIntDiagEnabled = not defined(bl808m0) or
+    defined(bl808WifiPacketSnapshots) or defined(bl808WifiJtagDiag) or
+    defined(bl808WifiConnectTrace) or defined(bl808WifiNimFwTrace) or
+    defined(bl808WifiScanTrace) or defined(bl808WifiVerboseConnect) or
+    defined(bl808WifiDiagTcpDmaTiming) or defined(bl808WifiDiagTcpDmaShape)
   let saved = irqSave()
   var irqHeld = true
   defer:
@@ -1263,25 +1276,29 @@ proc txl_cntrl_push_int*(param: pointer, ac: uint8): uint8 {.exportc, cdecl.} =
         not txSecurityCurrent(desc, allowInternalNull = true):
       txl_frame_release(param, false)
       return 0'u8
-  inc nimFwDbgTxIntEnter
+  when TxIntDiagEnabled:
+    inc nimFwDbgTxIntEnter
   let rcStatsPtr = desc.hwDesc
   let txCtrl = txControlEnv()
   let linkPtrTrace = desc.bufDesc
   let fcTrace =
     if linkPtrTrace != nil: hostTxLinkDescAt(linkPtrTrace).macHeader[0]
     else: 0'u8
-  nimFwDbgTxIntLastCb = cast[uint32](cast[uint](desc.callback))
-  if linkPtrTrace != nil:
-    let linkTrace = hostTxLinkDescAt(linkPtrTrace)
-    nimFwDbgTxIntLastFc =
-      linkTrace.macHeader[0].uint32 or (linkTrace.macHeader[1].uint32 shl 8)
-  let isNullDataFrame =
-    linkPtrTrace != nil and hostTxLinkDescAt(linkPtrTrace).macHeader[0] == 0x48'u8 and
-      hostTxLinkDescAt(linkPtrTrace).macHeader[1] == 0x01'u8
-  let isTrackedByCallback =
-    desc.callback != nil and
-    cast[uint32](cast[uint](desc.callback)) == nimFwDbgNullFrameCbSetPtr
-  let isTrackedNullFrame = isNullDataFrame or isTrackedByCallback
+  when TxIntDiagEnabled:
+    nimFwDbgTxIntLastCb = cast[uint32](cast[uint](desc.callback))
+    if linkPtrTrace != nil:
+      let linkTrace = hostTxLinkDescAt(linkPtrTrace)
+      nimFwDbgTxIntLastFc =
+        linkTrace.macHeader[0].uint32 or (linkTrace.macHeader[1].uint32 shl 8)
+    let isNullDataFrame =
+      linkPtrTrace != nil and hostTxLinkDescAt(linkPtrTrace).macHeader[0] == 0x48'u8 and
+        hostTxLinkDescAt(linkPtrTrace).macHeader[1] == 0x01'u8
+    let isTrackedByCallback =
+      desc.callback != nil and
+      cast[uint32](cast[uint](desc.callback)) == nimFwDbgNullFrameCbSetPtr
+    let isTrackedNullFrame = isNullDataFrame or isTrackedByCallback
+  else:
+    const isTrackedNullFrame = false
   if isTrackedNullFrame:
     inc nimFwDbgNullFrameTxIntSeen
     nimFwDbgNullFrameTxIntBuf = pointerAddrU32(linkPtrTrace)
@@ -1289,7 +1306,12 @@ proc txl_cntrl_push_int*(param: pointer, ac: uint8): uint8 {.exportc, cdecl.} =
       let link = hostTxLinkDescAt(linkPtrTrace)
       nimFwDbgNullFrameTxIntFc =
         link.macHeader[0].uint32 or (link.macHeader[1].uint32 shl 8)
-  let traceMgmt = linkPtrTrace != nil and nimFwMgmtFcTrace(fcTrace)
+  # Checks after logging protect the lease from reentry by the logger.
+  when defined(bl808m0) and not defined(bl808WifiPreserveCallSites):
+    const logManagement = NimFwTraceEnabled or defined(bl808WifiConnectTrace)
+  else:
+    const logManagement = true
+  let traceMgmt = logManagement and linkPtrTrace != nil and nimFwMgmtFcTrace(fcTrace)
 
   # Step 1: Check TX readiness (blob computes VIF from desc[47], then calls txl_cntrl_tx_check)
   let vifIdxTx = desc.vifIdx
@@ -1297,20 +1319,21 @@ proc txl_cntrl_push_int*(param: pointer, ac: uint8): uint8 {.exportc, cdecl.} =
   let vifEntryTx = cast[pointer](vifTx)
   let txReady = txl_cntrl_tx_check(vifEntryTx)
   ensureInternalPreparation()
-  let chanEnvForDiag = chanEnvView()
-  nimFwDbgTxIntLastMeta =
-    ac.uint32 or (vifIdxTx.uint32 shl 8) or
-    (desc.staIdx.uint32 shl 16) or (desc.staInfoIdx.uint32 shl 24)
-  let onChannel = chan_is_on_channel(vifEntryTx)
-  ensureInternalPreparation()
-  nimFwDbgTxIntLastChan =
-    txReady.uint32 or
-    (onChannel.uint32 shl 8) or
-    (chanEnvForDiag.flags.uint32 shl 16) or
-    (chanEnvForDiag.ctxtCount.uint32 shl 24)
-  nimFwDbgTxIntLastQueue =
-    pointerAddrU32(cast[pointer](txControlAc(ac.uint32).pending.first))
-  nimFwDbgTxIntLastHw = pointerAddrU32(desc.hwDesc)
+  when TxIntDiagEnabled:
+    let chanEnvForDiag = chanEnvView()
+    nimFwDbgTxIntLastMeta =
+      ac.uint32 or (vifIdxTx.uint32 shl 8) or
+      (desc.staIdx.uint32 shl 16) or (desc.staInfoIdx.uint32 shl 24)
+    let onChannel = chan_is_on_channel(vifEntryTx)
+    ensureInternalPreparation()
+    nimFwDbgTxIntLastChan =
+      txReady.uint32 or
+      (onChannel.uint32 shl 8) or
+      (chanEnvForDiag.flags.uint32 shl 16) or
+      (chanEnvForDiag.ctxtCount.uint32 shl 24)
+    nimFwDbgTxIntLastQueue =
+      pointerAddrU32(cast[pointer](txControlAc(ac.uint32).pending.first))
+    nimFwDbgTxIntLastHw = pointerAddrU32(desc.hwDesc)
   if traceMgmt:
     nimFwTrace2U32("[WIFI-NIMFW] txint_enter ",
                    ac.uint32 or (vifIdxTx.uint32 shl 8) or
@@ -1367,13 +1390,17 @@ proc txl_cntrl_push_int*(param: pointer, ac: uint8): uint8 {.exportc, cdecl.} =
                             cast[uint32](cast[uint](vifCtxtTrace)))
       ensureInternalPreparation()
   if txReady:
-    inc nimFwDbgTxIntReady
+    when TxIntDiagEnabled:
+      inc nimFwDbgTxIntReady
     # TX allowed: check AP PS state
     # Step 2: apm_tx_int_ps_check (blob 0x50)
-    let psOk = apm_tx_int_ps_check(param)
+    let psOk =
+      when defined(bl808WifiStationOnly): true
+      else: apm_tx_int_ps_check(param)
     ensureInternalPreparation()
     if psOk:
-      inc nimFwDbgTxIntPsOk
+      when TxIntDiagEnabled:
+        inc nimFwDbgTxIntPsOk
     if traceMgmt:
       let chanEnv = chanEnvView()
       let curCtxt = chanEnv.currentCtxt
@@ -1408,7 +1435,8 @@ proc txl_cntrl_push_int*(param: pointer, ac: uint8): uint8 {.exportc, cdecl.} =
       txCtrl.packetCounter = txCtrl.packetCounter + 1
       if isTrackedNullFrame:
         inc nimFwDbgNullFrameQueued
-      inc nimFwDbgTxIntPush
+      when TxIntDiagEnabled:
+        inc nimFwDbgTxIntPush
       irqHeld = false
       irqRestore(saved)
       txl_payload_handle_backup(param)
@@ -1419,7 +1447,8 @@ proc txl_cntrl_push_int*(param: pointer, ac: uint8): uint8 {.exportc, cdecl.} =
   # Not-ready path (L103): check STA for off-channel deferral
   let staInstNbr = desc.staInfoIdx
   if staInstNbr == 0xFF:
-    inc nimFwDbgTxIntRelease
+    when TxIntDiagEnabled:
+      inc nimFwDbgTxIntRelease
     if traceMgmt:
       nimFwTrace2U32("[WIFI-NIMFW] txint_release ",
                      txReady.uint32, staInstNbr.uint32)
@@ -1436,7 +1465,8 @@ proc txl_cntrl_push_int*(param: pointer, ac: uint8): uint8 {.exportc, cdecl.} =
   desc.postponeFlag = 1
   if isTrackedNullFrame:
     inc nimFwDbgNullFramePostponed
-  inc nimFwDbgTxIntPostpone
+  when TxIntDiagEnabled:
+    inc nimFwDbgTxIntPostpone
   desc.staIdx = ac
   let sta = staInfoForIdx(staInstNbr)
   let staEntry = cast[pointer](sta)
@@ -1462,7 +1492,8 @@ proc txl_cntrl_push_int*(param: pointer, ac: uint8): uint8 {.exportc, cdecl.} =
   frameEnv.postponedCount = frameEnv.postponedCount + 1
   when defined(bl808m0):
     if vifTx.vifType == VIF_TYPE_STA: requestPostponedTx()
-  apm_tx_int_ps_postpone(param, staEntry)
+  when not defined(bl808WifiStationOnly):
+    apm_tx_int_ps_postpone(param, staEntry)
   return 1'u8
 
 proc txl_cntrl_push_int_force*(param: pointer, ac: uint8): uint8 {.exportc, cdecl.} =
@@ -1640,17 +1671,13 @@ proc txl_cntrl_clear_all_ac*(): bool {.exportc, cdecl.} =
   txl_cntrl_flush_ac(3, 0x40000000'u32)
   true
 
-proc txlQueueReferencesStation(queue: ptr CoList; staIdx: uint8): bool =
+proc txlQueueReferencesPeer(queue: ptr CoList; index: uint8;
+                            forVif: bool): bool {.noinline.} =
   var node = queue.first
   while node != nil:
-    if hostTxDescAt(cast[pointer](node)).staInfoIdx == staIdx:
-      return true
-    node = node.next
-
-proc txlQueueReferencesVif(queue: ptr CoList; vifIdx: uint8): bool =
-  var node = queue.first
-  while node != nil:
-    if hostTxDescAt(cast[pointer](node)).vifIdx == vifIdx:
+    let frame = hostTxDescAt(cast[pointer](node))
+    let owner = if forVif: frame.vifIdx else: frame.staInfoIdx
+    if owner == index:
       return true
     node = node.next
 
@@ -1663,30 +1690,86 @@ proc txlDrainRetiredPostponed(queue: ptr CoList) =
       dec env.postponedCount
     txl_frame_release(frame, true)
 
-proc txlVifIsRetiring(vifIdx: uint8): bool =
+proc txlVifIsRetiring(vifIdx: uint8): bool {.raises: [].} =
   vifIdx < MAX_VIFS.uint8 and
     (txRetiringVifMask and (1'u32 shl vifIdx)) != 0 and
     txRetiringVifEpochs[vifIdx] == rxVifEpochs[vifIdx]
 
-proc txlHaltVifQueues(vifIdx: uint8; selected: var uint8): bool =
+proc txlHaltPeerQueues(index: uint8; selected: var uint8; forVif: bool): bool {.noinline.} =
   selected = 0
   if txlResetting(): return false
   for ac in 0'u8 ..< NUM_TX_QUEUES.uint8:
-    if txlQueueReferencesVif(addr txControlAc(ac.uint32).pending, vifIdx) or
-        txlQueueReferencesVif(txCfmList(ac.uint32), vifIdx):
+    if txlQueueReferencesPeer(addr txControlAc(ac.uint32).pending, index, forVif) or
+        txlQueueReferencesPeer(txCfmList(ac.uint32), index, forVif):
       if not txl_cntrl_halt_ac(ac): return false
       selected = selected or (1'u8 shl ac)
   true
 
+proc txlHaltVifQueues(vifIdx: uint8; selected: var uint8): bool =
+  txlHaltPeerQueues(vifIdx, selected, forVif = true)
+
 proc txlHaltStationQueues(staIdx: uint8; selected: var uint8): bool =
-  selected = 0
-  if txlResetting(): return false
+  txlHaltPeerQueues(staIdx, selected, forVif = false)
+
+proc txlRetirePeer(index, selected: uint8; vifPostponed: ptr TxFlushBatch) {.noinline.} =
+  # A VIF also owns postponed frames across the station table.
+  let forVif = vifPostponed != nil
+  # Preserve IPC list ownership. The consumer confirms each cancelled frame.
+  let hostQueue = ipcEmbEnvView().hostTxList
+  if hostQueue != nil:
+    var node = hostQueue.first
+    while node != nil:
+      let frame = addr cast[ptr IpcHostTxWrapperView](node).txDesc
+      if forVif:
+        if frame.vifIdx == index:
+          frame.vifIdx = 0xFF'u8
+          frame.staInfoIdx = 0xFF'u8
+      elif frame.staInfoIdx == index:
+        frame.staInfoIdx = 0xFF'u8
+      node = node.next
+
+  let ancestors = txActiveFlush
+  var batches: array[NUM_TX_QUEUES, TxFlushBatch]
+  defer: txlFlushScopeExit(ancestors)
+
+  # The caller halted the selected queues before retiring the peer.
   for ac in 0'u8 ..< NUM_TX_QUEUES.uint8:
-    if txlQueueReferencesStation(addr txControlAc(ac.uint32).pending, staIdx) or
-        txlQueueReferencesStation(txCfmList(ac.uint32), staIdx):
-      if not txl_cntrl_halt_ac(ac): return false
-      selected = selected or (1'u8 shl ac)
-  true
+    if (selected and (1'u8 shl ac)) != 0:
+      txlDetachAc(ac, 0x40000000'u32, batches[ac])
+
+  if forVif:
+    for station in 0'u8 ..< STA_INFO_TAB_ENTRIES.uint8:
+      let queue = addr staInfoForIdx(station).postponedList
+      var node = queue.first
+      while node != nil:
+        let next = node.next
+        if hostTxDescAt(cast[pointer](node)).vifIdx == index:
+          co_list_extract(queue, node)
+          co_list_push_back(addr vifPostponed.postponed, node)
+        node = next
+    if vifPostponed.postponed.first != nil:
+      vifPostponed.previous = txActiveFlush
+      txActiveFlush = vifPostponed
+
+  for ac in 0'u8 ..< NUM_TX_QUEUES.uint8:
+    if (selected and (1'u8 shl ac)) != 0:
+      txl_cfm_flush(ac, addr batches[ac].confirmations, batches[ac].status)
+      txl_cfm_flush(ac, addr batches[ac].pending, batches[ac].status)
+  if forVif:
+    txlDrainRetiredPostponed(addr vifPostponed.postponed)
+
+  # Ancestor batches belong to paused flushes whose DMA has already stopped.
+  var batch = ancestors
+  while batch != nil:
+    if txlQueueReferencesPeer(addr batch.confirmations, index, forVif):
+      txl_cfm_flush(batch.ac, addr batch.confirmations, batch.status)
+    if txlQueueReferencesPeer(addr batch.pending, index, forVif):
+      txl_cfm_flush(batch.ac, addr batch.pending, batch.status)
+    if txlQueueReferencesPeer(addr batch.postponed, index, forVif):
+      txlDrainRetiredPostponed(addr batch.postponed)
+    batch = batch.previous
+  if txlQueueReferencesPeer(addr txFrameEnv().usedList, index, forVif):
+    txl_frame_evt()
 
 proc txl_retire_vif(vifIdx: uint8; selected: uint8) =
   # rxInvalidateVif has advanced the epoch with interrupts disabled.
@@ -1700,91 +1783,13 @@ proc txl_retire_vif(vifIdx: uint8; selected: uint8) =
   defer:
     txRetiringVifMask = oldMask
     txRetiringVifEpochs[vifIdx] = oldEpoch
-
-  let hostQueue = ipcEmbEnvView().hostTxList
-  if hostQueue != nil:
-    var node = hostQueue.first
-    while node != nil:
-      let frame = addr cast[ptr IpcHostTxWrapperView](node).txDesc
-      if frame.vifIdx == vifIdx:
-        # Preserve IPC list/active ownership. The normal consumer will confirm
-        # this cancellation without indexing or modifying the replacement VIF.
-        frame.vifIdx = 0xFF'u8
-        frame.staInfoIdx = 0xFF'u8
-      node = node.next
-
-  let ancestors = txActiveFlush
-  var batches: array[NUM_TX_QUEUES, TxFlushBatch]
   var postponed: TxFlushBatch
-  defer: txlFlushScopeExit(ancestors)
-  # The caller halted this selection before publishing the retired identity.
-  for ac in 0'u8 ..< NUM_TX_QUEUES.uint8:
-    if (selected and (1'u8 shl ac)) != 0:
-      txlDetachAc(ac, 0x40000000'u32, batches[ac])
-  for station in 0'u8 ..< STA_INFO_TAB_ENTRIES.uint8:
-    let queue = addr staInfoForIdx(station).postponedList
-    var node = queue.first
-    while node != nil:
-      let next = node.next
-      if hostTxDescAt(cast[pointer](node)).vifIdx == vifIdx:
-        co_list_extract(queue, node)
-        co_list_push_back(addr postponed.postponed, node)
-      node = next
-  if postponed.postponed.first != nil:
-    postponed.previous = txActiveFlush
-    txActiveFlush = addr postponed
-
-  for ac in 0'u8 ..< NUM_TX_QUEUES.uint8:
-    if (selected and (1'u8 shl ac)) != 0:
-      txl_cfm_flush(ac, addr batches[ac].confirmations, batches[ac].status)
-      txl_cfm_flush(ac, addr batches[ac].pending, batches[ac].status)
-  txlDrainRetiredPostponed(addr postponed.postponed)
-  var batch = ancestors
-  while batch != nil:
-    if txlQueueReferencesVif(addr batch.confirmations, vifIdx):
-      txl_cfm_flush(batch.ac, addr batch.confirmations, batch.status)
-    if txlQueueReferencesVif(addr batch.pending, vifIdx):
-      txl_cfm_flush(batch.ac, addr batch.pending, batch.status)
-    if txlQueueReferencesVif(addr batch.postponed, vifIdx):
-      txlDrainRetiredPostponed(addr batch.postponed)
-    batch = batch.previous
-  if txlQueueReferencesVif(addr txFrameEnv().usedList, vifIdx):
-    txl_frame_evt()
+  txlRetirePeer(vifIdx, selected, addr postponed)
 
 proc txl_retire_station(staIdx: uint8; selected: uint8) =
   # The caller has invalidated/detached this station and disabled interrupts.
-  # Preserve IPC ownership while preventing old queued frames binding to reuse.
   txlInvalidateDmaStation(staIdx)
-  let hostQueue = ipcEmbEnvView().hostTxList
-  if hostQueue != nil:
-    var node = hostQueue.first
-    while node != nil:
-      let wrapper = cast[ptr IpcHostTxWrapperView](node)
-      if wrapper.txDesc.staInfoIdx == staIdx:
-        wrapper.txDesc.staInfoIdx = 0xFF'u8
-      node = node.next
-  let ancestors = txActiveFlush
-  var batches: array[NUM_TX_QUEUES, TxFlushBatch]
-  defer: txlFlushScopeExit(ancestors)
-  for ac in 0'u8 ..< NUM_TX_QUEUES.uint8:
-    if (selected and (1'u8 shl ac)) != 0:
-      txlDetachAc(ac, 0x40000000'u32, batches[ac])
-  for ac in 0'u8 ..< NUM_TX_QUEUES.uint8:
-    if (selected and (1'u8 shl ac)) != 0:
-      txl_cfm_flush(ac, addr batches[ac].confirmations, batches[ac].status)
-      txl_cfm_flush(ac, addr batches[ac].pending, batches[ac].status)
-  # These lists belong to paused outer flushes, whose hardware is already idle.
-  var batch = ancestors
-  while batch != nil:
-    if txlQueueReferencesStation(addr batch.confirmations, staIdx):
-      txl_cfm_flush(batch.ac, addr batch.confirmations, batch.status)
-    if txlQueueReferencesStation(addr batch.pending, staIdx):
-      txl_cfm_flush(batch.ac, addr batch.pending, batch.status)
-    if txlQueueReferencesStation(addr batch.postponed, staIdx):
-      txlDrainRetiredPostponed(addr batch.postponed)
-    batch = batch.previous
-  if txlQueueReferencesStation(addr txFrameEnv().usedList, staIdx):
-    txl_frame_evt()
+  txlRetirePeer(staIdx, selected, nil)
 
 proc txl_cntrl_inc_pck_cnt*(ac: uint8) {.exportc, cdecl.} =
   ## Increment packet count for an AC.
@@ -1891,7 +1896,13 @@ proc txl_payload_handle_backup*(param: pointer) {.exportc, cdecl.} =
   if txActiveDmaOwner != nil:
     txDmaRescan = true
     return
-  inc nimFwDbgPayBackupEntry
+  const PayDiagEnabled = not defined(bl808m0) or
+    defined(bl808WifiPacketSnapshots) or defined(bl808WifiJtagDiag) or
+    defined(bl808WifiConnectTrace) or defined(bl808WifiNimFwTrace) or
+    defined(bl808WifiScanTrace) or defined(bl808WifiVerboseConnect) or
+    defined(bl808WifiDiagTcpDmaTiming) or defined(bl808WifiDiagTcpDmaShape)
+  when PayDiagEnabled:
+    inc nimFwDbgPayBackupEntry
 
   template txlDmaStatusField(status: uint32, acIdx: uint32): uint32 =
     ## Vendor uses T-Head bit-extracts here:
@@ -1924,7 +1935,8 @@ proc txl_payload_handle_backup*(param: pointer) {.exportc, cdecl.} =
 
       while descPtr != nil:
         block dmaFrame:
-          inc nimFwDbgPayDescFound
+          when PayDiagEnabled:
+            inc nimFwDbgPayDescFound
           let backupDesc = hostTxBufferedLinkAt(descPtr)
           let nextDesc = backupDesc.next
 
@@ -1943,121 +1955,131 @@ proc txl_payload_handle_backup*(param: pointer) {.exportc, cdecl.} =
             if owner.cancelled:
               break dmaFrame
           let fcTrace = backupDesc.macHeader[0]
-          let isNullDataFrame =
-            backupDesc.macHeader[0] == 0x48'u8 and backupDesc.macHeader[1] == 0x01'u8
-          let isTrackedByCallback =
-            actualDesc != nil and actual.callback != nil and
-            cast[uint32](cast[uint](actual.callback)) == nimFwDbgNullFrameCbSetPtr
-          let isTrackedNullFrame =
-            isNullDataFrame or isTrackedByCallback
-          let traceMgmt = nimFwMgmtFcTrace(fcTrace)
-          let protoTrace =
-            if actualDesc != nil: actual.frameLen
-            else: 0'u16
-          let traceEapol = protoTrace == 0x8E88'u16 or protoTrace == 0x888E'u16
-          if fcTrace == 0x40'u8 and actualDesc != nil:
-            nimFwDbgProbePayMeta =
-              (ac and 0xff'u32) or
-              ((if actual.queueFirst != nil: 1'u32 else: 0'u32) shl 8) or
-              (uint32(actual.staIdx) shl 16) or
-              (uint32(actual.vifIdx) shl 24)
-            nimFwDbgProbePayDesc = pointerAddrU32(actualDesc)
-            nimFwDbgProbePayLink = pointerAddrU32(actual.bufDesc)
-            nimFwDbgProbePayHw = pointerAddrU32(actual.hwDesc)
-            let probeLink = hostTxLinkDescAt(actual.bufDesc)
-            let probeHw = hostTxHwDescAt(actual.hwDesc)
-            let probeMacLen =
-              if probeHw != nil and probeHw.frameLen >= 4'u32:
-                probeHw.frameLen - 4'u32
+          when PayDiagEnabled:
+            let isNullDataFrame =
+              backupDesc.macHeader[0] == 0x48'u8 and backupDesc.macHeader[1] == 0x01'u8
+            let isTrackedByCallback =
+              actualDesc != nil and actual.callback != nil and
+              cast[uint32](cast[uint](actual.callback)) == nimFwDbgNullFrameCbSetPtr
+            let isTrackedNullFrame =
+              isNullDataFrame or isTrackedByCallback
+          else:
+            const isTrackedNullFrame = false
+          when not defined(bl808m0) or defined(bl808WifiConnectTrace) or
+              defined(bl808WifiNimFwTrace) or defined(bl808WifiScanTrace) or
+              defined(bl808WifiVerboseConnect):
+            let traceMgmt = nimFwMgmtFcTrace(fcTrace)
+            let protoTrace =
+              if actualDesc != nil: actual.frameLen
+              else: 0'u16
+            let traceEapol = protoTrace == 0x8E88'u16 or protoTrace == 0x888E'u16
+          else:
+            const traceMgmt = false
+            const traceEapol = false
+          when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+            if fcTrace == 0x40'u8 and actualDesc != nil:
+              nimFwDbgProbePayMeta =
+                (ac and 0xff'u32) or
+                ((if actual.queueFirst != nil: 1'u32 else: 0'u32) shl 8) or
+                (uint32(actual.staIdx) shl 16) or
+                (uint32(actual.vifIdx) shl 24)
+              nimFwDbgProbePayDesc = pointerAddrU32(actualDesc)
+              nimFwDbgProbePayLink = pointerAddrU32(actual.bufDesc)
+              nimFwDbgProbePayHw = pointerAddrU32(actual.hwDesc)
+              let probeLink = hostTxLinkDescAt(actual.bufDesc)
+              let probeHw = hostTxHwDescAt(actual.hwDesc)
+              let probeMacLen =
+                if probeHw != nil and probeHw.frameLen >= 4'u32:
+                  probeHw.frameLen - 4'u32
+                else:
+                  0'u32
+              nimFwDbgProbePayLen =
+                probeMacLen or (uint32(actual.frameLen) shl 16)
+              if probeLink != nil:
+                nimFwDbgProbePayLinkHeaderLen = probeLink.headerLen
+                nimFwDbgProbePayLinkTxControlXor =
+                  probeLink.ackPolicyControl xor probeLink.retryLimitControl
               else:
-                0'u32
-            nimFwDbgProbePayLen =
-              probeMacLen or (uint32(actual.frameLen) shl 16)
-            if probeLink != nil:
-              nimFwDbgProbePayLinkHeaderLen = probeLink.headerLen
-              nimFwDbgProbePayLinkTxControlXor =
-                probeLink.ackPolicyControl xor probeLink.retryLimitControl
-            else:
-              nimFwDbgProbePayLinkHeaderLen = 0
-              nimFwDbgProbePayLinkTxControlXor = 0
-            if probeHw != nil:
-              nimFwDbgProbePayThd = pointerAddrU32(cast[pointer](addr probeHw.magic))
-              nimFwDbgProbePayHwConfirmDescPtr = probeHw.txConfirmDescPtr
-              nimFwDbgProbePayHwMagic = probeHw.magic
-              nimFwDbgProbePayHwSecondaryDescPtr = probeHw.secondaryTxHwDescPtr
-              nimFwDbgProbePayHwSecondaryStatusPadding =
-                probeHw.secondaryDescToStatusPadding
-              nimFwDbgProbePayHwStart = probeHw.payloadStart
-              nimFwDbgProbePayHwEnd = probeHw.payloadEnd
-              nimFwDbgProbePayHwFrameLen = probeHw.frameLen
-              nimFwDbgProbePayHwStatus = probeHw.status
-              nimFwDbgProbePayHwCtrl = probeHw.controlFlags
-              nimFwDbgProbePayHwChain = pointerAddrU32(probeHw.chainedThd)
-              nimFwDbgProbePayHwRetryLimitControl = probeHw.retryLimitControl
-              nimFwDbgProbePayHwAckPolicyControl = probeHw.ackPolicyControl
-              nimFwDbgProbePayHwCompatRetryLimitControl = probeHw.retryLimitControl
-              nimFwDbgProbePayHwCompatAckPolicyControl = probeHw.ackPolicyControl
-            else:
-              nimFwDbgProbePayThd = 0
-              nimFwDbgProbePayHwConfirmDescPtr = 0
-              nimFwDbgProbePayHwMagic = 0
-              nimFwDbgProbePayHwSecondaryDescPtr = 0
-              nimFwDbgProbePayHwSecondaryStatusPadding = 0
-              nimFwDbgProbePayHwStart = 0
-              nimFwDbgProbePayHwEnd = 0
-              nimFwDbgProbePayHwFrameLen = 0
-              nimFwDbgProbePayHwStatus = 0
-              nimFwDbgProbePayHwCtrl = 0
-              nimFwDbgProbePayHwChain = 0
-              nimFwDbgProbePayHwRetryLimitControl = 0
-              nimFwDbgProbePayHwAckPolicyControl = 0
-              nimFwDbgProbePayHwCompatRetryLimitControl = 0
-              nimFwDbgProbePayHwCompatAckPolicyControl = 0
-            let copyLen = if probeMacLen < nimFwDbgProbePayRaw.len.uint32:
-              probeMacLen
-            else:
-              nimFwDbgProbePayRaw.len.uint32
-            for probePayloadByteIndex in 0 ..< nimFwDbgProbePayRaw.len:
-              nimFwDbgProbePayRaw[probePayloadByteIndex] = 0
-            if copyLen != 0 and probeLink != nil:
-              discard c_memcpy(addr nimFwDbgProbePayRaw[0],
-                               addr probeLink.macHeader[0],
-                               copyLen)
-              checkDmaOwner()
-          if (fcTrace == 0xB0'u8 or fcTrace == 0x00'u8) and actualDesc != nil:
-            let mgmtHw = hostTxHwDescAt(actual.hwDesc)
-            let mgmtLen =
-              if mgmtHw != nil and mgmtHw.frameLen >= 4'u32:
-                mgmtHw.frameLen - 4'u32
+                nimFwDbgProbePayLinkHeaderLen = 0
+                nimFwDbgProbePayLinkTxControlXor = 0
+              if probeHw != nil:
+                nimFwDbgProbePayThd = pointerAddrU32(cast[pointer](addr probeHw.magic))
+                nimFwDbgProbePayHwConfirmDescPtr = probeHw.txConfirmDescPtr
+                nimFwDbgProbePayHwMagic = probeHw.magic
+                nimFwDbgProbePayHwSecondaryDescPtr = probeHw.secondaryTxHwDescPtr
+                nimFwDbgProbePayHwSecondaryStatusPadding =
+                  probeHw.secondaryDescToStatusPadding
+                nimFwDbgProbePayHwStart = probeHw.payloadStart
+                nimFwDbgProbePayHwEnd = probeHw.payloadEnd
+                nimFwDbgProbePayHwFrameLen = probeHw.frameLen
+                nimFwDbgProbePayHwStatus = probeHw.status
+                nimFwDbgProbePayHwCtrl = probeHw.controlFlags
+                nimFwDbgProbePayHwChain = pointerAddrU32(probeHw.chainedThd)
+                nimFwDbgProbePayHwRetryLimitControl = probeHw.retryLimitControl
+                nimFwDbgProbePayHwAckPolicyControl = probeHw.ackPolicyControl
+                nimFwDbgProbePayHwCompatRetryLimitControl = probeHw.retryLimitControl
+                nimFwDbgProbePayHwCompatAckPolicyControl = probeHw.ackPolicyControl
               else:
-                0'u32
-            let mgmtMeta =
-              (ac and 0xff'u32) or
-              ((if actual.queueFirst != nil: 1'u32 else: 0'u32) shl 8) or
-              (uint32(actual.staIdx) shl 16) or
-              (uint32(actual.vifIdx) shl 24)
-            let hw0 =
-              if mgmtHw != nil: mgmtHw.payloadStart else: 0'u32
-            let hw1 =
-              if mgmtHw != nil: mgmtHw.payloadEnd else: 0'u32
-            let hw2 =
-              if mgmtHw != nil: mgmtHw.retryLimitControl else: 0'u32
-            let hw3 =
-              if mgmtHw != nil: mgmtHw.ackPolicyControl else: 0'u32
-            if fcTrace == 0xB0'u8:
-              nimFwDbgAuthPayMeta = mgmtMeta
-              nimFwDbgAuthPayLen = mgmtLen or (uint32(actual.frameLen) shl 16)
-              nimFwDbgAuthPayHw0 = hw0
-              nimFwDbgAuthPayHw1 = hw1
-              nimFwDbgAuthPayHw2 = hw2
-              nimFwDbgAuthPayHw3 = hw3
-            else:
-              nimFwDbgAssocPayMeta = mgmtMeta
-              nimFwDbgAssocPayLen = mgmtLen or (uint32(actual.frameLen) shl 16)
-              nimFwDbgAssocPayHw0 = hw0
-              nimFwDbgAssocPayHw1 = hw1
-              nimFwDbgAssocPayHw2 = hw2
-              nimFwDbgAssocPayHw3 = hw3
+                nimFwDbgProbePayThd = 0
+                nimFwDbgProbePayHwConfirmDescPtr = 0
+                nimFwDbgProbePayHwMagic = 0
+                nimFwDbgProbePayHwSecondaryDescPtr = 0
+                nimFwDbgProbePayHwSecondaryStatusPadding = 0
+                nimFwDbgProbePayHwStart = 0
+                nimFwDbgProbePayHwEnd = 0
+                nimFwDbgProbePayHwFrameLen = 0
+                nimFwDbgProbePayHwStatus = 0
+                nimFwDbgProbePayHwCtrl = 0
+                nimFwDbgProbePayHwChain = 0
+                nimFwDbgProbePayHwRetryLimitControl = 0
+                nimFwDbgProbePayHwAckPolicyControl = 0
+                nimFwDbgProbePayHwCompatRetryLimitControl = 0
+                nimFwDbgProbePayHwCompatAckPolicyControl = 0
+              let copyLen = if probeMacLen < nimFwDbgProbePayRaw.len.uint32:
+                probeMacLen
+              else:
+                nimFwDbgProbePayRaw.len.uint32
+              for probePayloadByteIndex in 0 ..< nimFwDbgProbePayRaw.len:
+                nimFwDbgProbePayRaw[probePayloadByteIndex] = 0
+              if copyLen != 0 and probeLink != nil:
+                discard c_memcpy(addr nimFwDbgProbePayRaw[0],
+                                 addr probeLink.macHeader[0],
+                                 copyLen)
+                checkDmaOwner()
+            if (fcTrace == 0xB0'u8 or fcTrace == 0x00'u8) and actualDesc != nil:
+              let mgmtHw = hostTxHwDescAt(actual.hwDesc)
+              let mgmtLen =
+                if mgmtHw != nil and mgmtHw.frameLen >= 4'u32:
+                  mgmtHw.frameLen - 4'u32
+                else:
+                  0'u32
+              let mgmtMeta =
+                (ac and 0xff'u32) or
+                ((if actual.queueFirst != nil: 1'u32 else: 0'u32) shl 8) or
+                (uint32(actual.staIdx) shl 16) or
+                (uint32(actual.vifIdx) shl 24)
+              let hw0 =
+                if mgmtHw != nil: mgmtHw.payloadStart else: 0'u32
+              let hw1 =
+                if mgmtHw != nil: mgmtHw.payloadEnd else: 0'u32
+              let hw2 =
+                if mgmtHw != nil: mgmtHw.retryLimitControl else: 0'u32
+              let hw3 =
+                if mgmtHw != nil: mgmtHw.ackPolicyControl else: 0'u32
+              if fcTrace == 0xB0'u8:
+                nimFwDbgAuthPayMeta = mgmtMeta
+                nimFwDbgAuthPayLen = mgmtLen or (uint32(actual.frameLen) shl 16)
+                nimFwDbgAuthPayHw0 = hw0
+                nimFwDbgAuthPayHw1 = hw1
+                nimFwDbgAuthPayHw2 = hw2
+                nimFwDbgAuthPayHw3 = hw3
+              else:
+                nimFwDbgAssocPayMeta = mgmtMeta
+                nimFwDbgAssocPayLen = mgmtLen or (uint32(actual.frameLen) shl 16)
+                nimFwDbgAssocPayHw0 = hw0
+                nimFwDbgAssocPayHw1 = hw1
+                nimFwDbgAssocPayHw2 = hw2
+                nimFwDbgAssocPayHw3 = hw3
 
           # Gate: only do beacon/machdr/tkip/thd patching if actualDesc[8] != nil
           let hasPayload = actual.queueFirst
@@ -2116,7 +2138,8 @@ proc txl_payload_handle_backup*(param: pointer) {.exportc, cdecl.} =
                 forceRate.retryTxPowerControl1 = NimFwForcedMgmtTxPower
                 forceRate.retryTxPowerControl2 = NimFwForcedMgmtTxPower
           if hasPayload != nil:
-            inc nimFwDbgPayHasPayload
+            when PayDiagEnabled:
+              inc nimFwDbgPayHasPayload
             # For AC==4 (BCN), special beacon handling
             if ac == 4:
               let vif = vifChannelForIdx(actual.vifIdx)  # blob: lbu a3,47(s0)
@@ -2145,14 +2168,15 @@ proc txl_payload_handle_backup*(param: pointer) {.exportc, cdecl.} =
             thd.ackPolicyControl = linkDesc.ackPolicyControl
             thd.chainedThd = cast[pointer](hostTxRateTemplate(linkDesc))
             thd.retryLimitControl = linkDesc.retryLimitControl
-            if fcTrace == 0xB0'u8:
-              nimFwDbgAuthPayMeta = nimFwDbgAuthPayMeta or 0x80000000'u32
-              nimFwDbgAuthPayHw2 = thd.retryLimitControl
-              nimFwDbgAuthPayHw3 = thd.ackPolicyControl
-            elif fcTrace == 0x00'u8:
-              nimFwDbgAssocPayMeta = nimFwDbgAssocPayMeta or 0x80000000'u32
-              nimFwDbgAssocPayHw2 = thd.retryLimitControl
-              nimFwDbgAssocPayHw3 = thd.ackPolicyControl
+            when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+              if fcTrace == 0xB0'u8:
+                nimFwDbgAuthPayMeta = nimFwDbgAuthPayMeta or 0x80000000'u32
+                nimFwDbgAuthPayHw2 = thd.retryLimitControl
+                nimFwDbgAuthPayHw3 = thd.ackPolicyControl
+              elif fcTrace == 0x00'u8:
+                nimFwDbgAssocPayMeta = nimFwDbgAssocPayMeta or 0x80000000'u32
+                nimFwDbgAssocPayHw2 = thd.retryLimitControl
+                nimFwDbgAssocPayHw3 = thd.ackPolicyControl
             if lmacGateHalfword(actual.frameLen) == 0x0800'u16:
               nimFwDbgDhcpTxBufDesc = pointerAddrU32(actual.bufDesc)
               nimFwDbgDhcpTxHwDesc = pointerAddrU32(actual.hwDesc)
@@ -2418,7 +2442,8 @@ proc txl_payload_handle_backup*(param: pointer) {.exportc, cdecl.} =
                 dmaShape = txlTcpDmaShape(actual, hostTxLinkDescAt(actual.bufDesc),
                   hostTxHwDescAt(actual.hwDesc), tcpPacket)
           if listFirst == nil:
-            inc nimFwDbgPayEmptyList
+            when PayDiagEnabled:
+              inc nimFwDbgPayEmptyList
             if isTrackedNullFrame:
               inc nimFwDbgNullFramePayEmpty
             # Empty list path (.L64): read ipc_shared_env TX timer base from 0x24B00120,
@@ -2496,6 +2521,9 @@ proc txl_payload_handle_backup*(param: pointer) {.exportc, cdecl.} =
               else:
                 discard
               machwTxTrigger(trigBits)
+              when defined(bl808m0) and defined(bl808WifiSplitTxSlots) and defined(radioProfiler):
+                if hasPayload != nil:
+                  hostIpc.ipcHostTxRecordDoorbell(ipcHostTxWrapperFromDesc(actual))
               when defined(bl808WifiDiagTcpDmaTiming):
                 doorbellTick = tcpPathTick()
                 rangDoorbell = true
@@ -2508,19 +2536,21 @@ proc txl_payload_handle_backup*(param: pointer) {.exportc, cdecl.} =
               checkDmaOwner()
               machwTxAggActiveSet(acBit or aggOr)
               checkDmaOwner()
-              # Finish the start sequence before reading diagnostic registers.
-              nimFwDbgPayTriggerLast = trigBits or (ac shl 16) or 0x80000000'u32
-              nimFwDbgPayTxStatus = machwTxStatus()
-              checkDmaOwner()
-              nimFwDbgPayTxAgg = machwTxAggActive()
-              checkDmaOwner()
-              nimFwDbgPayTxDma = dmaStatus
-              nimFwDbgPayTxCurrent = pointerAddrU32(acCtrl.current)
-              nimFwDbgPayTxThd = pointerAddrU32(thdLink)
-              nimFwDbgPayTxHead = machwTxHeadValue(ac)
-              checkDmaOwner()
+              # Diagnostic reads must follow the final MAC start writes.
+              when PayDiagEnabled:
+                nimFwDbgPayTriggerLast = trigBits or (ac shl 16) or 0x80000000'u32
+                nimFwDbgPayTxStatus = machwTxStatus()
+                checkDmaOwner()
+                nimFwDbgPayTxAgg = machwTxAggActive()
+                checkDmaOwner()
+                nimFwDbgPayTxDma = dmaStatus
+                nimFwDbgPayTxCurrent = pointerAddrU32(acCtrl.current)
+                nimFwDbgPayTxThd = pointerAddrU32(thdLink)
+                nimFwDbgPayTxHead = machwTxHeadValue(ac)
+                checkDmaOwner()
               if isTrackedNullFrame:
-                nimFwDbgNullFramePayTrigger = nimFwDbgPayTriggerLast
+                nimFwDbgNullFramePayTrigger =
+                  trigBits or (ac shl 16) or 0x80000000'u32
               if traceMgmt or traceEapol:
                 nimFwTrace2U32("[WIFI-NIMFW] pay_regs ",
                                machwTxStatus(),
@@ -2533,7 +2563,8 @@ proc txl_payload_handle_backup*(param: pointer) {.exportc, cdecl.} =
                                           machwTxAggActive())
                     checkDmaOwner()
           else:
-            inc nimFwDbgPayNonEmpty
+            when PayDiagEnabled:
+              inc nimFwDbgPayNonEmpty
             if isTrackedNullFrame:
               inc nimFwDbgNullFramePayNonEmpty
             # Non-empty list: link into existing chain and write trigger
@@ -2547,23 +2578,28 @@ proc txl_payload_handle_backup*(param: pointer) {.exportc, cdecl.} =
             of 1: triggerVal = 4
             else: triggerVal = 2    # AC0
             machwTxTrigger(triggerVal)
+            when defined(bl808m0) and defined(bl808WifiSplitTxSlots) and defined(radioProfiler):
+              if hasPayload != nil:
+                hostIpc.ipcHostTxRecordDoorbell(ipcHostTxWrapperFromDesc(actual))
             when defined(bl808WifiDiagTcpDmaTiming):
               doorbellTick = tcpPathTick()
               rangDoorbell = true
             checkDmaOwner()
-            nimFwDbgPayTriggerLast = triggerVal or (ac shl 16) or 0x40000000'u32
-            nimFwDbgPayTxStatus = machwTxStatus()
-            checkDmaOwner()
-            nimFwDbgPayTxAgg = machwTxAggActive()
-            checkDmaOwner()
-            nimFwDbgPayTxDma = machwTxDmaStatus()
-            checkDmaOwner()
-            nimFwDbgPayTxCurrent = pointerAddrU32(acCtrl.current)
-            nimFwDbgPayTxThd = pointerAddrU32(thdLink)
-            nimFwDbgPayTxHead = machwTxHeadValue(ac)
-            checkDmaOwner()
+            when PayDiagEnabled:
+              nimFwDbgPayTriggerLast = triggerVal or (ac shl 16) or 0x40000000'u32
+              nimFwDbgPayTxStatus = machwTxStatus()
+              checkDmaOwner()
+              nimFwDbgPayTxAgg = machwTxAggActive()
+              checkDmaOwner()
+              nimFwDbgPayTxDma = machwTxDmaStatus()
+              checkDmaOwner()
+              nimFwDbgPayTxCurrent = pointerAddrU32(acCtrl.current)
+              nimFwDbgPayTxThd = pointerAddrU32(thdLink)
+              nimFwDbgPayTxHead = machwTxHeadValue(ac)
+              checkDmaOwner()
             if isTrackedNullFrame:
-              nimFwDbgNullFramePayTrigger = nimFwDbgPayTriggerLast
+              nimFwDbgNullFramePayTrigger =
+                triggerVal or (ac shl 16) or 0x40000000'u32
             if traceMgmt or traceEapol:
               nimFwTrace2U32("[WIFI-NIMFW] pay_regs ",
                              machwTxStatus(),
@@ -2616,9 +2652,14 @@ proc txl_transmit_trigger*() {.exportc, cdecl.} =
   ##   4. Loop within that AC's descriptor chain until THD not ready
   ##   5. For each ready THD: program DMA, handle secondary chain
   ##   6. Tail-call hal_machw_trigger_set(ac, ipc_base + offset) to start TX
+  const TxTriggerDiagEnabled = not defined(bl808m0) or
+    defined(bl808WifiPacketSnapshots) or defined(bl808WifiJtagDiag) or
+    defined(bl808WifiConnectTrace) or defined(bl808WifiNimFwTrace) or
+    defined(bl808WifiScanTrace) or defined(bl808WifiVerboseConnect) or
+    defined(bl808WifiDiagTcpDmaTiming) or defined(bl808WifiDiagTcpDmaShape)
   let savedIrq = irqSave()
   defer: irqRestore(savedIrq)
-  template recoveryPending(): bool =
+  proc recoveryPending(): bool {.noinline.} =
     txlResetting() or (keEnvEventField()[] and KE_EVT_RESET) != 0
   # The host pump can poll even when MAC recovery masks its IRQs.
   if txActiveTriggerOwner != nil or recoveryPending():
@@ -2751,6 +2792,10 @@ proc txl_transmit_trigger*() {.exportc, cdecl.} =
       inc nimFwDbgTxTrigNotReady
       return  # THD not ready (bit 31 clear) -- .L126
 
+    when defined(bl808m0) and defined(bl808WifiSplitTxSlots):
+      if hostMarker != nil:
+        hostIpc.ipcHostTxRecordDone(ipcHostTxWrapperFromDesc(desc), statusWord)
+
     when defined(bl808WifiSplitTxSlots):
       template releasePrimaryHostSlot(waitingForSuccessor: bool) =
         if hostMarker != nil and hostIpc.ipcHostTxPrimaryDone(
@@ -2826,12 +2871,18 @@ proc txl_transmit_trigger*() {.exportc, cdecl.} =
         nimFwDbgEapolRfGainCount = index + 1
 
     let hostCfm = desc.queueFirst
-    let isNullDataFrame = fcTrace == 0x48'u8 and fcTrace1 == 0x01'u8
-    let isTrackedByCallback =
-      desc.callback != nil and
-      cast[uint32](cast[uint](desc.callback)) == nimFwDbgNullFrameCbSetPtr
-    let isTrackedNullFrame =
-      isNullDataFrame or isTrackedByCallback
+    when not defined(bl808m0) or defined(bl808WifiPacketSnapshots) or
+        defined(bl808WifiJtagDiag) or defined(bl808WifiConnectTrace) or
+        defined(bl808WifiNimFwTrace) or defined(bl808WifiScanTrace) or
+        defined(bl808WifiVerboseConnect) or defined(bl808WifiDiagTcpDmaTiming) or
+        defined(bl808WifiDiagTcpDmaShape):
+      let isNullDataFrame = fcTrace == 0x48'u8 and fcTrace1 == 0x01'u8
+      let isTrackedByCallback =
+        desc.callback != nil and
+        cast[uint32](cast[uint](desc.callback)) == nimFwDbgNullFrameCbSetPtr
+      let isTrackedNullFrame = isNullDataFrame or isTrackedByCallback
+    else:
+      const isTrackedNullFrame = false
     if isTrackedNullFrame:
       inc nimFwDbgNullFrameTxTrigSeen
       nimFwDbgNullFrameTxTrigUsedFlag = desc.usedFlag.uint32
@@ -2839,11 +2890,12 @@ proc txl_transmit_trigger*() {.exportc, cdecl.} =
         inc nimFwDbgNullFrameTxTrigInternal
       else:
         inc nimFwDbgNullFrameTxTrigHost
-    nimFwDbgTxRouteUsedFlag = desc.usedFlag.uint32
-    if hostCfm == nil:
-      inc nimFwDbgTxRouteInternal
-    else:
-      inc nimFwDbgTxRouteHost
+    when TxTriggerDiagEnabled:
+      nimFwDbgTxRouteUsedFlag = desc.usedFlag.uint32
+      if hostCfm == nil:
+        inc nimFwDbgTxRouteInternal
+      else:
+        inc nimFwDbgTxRouteHost
     let fenvPtrTrace = desc.hwDesc
     var cfmHeadTrace = 0'u32
     if fenvPtrTrace != nil:
@@ -3102,14 +3154,14 @@ proc txlFrameEndLease(desc: ptr HostTxDescView) =
   if index != InvalidFrameDescIndex:
     txFrameIdentities[index].leased = false
 
-proc txlFrameLeaseToken(desc: ptr HostTxDescView): uint32 =
+proc txlFrameLeaseToken(desc: ptr HostTxDescView): uint32 {.raises: [].} =
   let index = txl_frame_desc_index(cast[pointer](desc))
   if index != InvalidFrameDescIndex:
     return txFrameIdentities[index].generation
   # The shared beacon descriptor is the only non-pool internal TX frame.
   mmBcnGeneration
 
-proc txlFrameLeaseMatches(desc: ptr HostTxDescView; generation: uint32): bool =
+proc txlFrameLeaseMatches(desc: ptr HostTxDescView; generation: uint32): bool {.raises: [].} =
   let index = txl_frame_desc_index(cast[pointer](desc))
   if index == InvalidFrameDescIndex:
     return mmBcnGeneration == generation
@@ -3124,7 +3176,7 @@ proc txlFrameIdentityCurrent(identity: TxFrameIdentity; vif, station: uint8;
   station >= STA_MGMT_FREE_STAS.uint8 or
     identity.stationEpochs[station] == staDeleteEpoch(station)
 
-proc txlFrameSessionCurrent(desc: ptr HostTxDescView): bool =
+proc txlFrameSessionCurrent(desc: ptr HostTxDescView): bool {.raises: [].} =
   let index = txl_frame_desc_index(cast[pointer](desc))
   # Host data and the separately owned beacon descriptor have other owners.
   if index == InvalidFrameDescIndex:
@@ -3138,16 +3190,18 @@ proc txlCaptureFrameCallback(desc: ptr HostTxDescView): TxFrameCallbackScope =
     result.vif = desc.vifIdx
     result.station = desc.staInfoIdx
     result.tracked = true
-  elif desc.callback == cast[pointer](mm_bcn_transmitted):
-    result.identity = txlCaptureFrameIdentity()
-    result.identity.generation = mmBcnGeneration
-    result.identity.leased = true
-    result.vif = desc.vifIdx
-    result.station = 0xFF
-    result.tracked = true
-    result.beacon = true
+  else:
+    when not defined(bl808WifiStationOnly):
+      if desc.callback == cast[pointer](mm_bcn_transmitted):
+        result.identity = txlCaptureFrameIdentity()
+        result.identity.generation = mmBcnGeneration
+        result.identity.leased = true
+        result.vif = desc.vifIdx
+        result.station = 0xFF
+        result.tracked = true
+        result.beacon = true
 
-proc txlFrameCallbackCurrent(resetEpoch: uint32 = txResetEpoch): bool =
+proc txlFrameCallbackCurrent(resetEpoch: uint32 = txResetEpoch): bool {.raises: [].} =
   let scope = txActiveFrameCallback
   scope == nil or not scope.tracked or
     (txlFrameIdentityCurrent(scope.identity, scope.vif, scope.station, resetEpoch) and
@@ -3447,13 +3501,8 @@ proc txl_frame_get*(length: uint32): pointer {.exportc, cdecl.} =
   nil
 
 proc txlFramePushPrepared(param: pointer, ac: uint8;
-                          triggerMask: ptr uint8): uint8 {.noinline.} =
-  ## Push a frame for transmission.
-  ## From disassembly (47 instrs): loads hwDesc from param[112], asserts THD
-  ## pointer (hwDesc[20]) bit 0 is clear, masks bits [22:15] of hwDesc[60],
-  ## clears transient HW descriptor state, conditionally sets
-  ## ackPolicyControl based on frame type,
-  ## then tail-calls txl_cntrl_push.
+                          triggerMask: ptr uint8; force = false): uint8 {.noinline.} =
+  ## Prepare a descriptor common to normal and forced TX submission.
   let saved = irqSave()
   defer: irqRestore(saved)
   let desc = hostTxDescAt(param)
@@ -3464,20 +3513,23 @@ proc txlFramePushPrepared(param: pointer, ac: uint8;
   if ac >= NUM_TX_QUEUES.uint8:
     txl_frame_release(desc, false)
     return 0
-  inc nimFwDbgTxPushCalls
+  if not force: inc nimFwDbgTxPushCalls
   let hwDesc = hostTxHwDescAt(desc.hwDesc)
   var thdField = hwDesc.payloadStart
   if desc.bufDesc != nil:
     let linkDesc = hostTxLinkDescAt(desc.bufDesc)
     let expectedHdrPtr = cast[uint32](cast[uint](addr linkDesc.macHeader[0]))
     if thdField != expectedHdrPtr:
-      nimFwTrace2U32("[WIFI-NIMFW] frame_push_fix ", thdField, expectedHdrPtr)
+      let label = if force: cstring("[WIFI-NIMFW] frame_force_fix ")
+                  else: cstring("[WIFI-NIMFW] frame_push_fix ")
+      nimFwTrace2U32(label, thdField, expectedHdrPtr)
       if not txlFramePreparationCurrent(desc, identity, generation):
         return 0
       thdField = expectedHdrPtr
       hwDesc.payloadStart = expectedHdrPtr
   if (thdField and 1) != 0:
-    assert_err("(thd->datastartptr & 0x01) == 0", "module", 316)
+    let line = if force: 367.cint else: 316.cint
+    assert_err("(thd->datastartptr & 0x01) == 0", "module", line)
     if txlFramePreparationCurrent(desc, identity, generation):
       txl_frame_release(desc, false)
     return 0
@@ -3488,10 +3540,9 @@ proc txlFramePushPrepared(param: pointer, ac: uint8;
   hwDesc.secondaryTxHwDescPtr = 0
   hwDesc.secondaryDescToStatusPadding = 0
   hwDesc.controlFlags = ctrlFlags
-  # Vendor normal-push path leaves control frames at no-ACK here; other
-  # unicast frames get MAC ACK policy bit 9.
-  let typeBits = cast[uint8](hdr.frameControl and 0x000C'u16)  # bits [3:2]
-  if typeBits != 4 and (hdr.addr1[0] and 1) == 0:
+  # Normal pushes leave control frames at no-ACK. Forced pushes request an
+  # ACK for every unicast frame.
+  if (force or (hdr.frameControl and 0x000C'u16) != 4) and (hdr.addr1[0] and 1) == 0:
     hwDesc.ackPolicyControl = 512  # 0x200
   else:
     hwDesc.ackPolicyControl = 0
@@ -3500,55 +3551,15 @@ proc txlFramePushPrepared(param: pointer, ac: uint8;
     # A preparation callback may clear the selected U-APSD category.
     txl_frame_release(desc, false)
     return 0
-  return txl_cntrl_push_int(param, ac)  # blob: tail-call txl_cntrl_push_int (not txl_cntrl_push)
+  if force:
+    return txl_cntrl_push_int_force(param, ac)
+  txl_cntrl_push_int(param, ac)
 
 proc txl_frame_push*(param: pointer, ac: uint8): uint8 {.exportc, cdecl, noinline, discardable.} =
   txlFramePushPrepared(param, ac, nil)
 
 proc txl_frame_try_push_force(param: pointer, ac: uint8): uint8 =
-  ## Force push a frame for transmission.
-  ## From disassembly (41 instrs): similar to txl_frame_push but unconditionally
-  ## sets ackPolicyControl from the destination address multicast bit,
-  ## clears confirmStatus,
-  ## then tail-calls txl_cntrl_push_int_force.
-  let saved = irqSave()
-  defer: irqRestore(saved)
-  let desc = hostTxDescAt(param)
-  let identity = txlCaptureSession(desc)
-  let generation = txlFrameLeaseToken(desc)
-  if not txlFramePreparationCurrent(desc, identity, generation):
-    return 0
-  if ac >= NUM_TX_QUEUES.uint8:
-    txl_frame_release(desc, false)
-    return 0
-  let hwDesc = hostTxHwDescAt(desc.hwDesc)
-  var thdField = hwDesc.payloadStart
-  if desc.bufDesc != nil:
-    let linkDesc = hostTxLinkDescAt(desc.bufDesc)
-    let expectedHdrPtr = cast[uint32](cast[uint](addr linkDesc.macHeader[0]))
-    if thdField != expectedHdrPtr:
-      nimFwTrace2U32("[WIFI-NIMFW] frame_force_fix ", thdField, expectedHdrPtr)
-      if not txlFramePreparationCurrent(desc, identity, generation):
-        return 0
-      thdField = expectedHdrPtr
-      hwDesc.payloadStart = expectedHdrPtr
-  if (thdField and 1) != 0:
-    assert_err("(thd->datastartptr & 0x01) == 0", "module", 367)
-    if txlFramePreparationCurrent(desc, identity, generation):
-      txl_frame_release(desc, false)
-    return 0
-  # Mask bits [22:15] of control flags
-  var ctrlFlags = hwDesc.controlFlags
-  ctrlFlags = ctrlFlags and 0xFF87FFFF'u32
-  let hdr = macDataFrameAt(cast[pointer](thdField.uint))
-  hwDesc.secondaryTxHwDescPtr = 0
-  hwDesc.secondaryDescToStatusPadding = 0
-  hwDesc.controlFlags = ctrlFlags
-  # MAC ACK policy bit 9 is set only when the destination address is unicast.
-  let notBit0 = if (hdr.addr1[0] and 1) == 0: 1'u32 else: 0'u32
-  hwDesc.ackPolicyControl = notBit0 shl 9  # 0 or 512
-  hwDesc.confirmStatus = 0
-  txl_cntrl_push_int_force(param, ac)
+  txlFramePushPrepared(param, ac, nil, force = true)
 
 proc txl_frame_push_force*(param: pointer, ac: uint8) {.exportc, cdecl.} =
   discard txl_frame_try_push_force(param, ac)
@@ -3591,6 +3602,17 @@ proc txl_frame_cfm*(param: pointer) {.exportc, cdecl.} =
     if trace.probe:
       nimFwTrace2U32("[WIFI-SCAN] probe_cfm ",
                      trace.confirmStatus, trace.status)
+
+proc txlDiscardFrame(param: pointer) =
+  let saved = irqSave()
+  defer: irqRestore(saved)
+  txlInvalidateDmaFrame(param)
+  inc nimFwDbgFrameRelease
+  let desc = hostTxDescAt(param)
+  if desc.usedFlag == 0:
+    txlFrameEndLease(desc)
+    let frameEnv = txFrameEnv()
+    co_list_push_back(addr frameEnv.freeList, cast[ptr CoListHdr](param))
 
 proc txl_frame_release*(param: pointer; doCallback: bool) {.exportc, cdecl.} =
   ## Release a TX frame descriptor. Blob (txl_frame_release, 70 bytes):
@@ -3647,8 +3669,14 @@ proc txl_frame_evt*() {.exportc, cdecl.} =
   ##       if desc[218]: clear, loop
   ##     if !desc[216]: push_back to freeList
   ##     loop
+  const NullFrameDiagEnabled = not defined(bl808m0) or
+    defined(bl808WifiPacketSnapshots) or defined(bl808WifiJtagDiag) or
+    defined(bl808WifiConnectTrace) or defined(bl808WifiNimFwTrace) or
+    defined(bl808WifiScanTrace) or defined(bl808WifiVerboseConnect) or
+    defined(bl808WifiDiagTcpDmaTiming) or defined(bl808WifiDiagTcpDmaShape)
   # Clear the TX frame confirm event
-  inc nimFwDbgFrameEvtEnter
+  when NullFrameDiagEnabled:
+    inc nimFwDbgFrameEvtEnter
   ke_evt_clear(0x00080000'u32)
   let txCtrl = txControlEnv()
   let frameEnv = txFrameEnv()
@@ -3667,22 +3695,24 @@ proc txl_frame_evt*() {.exportc, cdecl.} =
     let node = co_list_pop_front(addr frameEnv.usedList)
     if node == nil:
       return
-    inc nimFwDbgFrameEvtPop
+    when NullFrameDiagEnabled:
+      inc nimFwDbgFrameEvtPop
     let desc = hostTxDescAt(node)
     txlInvalidateDmaFrame(desc)
     let generation = txlFrameLeaseToken(desc)
     if not txlFrameSessionCurrent(desc) and desc.hwDesc != nil:
       hostTxHwDescAt(desc.hwDesc).confirmStatus = 0x40000000'u32
-    let evtLinkDesc = desc.bufDesc
-    if evtLinkDesc != nil:
-      let evtLink = hostTxLinkDescAt(evtLinkDesc)
-      if evtLink.macHeader[0] == 0x48'u8 and evtLink.macHeader[1] == 0x01'u8:
-        inc nimFwDbgNullFrameEvtSeen
-        nimFwDbgNullFrameEvtDesc = pointerAddrU32(cast[pointer](node))
-        nimFwDbgNullFrameEvtCbPtr =
-          cast[uint32](cast[uint](desc.callback))
-        if desc.callback == nil:
-          inc nimFwDbgNullFrameEvtCbNil
+    when NullFrameDiagEnabled:
+      let evtLinkDesc = desc.bufDesc
+      if evtLinkDesc != nil:
+        let evtLink = hostTxLinkDescAt(evtLinkDesc)
+        if evtLink.macHeader[0] == 0x48'u8 and evtLink.macHeader[1] == 0x01'u8:
+          inc nimFwDbgNullFrameEvtSeen
+          nimFwDbgNullFrameEvtDesc = pointerAddrU32(cast[pointer](node))
+          nimFwDbgNullFrameEvtCbPtr =
+            cast[uint32](cast[uint](desc.callback))
+          if desc.callback == nil:
+            inc nimFwDbgNullFrameEvtCbNil
     if desc.hwDesc != nil:
       noteMgmtTxConfirm(desc, hostTxHwDescAt(desc.hwDesc).confirmStatus, 2'u32)
     # Decrement pending frame counter at txl_cntrl_env[80] unconditionally.
@@ -3691,7 +3721,8 @@ proc txl_frame_evt*() {.exportc, cdecl.} =
     let callbackPtr = desc.callback
     try:
       if callbackPtr != nil:
-        inc nimFwDbgFrameEvtCallback
+        when NullFrameDiagEnabled:
+          inc nimFwDbgFrameEvtCallback
         # Blob passes desc[112][64] directly as the callback status.
         let thdStatus = hostTxHwDescAt(desc.hwDesc).confirmStatus
         let frameCallbackArg = desc.callbackArg
@@ -3708,25 +3739,33 @@ proc txl_frame_evt*() {.exportc, cdecl.} =
         if callbackPtr != nil and desc.retryFlag != 0:
           desc.retryFlag = 0
         elif desc.usedFlag == 0:
-          inc nimFwDbgFrameEvtFreeRet
+          when NullFrameDiagEnabled:
+            inc nimFwDbgFrameEvtFreeRet
           txlFrameEndLease(desc)
           co_list_push_back(addr frameEnv.freeList, cast[ptr CoListHdr](node))
         else:
-          inc nimFwDbgFrameEvtUsedSkip
+          when NullFrameDiagEnabled:
+            inc nimFwDbgFrameEvtUsedSkip
 
 proc txl_frame_send_null_frame*(staIdx: uint8, cfmCallback: pointer, cfmArg: uint32): uint8 {.exportc, cdecl, discardable.} =
   ## Build and send a null data frame (for PS notification).
   ## Blob ABI is (staIdx, cfmCallback, cfmArg), not (vifIdx, staIdx, pwrMgt).
   ## The VIF index is read from sta_info_tab[staIdx]+39 and the callback/arg
   ## are stored verbatim at desc+208/212 for txl_frame_cfm.
+  const NullFrameDiagEnabled = not defined(bl808m0) or
+    defined(bl808WifiPacketSnapshots) or defined(bl808WifiJtagDiag) or
+    defined(bl808WifiConnectTrace) or defined(bl808WifiNimFwTrace) or
+    defined(bl808WifiScanTrace) or defined(bl808WifiVerboseConnect) or
+    defined(bl808WifiDiagTcpDmaTiming) or defined(bl808WifiDiagTcpDmaShape)
   let saved = irqSave()
   defer: irqRestore(saved)
   if staIdx >= STA_INFO_TAB_ENTRIES.uint8:
     return 1
-  var nfRA {.noinit.}: uint32
-  {.emit: [nfRA, " = (unsigned int)__builtin_return_address(0);"].}
-  inc nimFwDbgNullFrameCalls
-  nimFwDbgNullFrameCallerRA = nfRA
+  when NullFrameDiagEnabled:
+    var nfRA {.noinit.}: uint32
+    {.emit: [nfRA, " = (unsigned int)__builtin_return_address(0);"].}
+    inc nimFwDbgNullFrameCalls
+    nimFwDbgNullFrameCallerRA = nfRA
   let sta = staInfoForIdx(staIdx)
   let vifIdx = sta.instNbr
   if vifIdx >= MAX_VIFS.uint8:
@@ -3755,35 +3794,31 @@ proc txl_frame_send_null_frame*(staIdx: uint8, cfmCallback: pointer, cfmArg: uin
   # Build null data frame header at linkDesc+348.
   hdr.frameControl = 0x0148'u16  # null data, To-DS
   hdr.duration = 0
-  # Addr1 (RA) = STA MAC address (BSSID for to-DS frame)
-  discard c_memcpy(addr hdr.addr1[0], staMacAddr, 6.csize_t)
-  # Addr2 (SA) = VIF MAC address (at vif_info+80)
-  let vifMacAddr = cast[pointer](addr vif.macAddr[0])
-  discard c_memcpy(addr hdr.addr2[0], vifMacAddr, 6.csize_t)
-  # Addr3 (DA) = STA MAC address
-  discard c_memcpy(addr hdr.addr3[0], staMacAddr, 6.csize_t)
+  copyTxMacHeaderAddresses(hdr, staMacAddr, addr vif.macAddr[0], staMacAddr)
   # Sequence number from the global TX control counter.
   hdr.seqCtrl = nextTxSeqCtrl()
   # Store callback info for confirmation
   desc.callback = cfmCallback
   desc.callbackArg = cast[pointer](cfmArg.uint)
-  nimFwDbgNullFrameDescLast = pointerAddrU32(frame)
-  nimFwDbgNullFrameBufLast = pointerAddrU32(desc.bufDesc)
-  nimFwDbgNullFrameFcLast =
-    hdr.frameControl.uint32 or (hdr.seqCtrl.uint32 shl 16)
-  nimFwDbgNullFrameVifSta =
-    staIdx.uint32 or (vifIdx.uint32 shl 8) or (vif.state.uint32 shl 16)
-  if cfmCallback != nil:
-    inc nimFwDbgNullFrameCbSet
-    nimFwDbgNullFrameCbSetPtr = cast[uint32](cast[uint](cfmCallback))
+  when NullFrameDiagEnabled:
+    nimFwDbgNullFrameDescLast = pointerAddrU32(frame)
+    nimFwDbgNullFrameBufLast = pointerAddrU32(desc.bufDesc)
+    nimFwDbgNullFrameFcLast =
+      hdr.frameControl.uint32 or (hdr.seqCtrl.uint32 shl 16)
+    nimFwDbgNullFrameVifSta =
+      staIdx.uint32 or (vifIdx.uint32 shl 8) or (vif.state.uint32 shl 16)
+    if cfmCallback != nil:
+      inc nimFwDbgNullFrameCbSet
+      nimFwDbgNullFrameCbSetPtr = cast[uint32](cast[uint](cfmCallback))
   # Store VIF and STA info in descriptor
   desc.staInfoIdx = staIdx
   desc.vifIdx = vifIdx
   # Push frame for transmission on AC 3 (VO)
   let pushRc = txl_frame_push(frame, 3)
   let publicRc = (pushRc xor 1'u8) and 0xFF'u8
-  nimFwDbgNullFramePushRc = pushRc.uint32
-  nimFwDbgNullFrameReturn = publicRc.uint32
+  when NullFrameDiagEnabled:
+    nimFwDbgNullFramePushRc = pushRc.uint32
+    nimFwDbgNullFrameReturn = publicRc.uint32
   return publicRc
 
 proc wifi_nimfw_coex_force_ble_role*() {.exportc, cdecl.}
@@ -4273,6 +4308,11 @@ proc txlSendQosNull(staIdx: uint8; qosCtrl: uint16; cfmCallback: pointer;
   ##   desc[208] = cfmCallback, desc[212] = cfmArg,
   ##   desc[49] = staIdx, desc[47] = sta[39]
   ##   Calls txl_frame_push(desc, 3), returns (result^1)&0xFF
+  const NullFrameDiagEnabled = not defined(bl808m0) or
+    defined(bl808WifiPacketSnapshots) or defined(bl808WifiJtagDiag) or
+    defined(bl808WifiConnectTrace) or defined(bl808WifiNimFwTrace) or
+    defined(bl808WifiScanTrace) or defined(bl808WifiVerboseConnect) or
+    defined(bl808WifiDiagTcpDmaTiming) or defined(bl808WifiDiagTcpDmaShape)
   let saved = irqSave()
   defer: irqRestore(saved)
   let tid = qosCtrl and 0x0F'u16
@@ -4337,20 +4377,22 @@ proc txlSendQosNull(staIdx: uint8; qosCtrl: uint16; cfmCallback: pointer;
   desc.callbackArg = cast[pointer](cfmArg.uint)
   desc.staInfoIdx = staIdx
   desc.vifIdx = vifIdx
-  nimFwDbgNullFrameDescLast = pointerAddrU32(frame)
-  nimFwDbgNullFrameBufLast = pointerAddrU32(desc.bufDesc)
-  nimFwDbgNullFrameFcLast =
-    hdr.header.frameControl.uint32 or (hdr.qosCtrl.uint32 shl 16)
-  nimFwDbgNullFrameVifSta =
-    staIdx.uint32 or (vifIdx.uint32 shl 8) or (vif.state.uint32 shl 16)
-  if cfmCallback != nil:
-    inc nimFwDbgNullFrameCbSet
-    nimFwDbgNullFrameCbSetPtr = cast[uint32](cast[uint](cfmCallback))
+  when NullFrameDiagEnabled:
+    nimFwDbgNullFrameDescLast = pointerAddrU32(frame)
+    nimFwDbgNullFrameBufLast = pointerAddrU32(desc.bufDesc)
+    nimFwDbgNullFrameFcLast =
+      hdr.header.frameControl.uint32 or (hdr.qosCtrl.uint32 shl 16)
+    nimFwDbgNullFrameVifSta =
+      staIdx.uint32 or (vifIdx.uint32 shl 8) or (vif.state.uint32 shl 16)
+    if cfmCallback != nil:
+      inc nimFwDbgNullFrameCbSet
+      nimFwDbgNullFrameCbSetPtr = cast[uint32](cast[uint](cfmCallback))
   # Keep the blob's VO queue for ordinary QoS Nulls, including AP EOSP.
   let pushRc = txlFramePushPrepared(frame, ac, triggerMask)
   let publicRc = (pushRc xor 1'u8) and 0xFF'u8
-  nimFwDbgNullFramePushRc = pushRc.uint32
-  nimFwDbgNullFrameReturn = publicRc.uint32
+  when NullFrameDiagEnabled:
+    nimFwDbgNullFramePushRc = pushRc.uint32
+    nimFwDbgNullFrameReturn = publicRc.uint32
   return publicRc
 
 proc txl_frame_send_qosnull_frame*(staIdx: uint8, qosCtrl: uint16,

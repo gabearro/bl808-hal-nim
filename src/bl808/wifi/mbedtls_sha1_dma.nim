@@ -1,4 +1,4 @@
-## Private all-core SHA DMA scratch aperture. The linker reserves the span.
+## Private all-core SEC_ENG DMA scratch aperture. The linker reserves the span.
 
 import ../[memmap, mmio, sec, tzc]
 
@@ -16,6 +16,8 @@ const
   WramRangeMask = (WramPageMask shl 16) or WramPageMask
   WramWindowAddrMask = 0x000F_FFFF'u32
   WramGroup0Access = 0x3'u32 # IBUS and DBUS
+  WramRegionGroupMask = 0xF'u32
+  WramFirstRegionEnabled = 1'u32 shl 16
 
 proc validDmaSpan(start, stop: uint): bool {.inline.} =
   start >= WramBase and stop <= WramBase + WramSize.uint and
@@ -41,24 +43,28 @@ proc installWifiShaDmaWindow*(lock: bool): bool =
   var claimed: bool
   secClaimGroup0(secBlkSha, claimed)
 
-proc wifiShaDmaWindowReady*(): bool =
+proc wifiCryptoDmaWindowReady*(): bool =
   let start = dmaStart()
   let stop = dmaEnd()
+  let control = regRead(TzcSecWramCtrl)
   if not validDmaSpan(start, stop) or
-      not tzcWindowRegionEnabled(tzcWinWram, PrivateShaDmaRegion) or
-      tzcWindowRegionGroupField(tzcWinWram, PrivateShaDmaRegion) != WramGroup0Access or
-      tzcSeBlockGroupField(tzcSeSha) != 1 or secBlockOwner(secBlkSha) != SecOwnerGroup0 or
+      (control and (WramFirstRegionEnabled or WramRegionGroupMask)) !=
+        (WramFirstRegionEnabled or WramGroup0Access) or
       (regRead(TzcSecWramAddrMask) and WramPageMask) != 0:
     return false
   let packed = tzcPackWindow(start.uint32 and WramWindowAddrMask, (stop - start).uint32, 10)
   if (regRead(TzcSecWramR0) and WramRangeMask) != packed: return false
   let blockNumber = packed and WramPageMask
   for region in 1 .. 2:
-    if tzcWindowRegionEnabled(tzcWinWram, region):
+    if (control and (WramFirstRegionEnabled shl region)) != 0:
       let other = regRead(TzcSecWramR0 + 4'u * region.uint) and WramRangeMask
       if (other shr 16) <= blockNumber and blockNumber <= (other and WramPageMask):
         return false
   true
+
+proc wifiShaDmaWindowReady*(): bool =
+  wifiCryptoDmaWindowReady() and tzcSeBlockGroupField(tzcSeSha) == 1 and
+    secBlockOwner(secBlkSha) == SecOwnerGroup0
 
 proc wifiShaDmaContains*(address, size: uint): bool =
   let start = dmaStart()

@@ -7,6 +7,7 @@ import subprocess
 
 import pytest
 
+from test_wifi_message_allocation import WIFI_WORD_LAYOUT
 
 ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "src/bl808/wifi/fw"
@@ -456,9 +457,20 @@ doAssert mm_sec_machwkey_wr(addr req) == 0xFF and events.len == 0
 def proc_body(source: str, name: str) -> str:
     match = re.search(rf"^proc {name}\*?\([^\n]*", source, re.MULTILINE)
     assert match is not None, name
-    end = re.search(r"^(?:proc|template|func) ", source[match.end():], re.MULTILINE)
+    end = re.search(r"^(?:proc|template|func|type)\b", source[match.end():], re.MULTILINE)
     stop = match.end() + end.start() if end else len(source)
     return source[match.start():stop]
+
+
+def key_target_source(source: str) -> str:
+    start = source.index("type MmKeyStationCheck = enum")
+    end = source.index("proc mm_sec_machwaddr_wr*", start)
+    return source[start:end]
+
+
+def key_transaction_source(source: str, name: str) -> str:
+    return (key_target_source(source) + proc_body(source, "mmRequireProtectedPort")
+            + proc_body(source, name))
 
 
 def harness(*bodies: str, replay_stubs: bool = True, tx_update_stubs: bool = True) -> str:
@@ -490,7 +502,7 @@ def run_nim(tmp_path: Path, source: str, mode: str = "checked", mutation: str | 
     if nim is None:
         pytest.skip("nim is not installed")
     path = tmp_path / "station_keys.nim"
-    path.write_text(source)
+    path.write_text(WIFI_WORD_LAYOUT + source)
     flags = {"checked": [], "release": ["-d:release", "--assertions:on"],
              "asan": ["--cc:clang", "--passC:-fsanitize=address", "--passL:-fsanitize=address"]}
     result = subprocess.run(
@@ -518,7 +530,7 @@ def test_station_and_hardware_key_delete(tmp_path: Path) -> None:
     sta = (FW / "sta_management.nim").read_text()
     mm = (FW / "kernel_mac_channel.nim").read_text()
     run_nim(tmp_path, harness(DELETE_PLATFORM, proc_body(sta, "sta_mgmt_del_key"),
-                             proc_body(mm, "mmDeleteSecurityKey"),
+                             key_transaction_source(mm, "mmDeleteSecurityKey"),
                              proc_body(mm, "mm_sec_machwkey_del")) + DELETE_CHECKS)
 
 
@@ -527,7 +539,7 @@ def test_station_and_hardware_key_delete(tmp_path: Path) -> None:
     "slot", "bip_slot", "spp", "pn_length", "idle", "done", "invalidate", "port_gate", "epoch", "mac", "limit"])
 def test_hardware_key_slots_and_return(tmp_path: Path, mode: str, mutation: str | None) -> None:
     mm = (FW / "kernel_mac_channel.nim").read_text()
-    body = proc_body(mm, "mm_sec_machwkey_wr")
+    body = key_transaction_source(mm, "mm_sec_machwkey_wr")
     before = body
     if mutation == "irq":
         body = body.replace("  let saved = irqSave()\n  defer: irqRestore(saved)\n", "")
@@ -557,9 +569,9 @@ def test_hardware_key_slots_and_return(tmp_path: Path, mode: str, mutation: str 
     elif mutation == "port_gate":
         body = body.replace("station.controlPortState = 1", "discard")
     elif mutation == "epoch":
-        body = body.replace("rxVifEpochs[keyIdx] == vifEpoch", "true")
+        body = body.replace("rxVifEpochs[vifIdx] != vifEpoch", "false")
     elif mutation == "mac":
-        body = body.replace("staMacWords(staInfoForIdx(keyType)) == mac", "true")
+        body = body.replace("live.lo == mac.lo and live.hi == mac.hi", "true")
     elif mutation == "limit":
         body = body.replace("if hwIdx > topCount:", "if false:")
     if mutation is not None:
@@ -569,7 +581,7 @@ def test_hardware_key_slots_and_return(tmp_path: Path, mode: str, mutation: str 
 
 def test_key_write_timing_keeps_outcomes_and_handles_wrap(tmp_path: Path) -> None:
     mm = (FW / "kernel_mac_channel.nim").read_text()
-    body = proc_body(mm, "mm_sec_machwkey_wr")
+    body = key_transaction_source(mm, "mm_sec_machwkey_wr")
     platform = r'''
 const ClicMtimeBase = 0xE000BFF8'u
 var fakeUs: uint32
@@ -610,7 +622,7 @@ doAssert wifiKeyWriteTiming[0] == [1'u32, 4, 7, 11, 0, 0]
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 def test_hardware_key_rejects_oversized_receive_pn(tmp_path: Path, mode: str) -> None:
     mm = (FW / "kernel_mac_channel.nim").read_text()
-    body = proc_body(mm, "mm_sec_machwkey_wr")
+    body = key_transaction_source(mm, "mm_sec_machwkey_wr")
     checks = r'''
 for cipher in [1'u8, 2'u8, 5'u8]:
   for group in [false, true]:

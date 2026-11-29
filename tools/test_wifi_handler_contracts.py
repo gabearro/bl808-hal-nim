@@ -114,7 +114,8 @@ def test_registration_checks_the_handler_type(tmp_path: Path) -> None:
     assert "handler: cast[pointer]" not in source
     helper = re.search(r"(?ms)^template keMsgHandlerAddress\(.*?(?=\n\S|\Z)", source)
     assert helper, "message registration needs an ABI type check"
-    run_program(tmp_path, "checked", helper.group(0) + """
+    run_program(tmp_path, "checked", "type KeMsgCallback = proc(param: pointer): cint {.cdecl.}\n" +
+                helper.group(0) + """
 proc valid(param: pointer): cint {.cdecl.} = 0
 proc noResult(param: pointer) {.cdecl.} = discard
 proc wrongArgument(param: uint32): cint {.cdecl.} = 0
@@ -126,7 +127,7 @@ static:
   doAssert not compiles(keMsgHandlerAddress(wrongArgument))
   doAssert not compiles(keMsgHandlerAddress(wrongResult))
   doAssert not compiles(keMsgHandlerAddress(wrongConvention))
-doAssert keMsgHandlerAddress(valid) == cast[pointer](valid)
+doAssert cast[pointer](keMsgHandlerAddress(valid)) == cast[pointer](valid)
 """)
 
 

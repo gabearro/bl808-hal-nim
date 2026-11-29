@@ -16,18 +16,13 @@ when NimFwTraceEnabled:
   proc nimFwTrace2U32(prefix: cstring, a, b: uint32) {.inline.} =
     c_printf("%s0x%x 0x%x\r\n", prefix, a, b)
 else:
-  proc nimFwTrace(s: cstring) {.inline.} =
-    discard s
-  proc nimFwTraceU32(prefix: cstring, value: uint32) {.inline.} =
-    discard prefix
-    discard value
-  proc nimFwTrace2U32(prefix: cstring, a, b: uint32) {.inline.} =
-    discard prefix
-    discard a
-    discard b
+  # Disabled diagnostics must not evaluate arguments such as MMIO reads.
+  template nimFwTrace(s: cstring) = discard
+  template nimFwTraceU32(prefix: cstring; value: uint32) = discard
+  template nimFwTrace2U32(prefix: cstring; a, b: uint32) = discard
 
 when defined(bl808WifiConnectTrace):
-  proc hwValidationLogByte(b: uint8) {.importc: "hw_validation_log_byte", cdecl.}
+  from ../../../kernel/jtaglog import hwValidationLogByte
 
   proc nimFwConnectTraceText(s: cstring) {.inline.} =
     if s == nil: return

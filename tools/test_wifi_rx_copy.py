@@ -15,6 +15,7 @@ PLATFORM = r"""
 type
   Pbuf = object
     next: ptr Pbuf
+    storage: pointer
     payload: pointer
     len, tot_len: uint16
   Packet = object
@@ -25,10 +26,13 @@ var
   buffers: array[4, array[1736, uint8]]
   expected: seq[uint8]
   enabled = true
+  dmaCurrent = true
   pending: proc()
-  onAllocate, onRead: proc()
+  onAllocate, onRead, onTake: proc()
   outstanding, allocations, takes, failAlloc, failTake, sourceReads: int
 const
+  PbufLink = 62.cint
+  PbufLinkHeadroom = 64'u
   PbufRaw = 0.cint
   PbufRam = 0x0280.cint
   WifiPktFragCount = 4
@@ -71,13 +75,17 @@ proc loadU32(p: pointer; offset: uint): uint32 =
   for i in 0'u .. 3: result = result or (loadU8(p, offset + i).uint32 shl (i * 8))
 proc pbuf_alloc(layer: cint; length: uint16; kind: cint): ptr Pbuf =
   inc allocations
+  doAssert layer in [PbufLink, PbufRaw]
+  doAssert kind == PbufRam
   if onAllocate != nil:
     let action = onAllocate
     onAllocate = nil
     interrupt(action)
   if allocations == failAlloc: return nil
   result = cast[ptr Pbuf](alloc0(sizeof(Pbuf)))
-  result.payload = alloc0(max(1, length.int))
+  let headroom = if layer == PbufLink: PbufLinkHeadroom else: 0'u
+  result.storage = alloc0(max(1, length.int + headroom.int))
+  result.payload = ptrAt(result.storage, headroom)
   result.len = length
   result.tot_len = length
   inc outstanding
@@ -85,16 +93,21 @@ proc pbuf_free(p: ptr Pbuf): uint8 =
   var current = p
   while current != nil:
     let next = current.next
-    dealloc(current.payload)
+    dealloc(current.storage)
     dealloc(current)
     dec outstanding
     inc result
     current = next
 proc pbuf_take(p: ptr Pbuf; data: pointer; length: uint16): int8 =
+  doAssert not enabled
   inc takes
   if takes == failTake: return -1
   doAssert length <= p.len
   copyMem(p.payload, resolve(data, length.uint), length.int)
+  if onTake != nil:
+    let action = onTake
+    onTake = nil
+    interrupt(action)
   0
 proc pbuf_cat(head, tail: ptr Pbuf) =
   var current = head
@@ -110,12 +123,14 @@ proc prepare(length: int; offset = 0'u32) =
   pending = nil
   onAllocate = nil
   onRead = nil
+  onTake = nil
   enabled = true
   allocations = 0
   takes = 0
   failAlloc = 0
   failTake = 0
   sourceReads = 0
+  dmaCurrent = true
   expected = newSeq[uint8](length)
   for i in 0 ..< length: expected[i] = ((i * 43 + 9) mod 256).uint8
   var remaining = length + offset.int
@@ -132,6 +147,7 @@ proc prepare(length: int; offset = 0'u32) =
     remaining -= count
   doAssert remaining == 0
 proc resetDma() =
+  dmaCurrent = false
   packet = default(Packet)
   buffers = default(typeof(buffers))
 proc checkCopy(p: ptr Pbuf) =
@@ -140,6 +156,8 @@ proc checkCopy(p: ptr Pbuf) =
   var bytes: seq[uint8]
   var current = p
   while current != nil:
+    let headroom = if current == p: PbufLinkHeadroom else: 0'u
+    doAssert current.payload == ptrAt(current.storage, headroom)
     for i in 0 ..< current.len.int:
       bytes.add(cast[ptr UncheckedArray[uint8]](current.payload)[i])
     current = current.next
@@ -169,22 +187,23 @@ for state in [false, true]:
   enabled = state
   onAllocate = resetDma
   let p = allocFramePbuf(32, addr packet)
-  checkCopy(p)
   doAssert enabled == state
-  if not state:
+  if state:
+    doAssert p == nil and takes == 0
+  else:
+    checkCopy(p)
     doAssert pending != nil and packet.lengths[0] != 0
     enableInterrupts()
+    discard pbuf_free(p)
   doAssert packet.lengths[0] == 0
-  discard pbuf_free(p)
   doAssert outstanding == 0
 """,
     "metadata_reset": r"""
 prepare(3500, 32)
 onRead = resetDma
 let p = allocFramePbuf(32, addr packet)
-checkCopy(p)
+doAssert p == nil and takes == 0
 doAssert enabled and packet.lengths[0] == 0
-discard pbuf_free(p)
 doAssert outstanding == 0
 """,
     "invalid": r"""
@@ -270,7 +289,8 @@ discard pbuf_free(p)
 
 
 MUTANTS = {
-    "copy_lock": "allocate_reset",
+    "headroom": "copy",
+    "copy_lock": "copy",
     "capacity": "invalid",
     "gap": "invalid",
     "address": "invalid",
@@ -288,14 +308,16 @@ def source(case: str, mutation: str | None = None) -> str:
     diagnostic = procedure((UTILS / "tcpip_diag.nim").read_text(), "noteTcpipNoPbuf")
     endian = (UTILS / "tcpip_pbuf_diag_parts/byte_loads.nim").read_text()
     mutations = {
-        "copy_lock": ("  disableInterrupts()\n", "  discard\n"),
-        "capacity": ("if ended or fragmentLength > WifiPktFragmentSize:", "if ended:"),
-        "gap": ("if ended or fragmentLength > WifiPktFragmentSize:",
+        "headroom": ("if index == 0: PbufLink else: PbufRaw", "PbufRaw"),
+        "copy_lock": ("    disableInterrupts()\n", "    discard\n"),
+        "capacity": ("if index != frame.count.int or fragmentLength > WifiPktFragmentSize:",
+                     "if index != frame.count.int:"),
+        "gap": ("if index != frame.count.int or fragmentLength > WifiPktFragmentSize:",
                 "if fragmentLength > WifiPktFragmentSize:"),
         "address": ("if address == 0 or address > high(uint32) - (fragmentLength - 1):", "if false:"),
         "offset": ("let offset = if index == 0: msduOffset else: 0'u32", "let offset = 0'u32"),
         "take_result": ("!= 0'i8:", "== 123'i8:"),
-        "release": ("    discard pbuf_free(result)\n", "    discard\n"),
+        "release": ("      if result != nil: discard pbuf_free(result)\n", "      discard\n"),
     }
     if mutation in mutations:
         old, new = mutations[mutation]
@@ -312,7 +334,18 @@ def source(case: str, mutation: str | None = None) -> str:
         f"  {name}: {'array[' + str(arrays[name]) + ', uint8]' if name in arrays else 'uint32'}\n"
         for name in names
     )
-    return PLATFORM + debug + endian + scan + body + diagnostic + CHECKS[case]
+    adapter = r"""
+proc allocFramePbuf(offset: uint32; packet: pointer): ptr Pbuf =
+  var frame: RxFrameSpans
+  let valid = rxInputLocked: snapshotRxFrame(offset, packet, frame)
+  if not valid: return nil
+  let p = allocFramePbuf(frame)
+  if p == nil: return nil
+  let copied = rxInputLocked: dmaCurrent and copyRxFramePbuf(frame, p)
+  if copied: return p
+  discard pbuf_free(p)
+"""
+    return PLATFORM + debug + endian + scan + body + diagnostic + adapter + CHECKS[case]
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])

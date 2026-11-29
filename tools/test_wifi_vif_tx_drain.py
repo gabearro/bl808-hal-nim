@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from test_wifi_disconnect_tx import procedure
+from test_wifi_disconnect_tx import procedure, tx_host_completion_source
 from test_wifi_station_tx_drain import PLATFORM as STATION_PLATFORM
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -247,13 +247,14 @@ def test_vif_tx_retirement(tmp_path: Path, mode: str, mutation: str | None) -> N
         pytest.skip("Nim is required")
     tx = (FW / "tx_layer.nim").read_text()
     bodies = procedure((FW / "tx_upper.nim").read_text(), "txu_cntrl_cfm")
+    bodies += tx_host_completion_source(tx)
     for name in [
         "txlStationAdmits", "txl_frame_release", "txl_frame_cfm",
         "txlFrameConfirmPending", "txl_frame_evt", "txl_cfm_flush",
-        "txl_cntrl_halt_ac", "txlDetachAc", "txlQueueReferencesStation",
-        "txlQueueReferencesVif", "txlHaltVifQueues", "txlHaltStationQueues",
+        "txl_cntrl_halt_ac", "txlDetachAc", "txlQueueReferencesPeer", "txlHaltPeerQueues",
+        "txlHaltVifQueues", "txlHaltStationQueues",
         "txlDrainRetiredPostponed", "txlVifIsRetiring",
-        "txl_retire_vif", "txl_cntrl_flush_ac", "txl_retire_station",
+        "txlRetirePeer", "txl_retire_vif", "txl_cntrl_flush_ac", "txl_retire_station",
         "txl_cntrl_push_int_force",
     ]:
         bodies += procedure(tx, name)
@@ -265,7 +266,7 @@ def test_vif_tx_retirement(tmp_path: Path, mode: str, mutation: str | None) -> N
         old = "  if txlVifIsRetiring(desc.vifIdx) or not txlFrameSessionCurrent(desc):"
         new = "  if not txlFrameSessionCurrent(desc):"
     elif mutation == "no_postponed_ancestor":
-        old = ("    if txlQueueReferencesVif(addr batch.postponed, vifIdx):\n"
+        old = ("    if txlQueueReferencesPeer(addr batch.postponed, index, forVif):\n"
                "      txlDrainRetiredPostponed(addr batch.postponed)\n")
         new = ""
     if mutation is not None:

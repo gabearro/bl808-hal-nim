@@ -7,7 +7,7 @@ import pytest
 from test_wifi_auth_frames import layouts
 from test_wifi_beacon_channel_request import source as producer_source
 from test_wifi_disconnect_tx import FW, procedure
-from test_wifi_message_allocation import TIM_METADATA_STUBS, run_program
+from test_wifi_message_allocation import AP_CONTROL_RESERVE_STUB, TIM_METADATA_STUBS, run_program
 
 
 DECLARATIONS = r'''
@@ -132,12 +132,13 @@ def source() -> str:
         stubs = stubs.replace(procedure(stubs, "chanBcnRequestForget"), "")
     code = code.replace("proc chan_bcn_detect_start*(", stubs + "proc rxMgtForget(p: pointer) = discard\nproc chan_bcn_detect_start*(", 1)
     kernel = (FW / "kernel_mac_channel.nim").read_text()
+    code += AP_CONTROL_RESERVE_STUB
     for name in ("co_list_push_back", "co_list_pop_front", "ke_msg_try_alloc", "ke_msg_alloc",
                  "ke_msg_free", "ke_msg_free_payload", "ke_msg_send"):
         code += procedure(kernel, name)
     metadata = FW / "channel_beacon_request.nim"
     if metadata.exists():
-        code += metadata.read_text()
+        code += (FW / "message_identity.nim").read_text() + metadata.read_text()
         code += "\nproc tagCount(): int =\n  var tag = chanBcnRequestTags\n  while tag != nil:\n    inc result\n    doAssert result < 10\n    tag = tag.next\n"
     else:
         code += r'''

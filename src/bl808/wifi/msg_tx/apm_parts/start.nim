@@ -14,6 +14,8 @@ proc fillCountryIe(countryIeOut: pointer): uint8 =
 proc bl_send_apm_start_req*(blHw: ptr BlHw; cfm: ptr ApmStartCfmObj; ssid, password: cstring;
                             channel: cint; vifIndex, hiddenSsid: uint8;
                             bcnInt: uint16): cint {.exportc, cdecl.} =
+  when defined(bl808WifiStationOnly):
+    return -1
   let apmStartReq = blMsgZalloc(APM_START_REQ, TASK_APM, DRV_TASK_ID, SizeApmStartReq)
   if apmStartReq == nil: return -Enomem
   let freq = phy_channel_to_freq(NL80211_BAND_2GHZ, channel)

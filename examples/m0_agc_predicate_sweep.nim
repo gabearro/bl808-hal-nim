@@ -1,5 +1,7 @@
 ## RAM-loaded sweep of all 64 AGC branch predicate IDs in a fixed idle state.
 
+{.define: bl808WifiMutableAgc.}
+
 import bl808/startup, bl808/core
 import bl808/glb, bl808/gpio, bl808/uart
 import bl808/mmio

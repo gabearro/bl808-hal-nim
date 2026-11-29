@@ -42,6 +42,8 @@ proc volatileLoad(p: ptr uint32): uint32 =
 proc volatileStore(p: ptr uint32; value: uint32) =
   trace.add((true, offset(p), value))
   p[] = value
+proc updateReg32(reg: ptr uint32; keep, bits: uint32) =
+  volatileStore(reg, (volatileLoad(reg) and keep) or bits)
 ''' + f'include "{GAIN}"\n' + r'''
 # Header stores +0x120/+0x18e; A stores +0x1de..+0x47a, slot 7 first.
 const offsets = [0x704, 0x700, 0x740, 0x738, 0x730,
@@ -113,7 +115,7 @@ doAssert gainRowsAtBoot == 1, "TX calibration would read empty gain rows before 
 
 
 @pytest.mark.parametrize("mode", ["checked", "firmware"])
-def test_current_rows_signed_fields(tmp_path: Path, mode: str) -> None:
+def test_gain_encoding_signed_fields(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, harness() + r'''
 # Exercise signed LH, DIV toward zero, and unmasked shifts. Each of the
 # five A columns gets a negative value in isolation. Column 4 is ignored.
@@ -122,12 +124,7 @@ const inputs: array[8, Bl808TxGainRow] = [
   [0'i16,0,-2,0,0,0,125], [0'i16,-2,0,0,0,0,89],
   [-3'i16,0,0,0,0,0,650], [0'i16,0,0,0,-32768,0,0],
   [16'i16,0,0,64,123,128,-9], [1'i16,2,3,4,5,6,37]]
-for slot, row in inputs:
-  bl808TxGainIndices[slot] = int16(16 - slot)
-  bl808TxGainRows[16 - slot] = row
-for slot, row in inputs:
-  doAssert bl808TxGainRow(slot.int) == row
-checkPublisher([0x000C0041'u32, 0xFFFFFF81'u32, 0x248C3000, 0x40000000,
-  0, 0xF4000000'u32, 0xE0000000'u32, 0xC3F80000'u32, 0xC3E00000'u32,
-  0xC003F800'u32])
+doAssert bl808TxGainRegisterBits(inputs) == [
+  0xFFFFFF81'u32, 0x000C0041, 0xC003F800'u32, 0xC3E00000'u32, 0xC3F80000'u32,
+  0xE0000000'u32, 0xF4000000'u32, 0, 0x40000000, 0x248C3000]
 ''')

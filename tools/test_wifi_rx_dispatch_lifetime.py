@@ -76,7 +76,7 @@ def replace_procedure(source: str, name: str, body: str) -> str:
 
 def source() -> str:
     code = rx.dispatch_source()
-    marker = "proc rxu_cntrl_frame_handle*"
+    marker = "proc rxuDispatchMpdu("
     before, handler = code.split(marker, 1)
     before = before.replace(
         "proc rxKeyCurrent(desc, key: pointer): bool = true",

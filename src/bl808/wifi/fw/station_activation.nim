@@ -51,11 +51,11 @@ type
     pskPeer, peerPublished, skipPsDisable, supplicantReady: bool
 
 const
-  SmActivationRequests = [MM_SET_VIF_STATE_REQ, MM_SET_PS_OPTIONS_REQ,
-                           ME_SET_PS_DISABLE_REQ]
-  SmActivationTasks = [TASK_MM, TASK_MM, TASK_ME]
-  SmActivationLengths = [MmSetVifStateReqPayloadSize, MmSetPsOptionsReqPayloadSize,
-                          MeSetPsDisableReqPayloadSize]
+  SmActivationRequests = [
+    macRequestSpec(MM_SET_VIF_STATE_REQ, TASK_MM, MmSetVifStateReqPayloadSize),
+    macRequestSpec(MM_SET_PS_OPTIONS_REQ, TASK_MM, MmSetPsOptionsReqPayloadSize),
+    macRequestSpec(ME_SET_PS_DISABLE_REQ, TASK_ME, MeSetPsDisableReqPayloadSize)
+  ]
 
 var
   smActivation {.wifiCtrl.}: SmActivationOperation
@@ -212,8 +212,7 @@ proc smActivationNext() =
   if index == SmActivationRequests.len:
     smActivationFinish()
     return
-  let request = ke_msg_try_alloc(SmActivationRequests[index], SmActivationTasks[index],
-                                 TASK_SM, SmActivationLengths[index])
+  let request = macAllocRequest(SmActivationRequests[index], TASK_SM, recover = false)
   if request == nil:
     smActivationFail()
     return

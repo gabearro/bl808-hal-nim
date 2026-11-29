@@ -6,6 +6,8 @@ import re
 import pytest
 
 from test_wifi_disconnect_tx import procedure
+from test_wifi_message_allocation import RX_RING_CONFIG_IMPORT
+from test_wifi_rx_chain import rx_payload_chain_source
 from test_wifi_tx_policy import compile_and_run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,11 +21,8 @@ type
   RxStationIdentity = object
     epoch: uint32
     vifEpochs: array[MAX_VIFS, uint32]
-    keyRevision: uint64
     station, vif: uint8
     captured, associated: bool
-    channelCaptured: bool
-    channelGeneration: uint32
   CoListHdr = object
     next: ptr CoListHdr
   CoList = object
@@ -89,7 +88,9 @@ var
   interrupts = true
   events: uint32
   rxStationIdentities: array[41, RxStationIdentity]
+  rxHarvestKeyRevisions: array[41, uint64]
   rxUploadEpochs: array[41, uint32]
+  rxCapturedChannels: array[41, bool]
   rxInitializationEpoch: uint32
   rxVifEpochs: array[MAX_VIFS, uint32]
   rxKeyRevision = 1'u64
@@ -172,10 +173,12 @@ proc rxlHandleApPowerSave(vif: ptr VifChannelView; sta: ptr StaInfoView;
                           index: uint8; frame: pointer) =
   inc powerCalls
   if onPower != nil: onPower()
-proc rxu_cntrl_frame_handle(p: pointer): uint32 =
+proc rxuDispatchMpdu(p: pointer; generation: uint32; sw: ptr RxSwDescView): uint32 =
   doAssert beaconStorage == nil, "beacon scratch escaped into RX upper"
+  let index = ((cast[uint](p) - cast[uint](addr rx_swdesc_tab[0])) div sizeof(RxSwTableDescView).uint).int
+  doAssert generation == rxUploadEpochs[index] and sw == rxHeaderHwDescAt(index)
   inc upperCalls
-  lastUpperFlags = rxSwDescView(rxMpduDescView(p).swDesc).hwFlags
+  lastUpperFlags = sw.hwFlags
   uploadResult
 proc rxl_mpdu_free(p: pointer) = inc freed
 proc rxl_hd_append(p: pointer) =
@@ -185,20 +188,22 @@ proc rxl_hd_append(p: pointer) =
 var beaconChange: uint32
 var beaconChecks, wmmChecks: int
 proc td_pck_ind(vif, sta, count: uint8) = discard
-proc mm_check_beacon(p, vif, sta: pointer; tim: ptr uint32): uint32 =
+proc mmCheckBeaconFrame(identity: RxFrameIdentity; vif, sta, data: pointer;
+                        tim: var pointer): uint32 =
   inc beaconChecks
+  doAssert identity.descriptor != nil and data != nil
+  if identity.length > 1736:
+    doAssert data == beaconStorage
+    let bytes = cast[ptr UncheckedArray[uint8]](data)
+    doAssert bytes[1735] == 5 and bytes[1736] == 4
+    if identity.length >= 1741:
+      tim = addr bytes[1735]
+  else:
+    doAssert data == identity.frame
   beaconChange
-proc mmCheckBeaconFrame(p, vif, sta, data: pointer; tim: var pointer): uint32 =
-  inc beaconChecks
-  doAssert data != nil and data == beaconStorage
-  let bytes = cast[ptr UncheckedArray[uint8]](data)
-  doAssert bytes[1735] == 5 and bytes[1736] == 4
-  if rxSwDescView(p).mpduLengthBytes >= 1741:
-    tim = addr bytes[1735]
-  beaconChange
-proc rxlObserveStaWmm(p: pointer; vif: ptr VifChannelView; sta: ptr StaInfoView;
+proc rxlObserveStaWmm(identity: RxFrameIdentity; vif: ptr VifChannelView; sta: ptr StaInfoView;
                      data: pointer) =
-  doAssert data == beaconStorage
+  doAssert data == (if identity.length > 1736: beaconStorage else: identity.frame)
   inc wmmChecks
 proc ps_check_beacon(tim: pointer; length: uint32; vif: pointer) =
   if tim != nil:
@@ -216,6 +221,7 @@ proc chan_tbtt_switch_update(vif: pointer; expiry: uint32) = discard
 proc ps_check_frame(p: pointer; flags: uint32; vif: pointer) = discard
 proc nimFwTrace2U32(label: string; a, b: uint32) = discard
 proc reset(fc: uint16; length: uint16; count = 1) =
+  rxCapturedChannels = default(typeof(rxCapturedChannels))
   zeroMem(addr rx_dma_hdrdesc[0], sizeof(rx_dma_hdrdesc))
   zeroMem(addr rx_swdesc_tab[0], sizeof(rx_swdesc_tab))
   zeroMem(addr rx_payload_desc[0], sizeof(rx_payload_desc))
@@ -293,17 +299,20 @@ for pair in [(0x0208'u16, 24'u16), (0x0288'u16, 26'u16),
   doAssert freed == 1 and recovered == 0 and interrupts
 
 when declared(rxAdmitMpdu):
-  var header: ptr RxSwDescView
+  var admitted: RxFrameIdentity
   for index in 0 ..< 41:
     reset(0x0208, 24)
     rxHeaderHwDescAt(index)[] = rxHeaderHwDescAt(0)[]
     rxHeaderHwDescAt(index).swDesc = pointerAddrU32(rxSwTableDescAt(index))
-    doAssert rxAdmitMpdu(rxSwTableDescAt(index), header) == rxFrameReady
-    doAssert header == rxHeaderHwDescAt(index)
+    doAssert rxAdmitMpdu(rxSwTableDescAt(index), rxUploadEpochs[index], admitted) == rxFrameReady
+    doAssert admitted.header == rxHeaderHwDescAt(index)
+    doAssert admitted.generation == rxUploadEpochs[index]
+    doAssert admitted.descriptor == rxSwTableDescAt(index)
+    doAssert admitted.frame == rxFramePayload(rxHeaderHwDescAt(index))
     for wrong in 0 ..< 41:
       if wrong == index: continue
       rxSwTableDescAt(index).swDesc = rxHeaderHwDescAt(wrong)
-      doAssert rxAdmitMpdu(rxSwTableDescAt(index), header) == rxFrameCorrupt
+      doAssert rxAdmitMpdu(rxSwTableDescAt(index), rxUploadEpochs[index], admitted) == rxFrameCorrupt
     rxSwTableDescAt(index).swDesc = rxHeaderHwDescAt(index)
   for variant in 0 .. 10:
     reset(0x0208, 24)
@@ -388,16 +397,20 @@ when declared(rxAdmitMpdu):
 def admission_source(checks=""):
     lower = (FW / "rx_layer.nim").read_text()
     layout = (FW / "layout_types.nim").read_text()
-    names = ["rxMacHeaderLen", "rxHeaderDescIndex", "rxMpduDescIndex", "rxMpduHeader",
+    names = ["rxMacHeaderLen", "rxHeaderDescIndex", "rxMpduDescIndex", "rxMpduHeaderAt", "rxMpduHeader",
              "rxForgetStation", "rxUploadGeneration", "rxUploadCurrent", "rxInvalidateQuiescentVif", "rxInvalidateVif",
-             "rxCaptureStation", "rxIdentityCurrent", "rxStationCurrent", "rxCaptureChannel",
+             "rxCaptureStation", "rxIdentityCurrent", "rxStationCurrent", "rxCurrentMpdu", "rxCaptureChannel",
              "rxCapturedChannelCurrent", "rxReadCapturedChannel",
-             "rxPayloadDescIndex", "rxPayloadBufferValid", "rxPayloadChainBounds", "rxBeaconLengthSupported", "rxAdmitMpdu",
-             "rxFrameCurrent", "rxCaptureFrame", "rxCaptureFrameHeader", "rxReleaseUpload",
+             "rxBeaconLengthSupported", "rxAdmitMpdu",
+             "rxFrameCurrent", "rxCaptureFrame", "rxFramePeerMatches", "rxCaptureFrameHeader", "rxReleaseUpload",
              "rxOpenBeaconView", "rxCloseBeaconView", "rxReleaseControlFrame",
              "rxl_cntrl_evt", "rxlScheduleQueuedRx", "submittedRxReady", "rxl_timer_int_handler"]
-    procedures = ""
+    procedures = rx_payload_chain_source(lower)
     for name in names:
+        if name == "rxl_cntrl_evt":
+            begin = lower.index("type RxlBeaconTiming")
+            end = lower.index("proc rxl_cntrl_evt*", begin)
+            procedures += lower[begin:end]
         source = layout if name == "rxMacHeaderLen" else lower
         if re.search(rf"proc {name}\*?\(", source):
             procedures += procedure(source, name)
@@ -411,7 +424,7 @@ def admission_source(checks=""):
 
 
 def run_admission(mode, tmp_path, checks):
-    compile_and_run(tmp_path, mode, admission_source(checks))
+    compile_and_run(tmp_path, mode, RX_RING_CONFIG_IMPORT + admission_source(checks))
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])

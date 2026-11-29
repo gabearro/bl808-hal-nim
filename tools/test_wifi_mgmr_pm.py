@@ -29,6 +29,7 @@ var
   registrationCalls: int
   criticalDepth: int
 proc mgmrPmProcessOne(): bool
+proc vendorNotifyWork() = discard
 proc osEnterCritical(): uint32 =
   inc criticalDepth
   criticalDepth.uint32
@@ -115,18 +116,15 @@ doAssert mgmrPmCount == 0 and criticalDepth == 0
 def test_disconnect_posts_stop_and_defers_ps_off(tmp_path: Path, mode: str) -> None:
     callbacks = CALLBACKS.read_text()
     callback = "".join(procedure(callbacks, name) for name in
-                       ("publishStationResult", "connectCb", "disconnectCb"))
-    layout = "\n".join((LAYOUT / name).read_text() for name in ("mgmr_state.nim", "events.nim"))
+                       ("connectCb", "disconnectCb"))
+    status = (CALLBACKS.parents[1] / "backend_runtime_parts/connection_status.nim").read_text()
+    layout = (LAYOUT / "events.nim").read_text()
     run_program(tmp_path, mode, source() + layout + r'''
 var
   disconnectDone, connectDone, lastStatusCode, lastReasonCode: int32
-  manager: array[(MgmrStatInfoOff + 4).int, uint8]
-proc mgmrRaw(): pointer = addr manager[0]
 proc ptrAt(p: pointer; offset: uint): pointer = cast[pointer](cast[uint](p) + offset)
 proc loadU16(p: pointer; offset: uint): uint16 = cast[ptr uint16](ptrAt(p, offset))[]
-proc storeU16(p: pointer; offset: uint; value: uint16) =
-  cast[ptr uint16](ptrAt(p, offset))[] = value
-''' + callback + r'''
+''' + callback + status + r'''
 doAssert bl_pm_init() == 0
 doAssert wifi_mgmr_pm_ops_register() == 0
 wifiStarted = true
@@ -139,10 +137,11 @@ var indication = [7'u16, 42'u16]
 disconnectCb(nil, addr indication[0])
 doAssert disconnectDone == 1 and connectDone == -1
 doAssert lastStatusCode == 7 and lastReasonCode == 42
-let info = ptrAt(mgmrRaw(), MgmrStatInfoOff)
-doAssert loadU16(info, StatStatusOff) == 7 and loadU16(info, StatReasonOff) == 42
+doAssert bl808_wifi_backend_last_status() == 7
+doAssert bl808_wifi_backend_last_reason() == 42
 connectCb(nil, addr connected[0])
-doAssert loadU16(info, StatStatusOff) == 0 and loadU16(info, StatReasonOff) == 0
+doAssert bl808_wifi_backend_last_status() == 0
+doAssert bl808_wifi_backend_last_reason() == 0
 doAssert pmState == pmStop and mgmrPmCount == 1
 doAssert sentModes == @[2.cint]
 doAssert mgmrPmProcessOne() and sentModes == @[2.cint, 0.cint]

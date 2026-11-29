@@ -1004,6 +1004,9 @@ MUTATIONS = {
 
 def program(case: str, mutation: str | None = None) -> str:
     code = program_source()
+    # The AP fixture rejects fallible allocation. Cleanup uses the model below.
+    code = code.replace(procedure(code, "ke_msg_try_alloc"),
+                        "proc ke_msg_try_alloc(id: uint16; dst, src: uint8; n: uint32): pointer\n")
     code = code.replace("proc txlResetting(): bool = false",
                         "proc txlResetting(): bool = txResetInProgress")
     code = code.replace(procedure(code, "chan_ctxt_unlink"), "")

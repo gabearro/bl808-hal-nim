@@ -6,18 +6,25 @@ from pathlib import Path
 
 import pytest
 
+from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
 from test_wifi_rf_power_replay import RF, object_type
 
 
 TABLES = RF.with_name("rf_bl808_phy_tables.nim")
+CODEC = RF.with_name("rf_phy_image.nim")
 # SHA-256 of the copied little-endian words from agcmem.o and ldpcmem.o
 # in demo Git blob a9935b475d2198000ae7b67d141f00767176a81a.
 AGC_SHA = "34ab30c0f549d98a6de298d5b78cd9debedd1dbde183209e947815709e797446"
 LDPC_SHA = "9ee8a06c193ec53d7c81f55b983f43e2c9495d91abb6e2370742c1e17adb951b"
 
 
-def harness() -> str:
+def legacy_image(core: str) -> str:
+    return core[core.index("const WifiAgcImage:"):core.index("    include rf_phy_image")].rsplit(
+        "  when defined(bl808WifiNativeWlanCalibration):", 1)[0]
+
+
+def harness(packed: bool) -> str:
     core = RF.read_text()
     code = "".join(object_type(core, name) for name in
                    ("WifiModemBlock", "BbaAgcBlock", "WifiAgcMemoryRam"))
@@ -27,7 +34,7 @@ def harness() -> str:
     for name in ("wifiModemRegs", "bbaAgcRegs", "wifiAgcMemoryRegs"):
         start = core.index(f"template {name}()")
         code += core[start:core.index("\n\n", start)] + "\n"
-    return code + r'''
+    code += r'''
 import std/strutils
 var output: File
 var gateReads, muxReads: int
@@ -49,7 +56,10 @@ proc volatileLoad(p: ptr uint32): uint32 =
 proc volatileStore(p: ptr uint32; value: uint32) = record('W', cast[uint](p), value)
 proc updateReg32(p: ptr uint32; keep, bits: uint32) =
   volatileStore(p, (volatileLoad(p) and keep) or bits)
-''' + f'include "{TABLES}"\n'
+'''
+    if packed:
+        code += legacy_image(core) + f'include "{CODEC}"\n'
+    return code + f'include "{TABLES}"\n'
 
 
 def check_ram(events, base, count, digest):
@@ -61,9 +71,10 @@ def check_ram(events, base, count, digest):
 
 
 @pytest.mark.parametrize("mode", ["checked", "firmware"])
-def test_native_phy_table_writes(tmp_path: Path, mode: str) -> None:
+@pytest.mark.parametrize("packed", [False, True])
+def test_native_phy_table_writes(tmp_path: Path, mode: str, packed: bool) -> None:
     trace = tmp_path / "table.trace"
-    run_program(tmp_path, mode, harness() + f'output = open("{trace}", fmWrite)\n' + '''
+    run_program(tmp_path, mode, harness(packed) + f'output = open("{trace}", fmWrite)\n' + '''
 programBl808PhyAgcTable()
 output.writeLine("LDPC")
 programBl808PhyLdpcTable()
@@ -89,3 +100,44 @@ output.close()
         ("R", 0x24C00824, 0xFBA5210D), ("W", 0x24C00824, 0xF8A5210D),
     ]
     check_ram(ldpc[5:], 0x24C09000, 190, LDPC_SHA)
+
+
+@pytest.mark.parametrize("mode", ["checked", "firmware"])
+@pytest.mark.parametrize("profile", ["compact", "mutable", "packed"])
+def test_legacy_agc_writes_full_image_in_order(tmp_path: Path, mode: str, profile: str) -> None:
+    core = RF.read_text()
+    image = legacy_image(core)
+    fixture = r'''
+const WifiAgcMemoryWords = 512
+type AgcRam = object
+  memoryWords: array[WifiAgcMemoryWords, uint32]
+var ram: AgcRam
+var writeIndex: int
+var nimFwDbgPhyInitPhase, nimFwDbgPhyAgcCopyCount, nimFwDbgPhyWifiLdpcAbsent,
+    nimFwDbgPhyAgcSourceFirst, nimFwDbgPhyAgcSourceLast,
+    nimFwDbgPhyAgcDestFirst, nimFwDbgPhyAgcDestLast: uint32
+proc wifiAgcMemoryRegs(): ptr AgcRam = addr ram
+proc volatileStore(p: ptr uint32; value: uint32) =
+  doAssert writeIndex < WifiAgcMemoryWords
+  doAssert p == addr ram.memoryWords[writeIndex]
+  doAssert value == agcmem[writeIndex]
+  p[] = value
+  inc writeIndex
+proc volatileLoad(p: ptr uint32): uint32 = p[]
+proc nimFwAgcAfterCopyProbe() =
+  doAssert writeIndex == WifiAgcMemoryWords
+'''
+    checks = r'''
+for word in ram.memoryWords.mitems: word = high(uint32)
+when defined(bl808WifiMutableAgc):
+  agcmem[400] = 0x10203040
+copyAgcMemory()
+doAssert writeIndex == WifiAgcMemoryWords
+doAssert nimFwDbgPhyAgcSourceFirst == nimFwDbgPhyAgcDestFirst
+doAssert nimFwDbgPhyAgcSourceLast == nimFwDbgPhyAgcDestLast
+'''
+    if profile == "packed":
+        fixture += f'include "{CODEC}"\n'
+    defines = ("bl808WifiMutableAgc",) if profile == "mutable" else ()
+    run_program(tmp_path, mode, image + fixture + procedure(core, "copyAgcMemory") + checks,
+                defines=defines)

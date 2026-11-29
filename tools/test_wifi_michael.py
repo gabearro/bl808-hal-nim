@@ -220,29 +220,36 @@ def test_wifi_rx_mic_crosses_payload_boundaries(tmp_path: Path) -> None:
     if nim is None:
         pytest.skip("nim is not installed")
     rx = (ROOT / "src/bl808/wifi/fw/rx_upper.nim").read_text()
-    read_mic = rx.split("# 3. Read received MIC", 1)[1].split(
+    read_mic = rx.split("# 3. Read the received MIC", 1)[1].split(
         "# 4. Compare computed MIC", 1
     )[0]
     # Restore the comment prefix removed by the split, then dedent the real body.
-    read_mic = textwrap.dedent("          # 3. Read received MIC" + read_mic)
+    read_mic = textwrap.dedent("          # 3. Read the received MIC" + read_mic)
     layouts = (ROOT / "src/bl808/wifi/fw/layout_types.nim").read_text()
     chain = "  RxFrameBufferChainView" + layouts.split("  RxFrameBufferChainView", 1)[1].split(
         "  RxDmaProgressDescView", 1
     )[0]
-    words = "  RxMicWordsView" + layouts.split("  RxMicWordsView", 1)[1].split(
-        "  VifKeyPointersView", 1
-    )[0]
+    chain = chain.replace("{.wifiWordLayout.}", "{.packed.}")
     prelude = r"""
 const MAX_DMA_SEG = 1736
+type RxSwDescView = object
+  bufferChain: pointer
+  mpduLengthBytes: uint16
 var missingChainErrors = 0
 template rxFrameBufferChainAt(p: pointer): ptr RxFrameBufferChainView =
   cast[ptr RxFrameBufferChainView](p)
-template rxMicWordsAt(p: uint): ptr RxMicWordsView = cast[ptr RxMicWordsView](p)
+template rxFrameCursor(p: pointer; offset: uint): pointer =
+  cast[pointer](cast[uint](p) + offset)
+proc c_memcpy(dst, src: pointer; count: csize_t): pointer =
+  copyMem(dst, src, count.int)
+  dst
 proc assert_rec(file, message: cstring; line: cint) =
   doAssert line == 852
   inc missingChainErrors
+""" + procedure(rx, "rxuCopyFrameBytes") + r"""
 proc readMic(chain: pointer; frameSize: uint16; received: var array[2, uint32]): bool =
-  let swdesc = (bufferChain: chain)
+  var header = RxSwDescView(bufferChain: chain, mpduLengthBytes: frameSize)
+  let swdesc = addr header
   template doReturn() = return false
 """
     checks = r"""
@@ -289,7 +296,7 @@ doAssert not readMic(nil, 32, received)
 doAssert missingChainErrors == errorsBeforeShortFrame + 1
 """
     source = tmp_path / "wifi_rx_mic_segments.nim"
-    source.write_text("type\n" + chain + words + prelude + textwrap.indent(read_mic, "  ") + checks)
+    source.write_text("type\n" + chain + prelude + textwrap.indent(read_mic, "  ") + checks)
     run = subprocess.run(
         [nim, "c", "-r", "--skipParentCfg:on", "--skipProjCfg:on", "--skipUserCfg:on",
          "--checks:on", f"--nimcache:{tmp_path / 'nimcache'}",

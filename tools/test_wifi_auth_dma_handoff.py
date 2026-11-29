@@ -18,6 +18,7 @@ import re
 
 import pytest
 
+from test_wifi_auth_frames import layouts
 from test_wifi_disconnect_tx import FW, ROOT, procedure
 from test_wifi_message_allocation import run_program
 from test_wifi_tx_backup import PLATFORM
@@ -29,12 +30,12 @@ ORACLE_SHA256 = "6458808ea976de70c0d9f218645efe61ba6e56c9d33fca697abb36a41efe91e
 def host_platform() -> str:
     # Keep the shared backup fixture's host-width links and MMIO doubles,
     # but use the real packed 52-byte layout for the DMA policy snapshot.
-    layout = (FW / "layout_types.nim").read_text()
-    start = layout.index("  HostTxRateTemplateView {.packed.}")
-    end = layout.index("  TxBufferControlView {.packed.}", start)
+    layout = layouts("HostTxRateTemplateView").removeprefix("type\n")
     platform = (PLATFORM[:PLATFORM.index("  HostTxRateTemplateView = object")]
-                + layout[start:end] + PLATFORM[PLATFORM.index("  HostTxLinkDescView = object"):])
+                + layout + PLATFORM[PLATFORM.index("  HostTxLinkDescView = object"):])
     return platform.replace(procedure(platform, "txSecurityCurrent"), "", 1).replace(
+        "proc nimFwTrace2U32(s: string;", "proc nimFwTrace2U32(s: cstring;",
+    ).replace(
         "  Vif = object", """  ChannelContext = object
     status, contextIndexOrMarker, altIdx: uint8
   Vif = object
@@ -62,6 +63,9 @@ proc txlStationAdmits(d: ptr HostTxDescView): bool = d == (addr descs[0])
 proc txlFramePreparationCurrent(d: ptr HostTxDescView; id: int; token: uint32): bool =
   txlFrameLeaseMatches(d, token) and txlSessionCurrent(id, d)
 proc txl_cntrl_tx_check(p: pointer): bool = p == (addr vifs[0])
+proc txl_cntrl_push_int_force(p: pointer; ac: uint8): uint8 =
+  doAssert false, "unexpected forced submission"
+  0
 proc chan_is_on_channel(p: pointer): bool = p == (addr vifs[0])
 proc apm_tx_int_ps_check(p: pointer): bool = p == (addr descs[0])
 proc staInfoForIdx(idx: uint8): auto = addr peer

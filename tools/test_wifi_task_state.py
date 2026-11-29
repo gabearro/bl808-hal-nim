@@ -34,13 +34,14 @@ const
   KeMsgSaved = 2.cint
 var
   keTaskDescs: array[10, KeTaskDesc]
+  keTasksReady: bool
   keMsgQueueSent, keMsgQueueSaved: CoList
   rx: RxEnv
   assertions, reschedules, handled, tableReads, frees, eventUpdates: int
   interrupts = true
   rxEvents: uint32
   active: bool
-  onAssert: proc()
+  onAssert: proc() {.raises: [].}
   message: KeMsgHdr
   handlerResult: cint
   mm_state_handler: array[4, KeMsgHandlerDesc]
@@ -51,6 +52,9 @@ var
 proc assert_err(condition, file: cstring; line: cint) =
   inc assertions
   if onAssert != nil: onAssert()
+proc keTaskDescriptor(task: uint8): ptr KeTaskDesc =
+  if keTasksReady: addr keTaskDescs[task]
+  else: nil
 proc rxlCntrlEnvView(): ptr RxEnv = addr rx
 proc ke_evt_set(bits: uint32) = rxEvents = rxEvents or bits
 proc ke_reschedule_saved_messages(task: uint8): bool =
@@ -111,7 +115,8 @@ def source() -> str:
     code = (FW.parent / "fw_messages/tasks.nim").read_text()
     code += "\ntype\n" + "".join(declarations) + PLATFORM
     code += dispatch[:dispatch.index("# --- KE task dispatch table types ---")]
-    code += dispatch[dispatch.index("proc configureKeTaskDesc("):]
+    table = dispatch[dispatch.index("# The descriptor records match"):]
+    code += table.replace("proc keTaskDescriptor(", "proc compiledKeTaskDescriptor(")
     code += procedure((FW / "task_init_main.nim").read_text(), "ke_task_init")
     kernel = (FW / "kernel_mac_channel.nim").read_text()
     for name in ("ke_task_local", "ke_state_set", "ke_state_get", "ke_task_schedule"):
@@ -120,7 +125,9 @@ def source() -> str:
 proc setup() =
   keTaskDescs = default(typeof(keTaskDescs))
   ke_task_init()
-  for desc in keTaskDescs.mitems:
+  # Copy the real descriptors so corrupt metadata can be injected safely.
+  for index, desc in keTaskDescs.mpairs:
+    desc = compiledKeTaskDescriptor(index.uint8)[]
     if desc.statePtr != nil: desc.statePtr[] = 0
   assertions = 0
   reschedules = 0
@@ -151,6 +158,7 @@ proc enqueue(task: uint8) =
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 def test_descriptor_counts_and_valid_states(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, source() + r'''
+doAssert compiledKeTaskDescriptor(TASK_MM) == nil
 setup()
 let expected = [4'u16, 4, 3, 2, 11, 3, 5, 0, 1, 0]
 for task, count in expected:

@@ -86,6 +86,7 @@ const
     ):
         if f"  {name}:" in rf:
             code += array_constant(rf, name)
+    code += RF.with_name("rf_bl808_channel_tables.nim").read_text()
     code += r'''
 var
   bl808RfPriXtal24mFlag, bl808RfPriXtal26mFlag, bl808RfPriXtal32mFlag: uint8
@@ -303,6 +304,8 @@ for row in 0 ..< 6:
   rfCalibDataGlobal = addr calibration[0]
   rf70.channelCalStatusB4 = 0
   for channel in 0 ..< 21:
+    doAssert rfPriChannelDivValue(channel) == VendorDiv[row][channel]
+    doAssert rfPriChannelCntValue(channel) == VendorCnt[row][channel]
     rf70.sdmDivC4 = randomWord()
     let high = rf70.sdmDivC4 and 0xC0000000'u32
     rfPriConfigChannelForCal(channel)

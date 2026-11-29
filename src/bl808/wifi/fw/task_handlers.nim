@@ -1,21 +1,6 @@
 var meConfigInProgress: bool
 var meControlEpoch: uint32
 
-proc meControlMessageMatches(node: ptr CoListHdr, payload: pointer): bool {.cdecl.} =
-  keMsgPayload(cast[ptr KeMsgHdr](node)) == payload
-
-proc meCancelQueuedPayload(payload: pointer) =
-  if payload == nil:
-    return
-  for queue in [addr keMsgQueueSent, addr keMsgQueueSaved]:
-    let saved = irqSave()
-    let node = ke_queue_extract(queue, meControlMessageMatches, payload)
-    irqRestore(saved)
-    if node != nil:
-      ke_msg_free(node)
-      # A free callback may reuse this address in the other queue.
-      return
-
 proc meControlReset() =
   inc meControlEpoch
   meConfigInProgress = false
@@ -25,16 +10,17 @@ proc meControlReset() =
   meControlCommand = nil
   meControlReply = nil
   meControlReplyReady = false
-  if reply != nil and apmStartReply == reply:
-    apmStartReply = nil
-    apmStartReplyPublished = false
+  when not defined(bl808WifiStationOnly):
+    if reply != nil and apmStartReply == reply:
+      apmStartReply = nil
+      apmStartReplyPublished = false
   meEnvView().requesterId = TASK_NONE
   if command != nil and command == psOwn.request:
     psCancel()
   else:
-    meCancelQueuedPayload(command)
+    keCancelQueuedPayload(command)
   if ready:
-    meCancelQueuedPayload(reply)
+    keCancelQueuedPayload(reply)
   elif reply != nil:
     ke_msg_free(keMsgHdrFromPayload(reply))
 
@@ -204,6 +190,15 @@ proc mm_version_req_handler*(param: pointer): cint {.exportc, cdecl.} =
   ke_msg_send(cfm)
   return KeMsgConsumed
 
+static:
+  doAssert MM_REMOVE_IF_CFM == MM_REMOVE_IF_REQ + 1
+  doAssert MM_SET_BEACON_INT_CFM == MM_SET_BEACON_INT_REQ + 1
+  doAssert MM_SET_BASIC_RATES_CFM == MM_SET_BASIC_RATES_REQ + 1
+  doAssert MM_SET_BSSID_CFM == MM_SET_BSSID_REQ + 1
+  doAssert MM_SET_EDCA_CFM == MM_SET_EDCA_REQ + 1
+  doAssert MM_SET_VIF_STATE_CFM == MM_SET_VIF_STATE_REQ + 1
+  doAssert MM_CHAN_CTXT_UPDATE_CFM == MM_CHAN_CTXT_UPDATE_REQ + 1
+
 proc mm_hw_config_handler*(param: pointer): cint {.exportc, cdecl.} =
   ## Handle HW configuration messages (1276 bytes / 399 instrs in blob).
   ## Blob ABI: a0=msgId, a1=msgBody, a2=srcId, a3=destId.
@@ -226,8 +221,9 @@ proc mm_hw_config_handler*(param: pointer): cint {.exportc, cdecl.} =
   if msgId == MM_REMOVE_IF_REQ:
     if hdr.paramLen < sizeof(MmRemoveIfReqPayload).uint32:
       return KeMsgConsumed
-    if not apmPrepareVifRemoval(cast[ptr MmRemoveIfReqPayload](param).vifIdx):
-      return KeMsgSaved
+    when not defined(bl808WifiStationOnly):
+      if not apmPrepareVifRemoval(cast[ptr MmRemoveIfReqPayload](param).vifIdx):
+        return KeMsgSaved
 
   let mm = mmEnvView()
 
@@ -259,10 +255,9 @@ proc mm_hw_config_handler*(param: pointer): cint {.exportc, cdecl.} =
     assert_err("blmac_current_state_getf() == HW_IDLE", "module", 1527)
     return KeMsgSaved
 
-  # Blob tail-merges all ke_msg_send_basic error/ack paths into a
-  # single shared call site. Collect the CFM msg ID here; branches
-  # that need basic-send set it, then fall through to one tail call.
-  var cfmBasicId: uint16 = 0
+  # Every basic confirmation here is the request ID plus one. Keep the
+  # shared send site while branches decide whether a reply is due.
+  var sendBasicCfm = false
   # Also share the non-basic ke_msg_send (add-if / set-channel) via
   # a cfmPtr — blob has one ke_msg_send site for these.
   var cfmPtr: pointer = nil
@@ -290,7 +285,7 @@ proc mm_hw_config_handler*(param: pointer): cint {.exportc, cdecl.} =
     let vifMgmt = vifMgmtEnvView()
     if vifMgmt.activeList.first == nil:
       hal_machw_monitor_mode(true)
-    cfmBasicId = MM_REMOVE_IF_CFM
+    sendBasicCfm = true
 
   of 14:  # MM_SET_CHANNEL_REQ -> phy_set_channel + send CFM
     let req = cast[ptr MmSetChannelReqPayload](msgBody)
@@ -320,7 +315,7 @@ proc mm_hw_config_handler*(param: pointer): cint {.exportc, cdecl.} =
       let staIdx = vif.staIdx
       if staIdx < STA_INFO_TAB_ENTRIES.uint8:
         staInfoForIdx(staIdx).initialRateConfig = bcnInt.uint32 shl 10
-    cfmBasicId = MM_SET_BEACON_INT_CFM
+    sendBasicCfm = true
 
   of 18:  # MM_SET_BASIC_RATES_REQ -> write basic rate bitmap to HW
     let req = cast[ptr MmSetBasicRatesReqPayload](msgBody)
@@ -329,7 +324,7 @@ proc mm_hw_config_handler*(param: pointer): cint {.exportc, cdecl.} =
       let chanBand = chanCtxtAt(chanCtxPtr).channel.band
       if chanBand == req.band:
         regWrite(MACHW_BASE + 0x0DC'u, 496'u32)  # basic rate bitmap
-    cfmBasicId = MM_SET_BASIC_RATES_CFM
+    sendBasicCfm = true
 
   of 20:  # MM_SET_BSSID_REQ -> copy BSSID to VIF + MAC HW
     let req = cast[ptr MmSetBssidReqPayload](msgBody)
@@ -355,13 +350,14 @@ proc mm_hw_config_handler*(param: pointer): cint {.exportc, cdecl.} =
       when defined(bl808WifiConnectTrace):
         nimFwConnectTrace2U32("[WIFI-CT] set_bssid_hw ", bssidLo, bssidHi)
         nimFwConnectTraceHw("[WIFI-CT] hw_own ")
-    cfmBasicId = MM_SET_BSSID_CFM
+    sendBasicCfm = true
 
   of 22:  # MM_SET_EDCA_REQ -> write EDCA params + ps_uapsd_set
     if edcaRefresh:
       let saved = irqSave()
       if mmEdcaRefreshCurrent():
-        mmProgramEdca(vifChannelForIdx(mmEdcaRefresh.vif))
+        let vif = vifChannelForIdx(mmEdcaRefresh.vif)
+        mmProgramEdca(vif, vif.vifType)
       irqRestore(saved)
     else:
       let req = cast[ptr MmSetEdcaReqPayload](msgBody)
@@ -381,7 +377,7 @@ proc mm_hw_config_handler*(param: pointer): cint {.exportc, cdecl.} =
         if vif.vifType == VIF_TYPE_STA:
           ps_uapsd_set(cast[pointer](vifU), hwQueue, req.uapsdAc.uint32)
       # An out-of-range queue or VIF changes nothing but is still answered.
-      cfmBasicId = MM_SET_EDCA_CFM
+      sendBasicCfm = true
 
   of 24:  # MM_SET_VIF_STATE_REQ -> full VIF state transition
     let req = cast[ptr MmSetVifStateReqPayload](msgBody)
@@ -399,8 +395,9 @@ proc mm_hw_config_handler*(param: pointer): cint {.exportc, cdecl.} =
       defer: irqRestore(saved)
       if vif.vifType == VIF_TYPE_STA:
         if ke_task_sm_activating(): inc nimFwDbgSetVifStateAct
-        for timer in [addr vif.tbttTimer, addr vif.keepAliveTimer, addr vif.securityTimer]:
-          mmTimerClearLocked(timer, saved)
+        mmTimerClearLocked(addr vif.tbttTimer, saved)
+        mmTimerClearLocked(addr vif.keepAliveTimer, saved)
+        mmTimerClearLocked(addr vif.securityTimer, saved)
       vif.state = 0
     elif apFlag == VIF_TYPE_STA:
       let activating = ke_task_sm_activating()
@@ -444,26 +441,16 @@ proc mm_hw_config_handler*(param: pointer): cint {.exportc, cdecl.} =
     if runCommonVifStateUpdate:
       if newState != 0: vif.state = newState
       if newState != 0 and mmEdcaOwner() == vif:
-        # Write EDCA params from VIF to MAC HW
-        if apFlag in [VIF_TYPE_STA, VIF_TYPE_AP]:
-          # STA BSS setup saves the negotiated WMM word for each queue.
-          for ac in 0'u ..< 4'u:
-            let edcaVal = vif.edcaRegs[ac.int]
-            regWrite(MACHW_BASE + 0x200'u + ac * 4, edcaVal)
-        else:  # Other interface types retain the SDK's common EDCA word.
-          let voEdca = vif.edcaRegs[3]
-          for ac in 0'u ..< 4'u:
-            regWrite(MACHW_BASE + 0x200'u + ac * 4, voEdca)
-        mm_env_max_ampdu_duration_set(0)
+        mmProgramEdca(vif, apFlag)
       elif newState == 0:
         mmReplayEdca()
-      cfmBasicId = MM_SET_VIF_STATE_CFM
+      sendBasicCfm = true
 
   of 41:  # MM_CHAN_CTXT_UPDATE_REQ
     if chanUpdateAdmit(msgBody):
       chan_ctxt_update(msgBody)
       if chanUpdateAdmit(msgBody):
-        cfmBasicId = MM_CHAN_CTXT_UPDATE_CFM
+        sendBasicCfm = true
 
   else:
     assert_err("0", "module", 1563)
@@ -473,8 +460,8 @@ proc mm_hw_config_handler*(param: pointer): cint {.exportc, cdecl.} =
   # The request has been applied, so it is confirmed even when a pending reset
   # refuses the resume.
   discard mmConfigResumeIdle(idleEpoch, srcId)
-  if cfmBasicId != 0:
-    ke_msg_send_basic_reply(param, cfmBasicId)
+  if sendBasicCfm:
+    ke_msg_send_basic_reply(param, msgId + 1'u16)
   if cfmPtr != nil:
     ke_msg_send(cfmPtr)
   return KeMsgConsumed
@@ -952,76 +939,44 @@ proc mm_remain_on_channel_req_handler*(param: pointer): cint {.exportc, cdecl, d
     ke_msg_send(cfm)
   return KeMsgConsumed
 
-proc mm_monitor_enable_req_handler*(param: pointer): cint {.exportc, cdecl, discardable.} =
-  ## Handle monitor mode enable request (198 bytes in blob, 48 instrs).
-  ## From blob: allocates MM_MONITOR_CFM (id=71, 40 bytes). Fills payload with
-  ## debug magic values (0x11111111..0x77777777). Copies channel band from req.
-  ## Initializes PHY, sets channel to 2437MHz (channel 6), activates MAC HW,
-  ## sets cfm[0]=0 (success), sends cfm.
+proc mmMonitorRequest(param: pointer; enable: bool): cint {.noinline.} =
   if param == nil: return KeMsgConsumed
   let request = keMsgHdrFromPayload(param)
   if request.paramLen < MmMonitorReqPayloadSize: return KeMsgConsumed
   let channel = mmMonitorReqView(param).channel
+  let cfmId = if enable: MM_MONITOR_CFM else: MM_MONITOR_CHANNEL_CFM
   let cfm = cast[ptr MmMonitorCfmPayload](
-    ke_msg_alloc(MM_MONITOR_CFM, request.srcId, request.destId,
-                 MmMonitorCfmPayloadSize))
-  if cfm != nil:
-    cfm.status = 1'u32
-    cfm.debugReserved = 0'u32
-    cfm.debug1 = 0x11111111'u32
-    cfm.debug2 = 0x22222222'u32
-    cfm.debug3 = 0x33333333'u32
-    cfm.debug4 = 0x44444444'u32
-    cfm.debug5 = 0x55555555'u32
-    cfm.debug6 = 0x66666666'u32
-    cfm.debug7 = 0x77777777'u32
-    # Copy channel band from request
-    cfm.channel = channel
-    # Initialize PHY with zeroed config buffer, then set channel
+    ke_msg_alloc(cfmId, request.srcId, request.destId, MmMonitorCfmPayloadSize))
+  if cfm == nil: return KeMsgConsumed
+  cfm.status = 1'u32
+  cfm.debugReserved = 0'u32
+  cfm.debug1 = 0x11111111'u32
+  cfm.debug2 = 0x22222222'u32
+  cfm.debug3 = 0x33333333'u32
+  cfm.debug4 = 0x44444444'u32
+  cfm.debug5 = 0x55555555'u32
+  cfm.debug6 = 0x66666666'u32
+  cfm.debug7 = 0x77777777'u32
+  cfm.channel = channel
+  if enable:
     var phyCfg: array[64, uint8]
     discard c_memset(addr phyCfg[0], 0, 64.csize_t)
     phyCfg[0] = 0
     phy_init(addr phyCfg[0])
     phySetChannel(0, 0, 2437, 2437, 0, 0)
     mm_active()
-    # Mark success and send
-    cfm.status = 0'u32
-    ke_msg_send(cfm)
-  return 0
+  else:
+    let frequency = uint16(channel and 0xFFFF'u32)
+    phySetChannel(0, 0, frequency, frequency, 0, 0)
+  cfm.status = 0'u32
+  ke_msg_send(cfm)
+  KeMsgConsumed
+
+proc mm_monitor_enable_req_handler*(param: pointer): cint {.exportc, cdecl, discardable.} =
+  mmMonitorRequest(param, true)
 
 proc mm_monitor_channel_req_handler*(param: pointer): cint {.exportc, cdecl, discardable.} =
-  ## Handle monitor channel request (162 bytes in blob, ~42 instrs).
-  ## From blob (mm_task.o): Nearly identical to mm_monitor_enable_req_handler.
-  ## Allocs MM_MONITOR_CHANNEL_CFM (id=73, 40 bytes). Fills payload with
-  ## debug magic values (0x11111111..0x77777777). Reads channel freq from
-  ## req as a word, stores to cfm[4]. Calls phy_set_channel with the freq.
-  ## Sets cfm[0]=0 (success), sends cfm.
-  if param == nil: return KeMsgConsumed
-  let request = keMsgHdrFromPayload(param)
-  if request.paramLen < MmMonitorReqPayloadSize: return KeMsgConsumed
-  let channel = mmMonitorReqView(param).channel
-  let cfm = cast[ptr MmMonitorCfmPayload](
-    ke_msg_alloc(MM_MONITOR_CHANNEL_CFM, request.srcId, request.destId,
-                 MmMonitorCfmPayloadSize))
-  if cfm != nil:
-    cfm.status = 1'u32
-    cfm.debugReserved = 0'u32
-    cfm.debug1 = 0x11111111'u32
-    cfm.debug2 = 0x22222222'u32
-    cfm.debug3 = 0x33333333'u32
-    cfm.debug4 = 0x44444444'u32
-    cfm.debug5 = 0x55555555'u32
-    cfm.debug6 = 0x66666666'u32
-    cfm.debug7 = 0x77777777'u32
-    # Read channel info from request and store
-    let chanFreq = uint16(channel and 0xFFFF'u32)
-    cfm.channel = channel
-    # Set channel
-    phySetChannel(0, 0, chanFreq, chanFreq, 0, 0)
-    # Mark success and send
-    cfm.status = 0'u32
-    ke_msg_send(cfm)
-  return 0
+  mmMonitorRequest(param, false)
 
 proc scanChannelRxFilterBits*(passiveFlag: uint8): uint32 {.inline.} =
   if (passiveFlag and 1) == 0:
@@ -1053,14 +1008,15 @@ proc mm_scan_channel_start_ind_handler*(param: pointer): cint {.exportc, cdecl.}
   nimFwDbgScanStartRxCtrl = regRead(MACHW_RX_CNTRL_REG)
   nimFwDbgScanStartIrqRaw = regRead(MACHW_INTC_STATUS_RAW)
   nimFwDbgScanStartGenRaw = regRead(MACHW_INTC_GEN_RAW)
-  snapshotPhyChannel(nimFwDbgScanStartPhyRaw)
+  when not defined(bl808m0) or defined(bl808WifiPacketSnapshots):
+    snapshotPhyChannel(nimFwDbgScanStartPhyRaw)
   rfPhyTraceCheckpoint(0x50'u32)
   let stopped = scan_env.abortFlag != 0
   if not stopped and (passiveFlag and 1) == 0:
     # Active scan: probe now and again half way through the dwell. The
     # channel timer ends the dwell independently of this optional repeat.
     if scan_probe_req_tx() != 0:
-      let logFn = cast[proc(format: cstring) {.cdecl, varargs.}](blOpsFunc(4))
+      let logFn = cast[proc(format: cstring) {.cdecl, varargs, raises: [].}](blOpsFunc(4))
       if logFn != nil:
         logFn("scan_probe_req_tx f\r\n")
     let delay = scan_get_scan_duration() shr 1
@@ -1099,7 +1055,8 @@ proc mm_scan_channel_end_ind_handler*(param: pointer): cint {.exportc, cdecl.} =
   nimFwDbgScanEndRxCtrl = regRead(MACHW_RX_CNTRL_REG)
   nimFwDbgScanEndIrqRaw = regRead(MACHW_INTC_STATUS_RAW)
   nimFwDbgScanEndGenRaw = regRead(MACHW_INTC_GEN_RAW)
-  snapshotPhyChannel(nimFwDbgScanEndPhyRaw)
+  when not defined(bl808m0) or defined(bl808WifiPacketSnapshots):
+    snapshotPhyChannel(nimFwDbgScanEndPhyRaw)
   rfPhyTraceCheckpoint(0x51'u32)
   when defined(bl808WifiDiagWarmScan): inc nimFwDbgWarmScan.end_handled
   let chanIdx = advanceScanChannelIndex()
@@ -1314,7 +1271,7 @@ proc scan_probe_req_handler*(param: pointer): cint {.exportc, cdecl.} =
   if not scanCurrent(param, ScanChannelRunningState):
     return KeMsgConsumed
   if scan_probe_req_tx() != 0:
-    let logFn = cast[proc(format: cstring) {.cdecl, varargs.}](blOpsFunc(4))
+    let logFn = cast[proc(format: cstring) {.cdecl, varargs, raises: [].}](blOpsFunc(4))
     if logFn != nil:
       logFn("scan_probe_req_tx failed!\r\n")
   return KeMsgConsumed
@@ -1772,10 +1729,15 @@ proc sm_connect_req_handler*(param: pointer): cint {.exportc, cdecl.} =
     confirm(8'u8)
     return KeMsgConsumed
 
+  proc connectPublicationCurrent(index: uint8; generation: uint32;
+                                 interfaceEntry: typeof(vif); interfaceType, state: uint8;
+                                 manager: typeof(sm); request, reply: pointer): bool {.noinline.} =
+    rxVifEpochs[index] == generation and interfaceEntry.vifType == interfaceType and
+      interfaceEntry.state == state and manager.connectInfo == request and
+      manager.connectIndMsg == reply and ke_state_get(TASK_SM) == SmIdleState
   template current(): bool =
-    rxVifEpochs[vifIdx] == epoch and vif.vifType == vifType and
-      vif.state == vifState and sm.connectInfo == param and
-      sm.connectIndMsg == publishedIndication and ke_state_get(TASK_SM) == SmIdleState
+    connectPublicationCurrent(vifIdx, epoch, vif, vifType, vifState, sm,
+                              param, publishedIndication)
   sm_connection_tlv_set()
   if not current():
     confirm(8'u8)
@@ -2049,7 +2011,6 @@ proc apm_start_req_handler*(param: pointer): cint {.exportc, cdecl, discardable.
     ke_msg_alloc(APM_START_CFM, header.srcId, header.destId, ApmStartCfmPayloadSize))
   if cfm == nil:
     return KeMsgConsumed
-  cfm[] = default(ApmStartCfmPayload)
   cfm.vifIdx = 0xFF
   var status = 1'u8
   var entered = false
@@ -2249,9 +2210,7 @@ proc apm_start_req_handler*(param: pointer): cint {.exportc, cdecl, discardable.
   if entered:
     apm.connectInfo = nil
     apmStartConfirmation = nil
-    apm.embeddedEnabled = 0
-    apm.cryptoType = 0
-    apm.securityIe = default(typeof(apm.securityIe))
+    apmClearSecurityFields(apm)
     apmFreeStartBuffers()
     apmStartSideEffects = false
     if channelAdded:
@@ -2259,8 +2218,7 @@ proc apm_start_req_handler*(param: pointer): cint {.exportc, cdecl, discardable.
       else: chan_ctxt_del(contextIndex)
     let context = apm.hostapdCtx
     apm.hostapdCtx = nil
-    if context != nil and wpa_cbs != nil and wpaCallbacks().apStopped != nil:
-      discard cast[proc(p: pointer): bool {.cdecl.}](wpaCallbacks().apStopped)(context)
+    apmNotifySecurityStopped(context)
     ke_state_set(TASK_APM, ApmIdleState)
   cfm.status = status
   ke_msg_send(cfm)
@@ -2344,7 +2302,6 @@ proc apm_sta_del_req_handler*(param: pointer): cint {.exportc, cdecl, discardabl
                  ApmStaDelCfmPayloadSize))
   if cfm == nil:
     return 0
-  cfm[] = default(ApmStaDelCfmPayload)
   cfm.status = 0xFF
   if header.paramLen < sizeof(ApmStaDelReqPayload).uint32:
     ke_msg_send(cfm)
@@ -2403,11 +2360,11 @@ proc apm_sta_delete*(staIdx: uint8, macAddr: pointer,
     return false
   sta.apmWpaContext = nil
   let logFn = getLogFunc(204)
-  let getTimeFn = cast[proc(): uint32 {.cdecl.}](blOpsFunc(200))
+  let getTimeFn = cast[proc(): uint32 {.cdecl, raises: [].}](blOpsFunc(200))
   if logFn != nil and getTimeFn != nil:
     let elapsed = getTimeFn() - sta.connectionStart
     cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](logFn)(
+              format: cstring) {.cdecl, varargs, raises: [].}](logFn)(
       2, nil, "apm.c", 583,
       "apm_sta_delete:%d, aid:%d, last seen %ld\r\n",
       staIdx.cint, sta.aid.cint, cast[int32](elapsed).clong)
@@ -2426,7 +2383,7 @@ proc apm_sta_delete*(staIdx: uint8, macAddr: pointer,
   ke_msg_send(msg1)
   true
 
-proc apmVifRunning(vifIdx: uint8): bool =
+proc apmVifRunning(vifIdx: uint8): bool {.raises: [].} =
   if vifIdx.int >= MAX_VIFS or
      ((apmPendingCancelMask or apmStoppingVifs) and (1'u8 shl vifIdx)) != 0 or
      apmStartPendingForVif(vifIdx):
@@ -2471,7 +2428,7 @@ proc apm_conf_max_sta_req_handler*(param: pointer): cint {.exportc, cdecl, disca
   apmEnvView().maxSta = maxSta
   if logFn != nil:
     cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](logFn)(
+              format: cstring) {.cdecl, varargs, raises: [].}](logFn)(
       2, nil, "apm_task.c", 447, "Adjust max_sta_supported to %u\r\n", maxSta.cuint)
   ke_msg_send_basic(APM_CONF_MAX_STA_CFM, replyDest, replySource)
   KeMsgConsumed
@@ -2568,7 +2525,11 @@ proc me_sta_add_req_handler*(param: pointer): cint {.exportc, cdecl, discardable
   let sourceId = requestHeader.srcId
   let destinationId = requestHeader.destId
   let requestLength = requestHeader.paramLen
-  let fromApm = sourceId == TASK_APM
+  when defined(bl808WifiStationOnly):
+    if sourceId == TASK_APM: return 0
+    const fromApm = false
+  else:
+    let fromApm = sourceId == TASK_APM
   let pendingSlot = if fromApm: apmPendingRequestSlot(param, true) else: -1
   if fromApm and pendingSlot < 0:
     return 0
@@ -2933,7 +2894,7 @@ proc cfg_start_req_handler*(param: pointer): cint {.exportc, cdecl, discardable.
       var decoded: uint32
       let unpacked = c_utils_tlv_bl_unpack_auto(cast[ptr uint32](addr req.data[0]),
         cast[cint](valueLength), cast[uint16](valueType), addr decoded)
-      let printFn = cast[proc(format: cstring) {.cdecl, varargs.}](blOpsFunc(4))
+      let printFn = cast[proc(format: cstring) {.cdecl, varargs, raises: [].}](blOpsFunc(4))
       if printFn != nil:
         printFn("unpack ret is %d, result is %lu\r\n", unpacked, decoded.culong)
       if unpacked == 4 and valueLength == 4:
@@ -3307,9 +3268,10 @@ proc chan_conn_less_delay_prog*() {.exportc, cdecl.} =
     try: body
     finally: discard irqSave()
   block prepare:
-    outside:
-      nimFwTrace2U32("[WIFI-NIMFW] cld_prog flags ", flags.uint32, ctxtCount.uint32)
-    if not current(): break prepare
+    when NimFwTraceEnabled:
+      outside:
+        nimFwTrace2U32("[WIFI-NIMFW] cld_prog flags ", flags.uint32, ctxtCount.uint32)
+      if not current(): break prepare
     let macTime = regRead(MACHW_TIMLO_REG)
     if not current(): break prepare
     var hasAp = false
@@ -3317,8 +3279,9 @@ proc chan_conn_less_delay_prog*() {.exportc, cdecl.} =
       outside: hasAp = vif_mgmt_get_first_ap_inf() != nil
       if not current(): break prepare
     let delay = chanConnLessDelay(flags, ctxtCount, scanChannel, hasAp)
-    outside: nimFwTrace2U32("[WIFI-NIMFW] cld_prog delay ", macTime, delay)
-    if not current(): break prepare
+    when NimFwTraceEnabled:
+      outside: nimFwTrace2U32("[WIFI-NIMFW] cld_prog delay ", macTime, delay)
+      if not current(): break prepare
     mmTimerSetLocked(chanConnLessDelayTimer(), macTime + delay, saved)
     return
 
@@ -3374,12 +3337,19 @@ proc txl_int_fake_transfer*(txDesc: pointer, queueIdx: uint32) {.exportc, cdecl.
   let desc = hostTxDescAt(txDesc)
   let link = hostTxInternalLinkNodeAt(desc.bufDesc)
   # Publication must stay callback-free, as in the vendor's 52-byte helper.
-  let isNullDataFrame =
-    link != nil and link.macHeader[0] == 0x48'u8 and link.macHeader[1] == 0x01'u8
-  let isTrackedByCallback =
-    desc.callback != nil and
-    cast[uint32](cast[uint](desc.callback)) == nimFwDbgNullFrameCbSetPtr
-  let isTrackedNullFrame = isNullDataFrame or isTrackedByCallback
+  when not defined(bl808m0) or defined(bl808WifiPacketSnapshots) or
+      defined(bl808WifiJtagDiag) or defined(bl808WifiConnectTrace) or
+      defined(bl808WifiNimFwTrace) or defined(bl808WifiScanTrace) or
+      defined(bl808WifiVerboseConnect) or defined(bl808WifiDiagTcpDmaTiming) or
+      defined(bl808WifiDiagTcpDmaShape):
+    let isNullDataFrame =
+      link != nil and link.macHeader[0] == 0x48'u8 and link.macHeader[1] == 0x01'u8
+    let isTrackedByCallback =
+      desc.callback != nil and
+      cast[uint32](cast[uint](desc.callback)) == nimFwDbgNullFrameCbSetPtr
+    let isTrackedNullFrame = isNullDataFrame or isTrackedByCallback
+  else:
+    const isTrackedNullFrame = false
   # Write fake transfer status marker at THD+72
   link.headerThd.magic = 0xCAFEFADE'u32
   # Store back-pointer to TX descriptor at THD+20
@@ -3657,12 +3627,8 @@ proc rxuMgtUpload(param: pointer; upload: uint8): uint32 =
       enabled = true
     else:
       discard
-  if enabled:
-    rxu_mpdu_upload_and_indicate(param)
-    if rxUploadCurrent(param, generation) and rxStationCurrent(param) and
-        rxMpduHeader(param) == header and rxMpduDescView(param).curDesc != nil:
-      return 1
-  0
+  if enabled: rxuRawUploadClaim(param, generation, header)
+  else: 0'u32
 
 {.emit: "__attribute__((optimize(\"crossjumping\"))) unsigned long rxu_mgt_frame_check(void*, unsigned char);".}
 proc rxuCheckBeaconParams(desc: pointer; vifIdx: uint8; length: uint16;
@@ -3694,6 +3660,9 @@ proc rxu_mgt_frame_check*(param: pointer, staIdxArg: uint8): uint32 {.exportc, c
   ##   rxu_mpdu_upload_and_indicate, assert_warn, vif_mgmt_get_first_ap_inf
   ##
   ## Returns: 1 = RX descriptor transferred to upload, 0 = caller may recycle.
+  template embeddedApEnabled(vifEntry: pointer): bool =
+    when defined(bl808WifiStationOnly): false
+    else: apm_embedded_enabled(vifEntry)
   let staIdx = staIdxArg
   if not rxStationCurrent(param):
     return 0
@@ -3714,10 +3683,18 @@ proc rxu_mgt_frame_check*(param: pointer, staIdxArg: uint8): uint32 {.exportc, c
   let bodyLen = rx.mpduLengthBytes
   if frame == nil or bodyLen < 24: return 0
   let frameHdr = cast[pointer](frame)
-  template currentFrame(): bool =
-    rxUploadCurrent(param, generation) and rxStationCurrent(param) and
-      rxMpduHeader(param) == rx and rx.bufferChain == bufDesc and
-      rx.mpduLengthBytes == bodyLen and rxFrameAtRef(bufDesc) == frame
+
+  let frameIdentity = RxFrameIdentity(descriptor: param, generation: generation,
+    header: rx, payload: bufDesc, length: bodyLen, frame: frameHdr)
+
+  proc managementFrameCurrent(identity {.byref.}: RxFrameIdentity): bool
+      {.noinline, raises: [].} =
+    let header = rxCurrentMpdu(identity.descriptor, identity.generation)
+    cast[pointer](header) == identity.header and header.bufferChain == identity.payload and
+      header.mpduLengthBytes == identity.length and
+      cast[pointer](rxFrameAtRef(identity.payload)) == identity.frame
+
+  template currentFrame(): bool = managementFrameCurrent(frameIdentity)
 
   let fcFull = frame.frameControl
   let subtypeBits = fcFull and 0x00FC'u16
@@ -3773,19 +3750,10 @@ proc rxu_mgt_frame_check*(param: pointer, staIdxArg: uint8): uint32 {.exportc, c
         (frame.addr1[0] and 1) == 0
       var requestToApVif = directedProbe
       if (fcFull and 0x00FC'u16) in [0x0000'u16, 0x0020'u16, 0x00B0'u16]:
-        requestToApVif = true
-        for authBssidByteIndex in 0'u ..< 6:
-          if frame.addr1[authBssidByteIndex] != frame.addr3[authBssidByteIndex]:
-            requestToApVif = false
-            break
+        requestToApVif = equalMem(addr frame.addr1[0], addr frame.addr3[0], 6)
       while vifEntry != nil:
         let vif = vifChannelAt(vifEntry)
-        var macMatch = true
-        for vifMacByteIndex in 0'u ..< 6:
-          if vif.macAddr[vifMacByteIndex] != frame.addr1[vifMacByteIndex]:
-            macMatch = false
-            break
-        if macMatch:
+        if equalMem(addr vif.macAddr[0], addr frame.addr1[0], 6):
           let vifType = vif.vifType
           if (vifType == 0 and not requestToApVif) or (vifType == 2 and requestToApVif):
             foundVifIdx = vif.vifIdx
@@ -3799,17 +3767,17 @@ proc rxu_mgt_frame_check*(param: pointer, staIdxArg: uint8): uint32 {.exportc, c
 
   # The station-to-VIF fallback must precede MFP, which selects the IGTK
   # through env.vifIdx and can otherwise reject a valid protected frame.
-  if env.vifIdx == 0xFF and staIdx < STA_INFO_TAB_ENTRIES.uint8:
-    env.vifIdx = staInfoForIdx(staIdx).instNbr
-  if not rxBindVif(param, env.vifIdx):
+  # Reuse this resolved index for peer admission after rxBindVif.
+  var peerVifIdx = env.vifIdx
+  if peerVifIdx == 0xFF and staIdx < STA_INFO_TAB_ENTRIES.uint8:
+    peerVifIdx = staInfoForIdx(staIdx).instNbr
+    env.vifIdx = peerVifIdx
+  if not rxBindVif(param, peerVifIdx):
     return 0
   # Reject an unowned peer before MFP or the duplicate-sequence commit.
   if subtypeBits in [0xB0'u16, 0x10'u16, 0x30'u16, 0x80'u16,
       0xA0'u16, 0xC0'u16, 0xD0'u16] and
       (subtypeBits != 0x80'u16 or staIdx < STA_INFO_TAB_ENTRIES.uint8):
-    var peerVifIdx = env.vifIdx
-    if peerVifIdx == 0xFF and staIdx < STA_INFO_TAB_ENTRIES.uint8:
-      peerVifIdx = staInfoForIdx(staIdx).instNbr
     let peerVifEntry =
       if peerVifIdx < MAX_VIFS.uint8: vif_mgmt_get_vif(peerVifIdx)
       else: nil
@@ -3912,7 +3880,7 @@ proc rxu_mgt_frame_check*(param: pointer, staIdxArg: uint8): uint32 {.exportc, c
         # Blob calls ke_state_get(TASK_SCAN) a second time and apm_embedded_enabled
         let state2 = ke_state_get(TASK_SCAN)
         if state2 != ScanChannelRunningState:
-          discard apm_embedded_enabled(vifEntry)
+          discard embeddedApEnabled(vifEntry)
       # blob .L84 at 0x3f0: reject if msgSubtype was never set
       if msgSubtype == 0xFF:
         frameAccepted = 0
@@ -3943,7 +3911,7 @@ proc rxu_mgt_frame_check*(param: pointer, staIdxArg: uint8): uint32 {.exportc, c
       # Probe requests may use a wildcard BSSID; nil selects the embedded AP.
       # Association requests still need a resolved target AP VIF.
       if subtypeBits == 0x40'u16 or vifEntry != nil:
-        if apm_embedded_enabled(vifEntry):
+        if embeddedApEnabled(vifEntry):
           skipSecHdr = true
           msgSubtype = 5
           uploadAfterCopy = false
@@ -3964,7 +3932,7 @@ proc rxu_mgt_frame_check*(param: pointer, staIdxArg: uint8): uint32 {.exportc, c
         let vifType = vifChannelAt(vifEntry).vifType
         if vifType != 0:
           # Non-zero vifType: call apm_embedded_enabled (blob .L85 at 0x2b4)
-          let apmEnabled = apm_embedded_enabled(vifEntry)
+          let apmEnabled = embeddedApEnabled(vifEntry)
           if apmEnabled:
             skipSecHdr = true
             msgSubtype = 5
@@ -3984,7 +3952,7 @@ proc rxu_mgt_frame_check*(param: pointer, staIdxArg: uint8): uint32 {.exportc, c
           msgSubtype = 4
       else:
         # No VIF (blob: a4=4 from .L100, takes .L85 apm_embedded path)
-        let apmEnabled = apm_embedded_enabled(vifEntry)
+        let apmEnabled = embeddedApEnabled(vifEntry)
         if apmEnabled:
           skipSecHdr = true
           msgSubtype = 5
@@ -4189,18 +4157,9 @@ proc rxu_mgt_ind_handler_scanu(param: pointer): cint {.exportc: "rxu_mgt_ind_han
   if param == nil:
     return KeMsgConsumed
   let payloadLength = keMsgHdrFromPayload(param).paramLen
-  if not scanuRxFrameValid(param, payloadLength):
-    return KeMsgConsumed
-  scanu_frame_handler(param, payloadLength)
-  # scanu_frame_handler ALWAYS re-queues the frame via
-  # ke_msg_forward_and_change_id -> ke_msg_send (as SCANU_RESULT_IND 0x804), so
-  # the frame is now owned by that forwarded dispatch. Return KeMsgNoFree so the
-  # message dispatcher does NOT also free it. Previously this proc returned void
-  # -> the dispatcher read a garbage return, normalized it to KeMsgConsumed, and
-  # freed the already-re-queued frame: a double-free (JTAG/TLSF-confirmed:
-  # df_msg = 0x02090804 = SCANU_RESULT_IND) that later surfaced as a
-  # use-after-free fault in an unrelated HTTP Table destroy.
-  return KeMsgNoFree
+  # A validated frame is forwarded by scanuReceiveFrame; malformed frames
+  # stay with the dispatcher for release.
+  if scanuReceiveFrame(param, payloadLength): KeMsgNoFree else: KeMsgConsumed
 
 proc rxu_mgt_ind_handler_sm(param: pointer): cint {.exportc: "rxu_mgt_ind_handler_sm", cdecl, discardable.} =
   ## Handle management frame indication for SM task (256 bytes in blob, sm_task.o).

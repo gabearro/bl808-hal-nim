@@ -11,11 +11,27 @@ template irqSave(): uint32 =
     var irqPrev {.gensym.}: uint32
     # Keep shared-memory accesses inside the interrupt-protected region.
     {.emit: ["asm volatile(\"csrrci %0, mstatus, 8\" : \"=r\"(", irqPrev, ") :: \"memory\");"].}
-    irqPrev
+    when defined(bl808m0) and defined(bl808WifiNimFw) and not defined(bl808WifiPreserveCallSites):
+      irqPrev and 8'u32
+    else:
+      irqPrev
 
 template irqRestore(prev: uint32) =
-  if (prev and 8) != 0:
-    {.emit: ["asm volatile(\"csrsi mstatus, 8\" ::: \"memory\");"].}
+  when defined(bl808m0) and defined(bl808WifiNimFw) and not defined(bl808WifiPreserveCallSites):
+    block:
+      # Mask the input even when it arrived through a callback.
+      let priorEnable {.gensym.} = prev and 8'u32
+      {.emit: ["asm volatile(\"csrs mstatus, %0\" :: \"r\"(", priorEnable, ") : \"memory\");"].}
+  else:
+    if (prev and 8) != 0:
+      {.emit: ["asm volatile(\"csrsi mstatus, 8\" ::: \"memory\");"].}
+
+when defined(bl808m0) and defined(bl808WifiNimFw) and not defined(bl808WifiPreserveCallSites):
+  proc vifEntryAddr(vifIndex: uint8): uint {.noinline, raises: [].} =
+    cast[uint](addr vif_info_tab[0]) + vifIndex.uint * VIF_ENTRY_SIZE.uint
+
+  proc staInfoForIdx(staIndex: uint8): ptr StaInfoView {.noinline, raises: [].} =
+    staInfoAt(cast[uint](addr sta_info_tab[0]) + staIndex.uint * STA_ENTRY_SIZE.uint)
 
 proc wifiDmaStoreLink(desc: pointer; offset: uint; successor: pointer) {.inline.} =
   # Live descriptor links are aligned RV32 words even in packed overlays.
@@ -80,7 +96,7 @@ template rcAmpduStats(stats: pointer): ptr RcAmpduStatsView =
   cast[ptr RcAmpduStatsView](cast[uint](stats) + 164)
 
 template rcRateCapabilities(stats: pointer): ptr RcRateCapabilitiesView =
-  cast[ptr RcRateCapabilitiesView](cast[uint](stats) + 177)
+  cast[ptr RcRateCapabilitiesView](cast[uint](stats) + 176)
 
 template rcThroughputArray(tpArray: pointer): ptr UncheckedArray[uint32] =
   cast[ptr UncheckedArray[uint32]](tpArray)

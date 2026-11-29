@@ -77,12 +77,6 @@ proc rxMpduDescView(p: pointer): ptr RxMpdu = cast[ptr RxMpdu](p)
 proc rxSwDescView(p: pointer): ptr SwDesc = cast[ptr SwDesc](p)
 proc rxFrameBufferChainAt(p: pointer): ptr BufferChain = cast[ptr BufferChain](p)
 proc rxMpduDescIndex(p: pointer): int = (if p == nil: -1 else: 0)
-proc rxAdmitMpdu(p: pointer; header: var ptr SwDesc): RxFrameAdmission =
-  header = rxSwDescView(rxMpduDescView(p).swDesc)
-  if header.bufferChain == nil or rxFrameBufferChainAt(header.bufferChain).frameData == nil:
-    rxFrameDrop
-  else:
-    rxFrameReady
 proc beaconRxDescView(p: pointer): ptr SwDesc = cast[ptr SwDesc](p)
 proc macDataFrameAt(p: pointer): ptr MacDataFrameHeaderView = cast[ptr MacDataFrameHeaderView](p)
 proc macQosDataFrameAt(p: pointer): ptr MacQosDataFrameHeaderView = cast[ptr MacQosDataFrameHeaderView](p)
@@ -134,16 +128,11 @@ proc txl_frame_send_qosnull_frame(sta: uint8; qos: uint16; cb: pointer; arg: uin
   doAssert cb == nil and arg == 0
   actions.add(("null", sta.uint32, qos.uint32, stas[4].psStatus))
   1
-proc rxu_cntrl_frame_handle(p: pointer): uint8 =
+proc rxuDispatchMpdu(p: pointer; generation: uint32; sw: ptr RxSwDescView): uint32 =
   actions.add(("upper", 0'u32, 0'u32, 0'u32))
   uploadResult
 proc rxl_mpdu_free(p: pointer) = actions.add(("free", 0'u32, 0'u32, 0'u32))
 proc td_pck_ind(vif, sta, count: uint8) = actions.add(("td", vif.uint32, sta.uint32, count.uint32))
-proc mm_check_beacon(p, vif, sta: pointer; tim: ptr uint32): uint32 =
-  doAssert p == beaconInput and vif == cast[pointer](addr vifs[0]) and sta == cast[pointer](addr stas[4])
-  tim[] = beaconTim
-  actions.add(("beacon", 0'u32, 0'u32, 0'u32))
-  beaconResult
 proc ps_check_beacon(tim: pointer; length: uint32; vif: pointer) =
   doAssert cast[uint](tim) == beaconTim.uint and length == 123 and vif == cast[pointer](addr vifs[0])
   actions.add(("beacon-ps", 0'u32, 0'u32, 0'u32))
@@ -204,6 +193,7 @@ proc expectedTrigger(traffic, mask, tid, budget: uint8; service, sent: uint32;
 RX_IDENTITY_MODELS = r"""
 # This fixture retains its descriptors without recycling them during callbacks.
 type RxFrameIdentity = object
+  descriptor, header, payload, frame: pointer
   generation: uint32
   length: uint16
 type RxBeaconView = object
@@ -211,16 +201,30 @@ type RxBeaconView = object
 
 proc rxOpenBeaconView(identity: RxFrameIdentity): RxBeaconView = doAssert false
 proc rxCloseBeaconView(view: var RxBeaconView) = discard
-proc mmCheckBeaconFrame(p, vif, sta, data: pointer; tim: var pointer): uint32 = doAssert false
-proc rxlObserveStaWmm(p: pointer; vif: ptr VifChannelView; sta: ptr StaInfoView;
+proc mmCheckBeaconFrame(identity: RxFrameIdentity; vif, sta, data: pointer;
+                        tim: var pointer): uint32 =
+  doAssert identity.header == beaconInput and data == identity.frame and data != nil
+  doAssert vif == cast[pointer](addr vifs[0]) and sta == cast[pointer](addr stas[4])
+  tim = cast[pointer](beaconTim.uint)
+  actions.add(("beacon", 0'u32, 0'u32, 0'u32))
+  beaconResult
+proc rxlObserveStaWmm(identity: RxFrameIdentity; vif: ptr VifChannelView; sta: ptr StaInfoView;
                       data: pointer) = discard
+proc rxFramePeerMatches(index: int; vif, sta: pointer): bool =
+  index == 0 and vif == cast[pointer](addr vifs[0]) and sta == cast[pointer](addr stas[4])
 
 proc rxUploadGeneration(p: pointer): uint32 = 1
 proc rxUploadCurrent(p: pointer; generation: uint32): bool =
   p != nil and generation == 1
-proc rxCaptureFrame(p: pointer): RxFrameIdentity =
+proc rxAdmitMpdu(p: pointer; generation: uint32; identity: var RxFrameIdentity): RxFrameAdmission =
   doAssert p != nil
-  RxFrameIdentity(generation: 1)
+  let sw = rxSwDescView(rxMpduDescView(p).swDesc)
+  let chain = sw.bufferChain
+  if chain == nil or rxFrameBufferChainAt(chain).frameData == nil:
+    return rxFrameDrop
+  identity = RxFrameIdentity(descriptor: p, header: sw, payload: chain, generation: generation,
+    frame: rxFrameBufferChainAt(chain).frameData, length: sw.frameLen)
+  rxFrameReady
 proc rxFrameCurrent(identity: RxFrameIdentity): bool = identity.generation == 1
 proc rxReleaseUpload(p: pointer; generation: uint32) =
   doAssert rxUploadCurrent(p, generation)
@@ -510,7 +514,7 @@ def test_rx_power_save_and_ownership(tmp_path: Path) -> None:
         "\nproc nimfw_dbg_rxl_processing_flag", 1
     )[0]
     start = procedures.index("proc rxlObserveStaWmm(")
-    end = procedures.index("proc rxl_cntrl_evt*", start)
+    end = procedures.index("type RxlBeaconTiming", start)
     procedures = procedures[:start] + procedures[end:]
     mm = (base / "kernel_mac_channel.nim").read_text()
     ps_change = "proc mm_ps_change_ind*" + mm.split("proc mm_ps_change_ind*", 1)[1].split(

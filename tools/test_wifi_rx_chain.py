@@ -14,6 +14,12 @@ from test_wifi_rx_upload import RX_FORWARD_SHIM
 ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "src/bl808/wifi/fw"
 
+
+def rx_payload_chain_source(lower: str) -> str:
+    checks = lower[lower.index("type RxPayloadChecks"):lower.index("proc rxPayloadChainBounds")]
+    return procedure(lower, "rxPayloadDescIndex") + checks + procedure(lower, "rxPayloadChainBounds")
+
+
 PLATFORM = r"""
 proc rxStationCurrent(p: pointer): bool = true
 proc rxCapturedChannelCurrent(p: pointer): bool = false
@@ -323,9 +329,8 @@ def test_rx_chain(mode, pbuf_input, tmp_path):
         pytest.skip("Nim compiler is unavailable")
     lower = (FW / "rx_layer.nim").read_text()
     upper = (FW / "rx_upper.nim").read_text()
-    source = PLATFORM + RX_FORWARD_SHIM
-    for name in ["rxPayloadDescIndex", "rxPayloadBufferValid", "rxPayloadChainBounds",
-                 "rxl_mpdu_free", "rxTransferFrame", "rxl_mpdu_transfer"]:
+    source = PLATFORM + RX_FORWARD_SHIM + rx_payload_chain_source(lower)
+    for name in ["rxl_mpdu_free", "rxTransferFrame", "rxl_mpdu_transfer"]:
         if f"proc {name}(" in lower or f"proc {name}*(" in lower:
             source += procedure(lower, name)
     source += procedure(upper, "rxu_cntrl_desc_prepare")

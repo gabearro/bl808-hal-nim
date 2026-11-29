@@ -32,7 +32,7 @@ def source() -> str:
     code = replace_once(code, "    rxFilterExtra, rxFilterBase: uint32",
                         "    rxFilterExtra, rxFilterBase, rxPromiscUploadFlag: uint32")
     code = replace_once(code, "var\n  sm: SmEnv", "type\n"
-                        "  VifChannelView = Vif\n  MacAddrView = MacAddress\n"
+                        "  VifChannelView = Vif\n"
                         "var\n  registers = initTable[uint, uint32]()\n"
                         "  writes: seq[tuple[address: uint, value: uint32]]\n  sm: SmEnv")
     code = replace_once(code, "proc regWrite(p: uint; value: uint32) = discard",
@@ -40,9 +40,9 @@ def source() -> str:
                         "  registers[p] = value\n  writes.add((p, value))")
     code = replace_once(code, "proc regRead(p: uint): uint32 = 0",
                         "proc regRead(p: uint): uint32 = registers.getOrDefault(p)")
-    code = replace_once(code, "proc lowLe(p: ptr MacAddress): uint32 = 0",
+    code = replace_once(code, "proc lowLe(p: ptr MacAddrView): uint32 = 0",
                         procedure(layout, "lowLe"))
-    code = replace_once(code, "proc highLe(p: ptr MacAddress): uint16 = 0",
+    code = replace_once(code, "proc highLe(p: ptr MacAddrView): uint16 = 0",
                         procedure(layout, "highLe"))
     default_mac = next(line for line in sm.splitlines() if line.startswith("const DefaultStaMacAddr ="))
     if default_mac in code:

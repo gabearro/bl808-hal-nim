@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from test_wifi_ap_sta_init import procedure
+from test_wifi_auth_frames import layouts
 
 ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "src/bl808/wifi/fw"
@@ -128,6 +129,7 @@ proc ke_msg_alloc(id, dst, src: uint16; length: uint32): pointer =
   messages[i].header = Header(id: id, destId: dst, srcId: src, paramLen: length)
   for b in messages[i].body.mitems: b = 0xA9
   result = addr messages[i].body[0]
+  zeroMem(result, length.int)
   if allocateHook != nil:
     let callback = allocateHook
     allocateHook = nil
@@ -731,14 +733,11 @@ def test_ap_association_handoff(tmp_path: Path, build: str) -> None:
     if nim is None:
         pytest.skip("Nim is required")
     layout = (FW / "layout_types.nim").read_text()
-    types = "type\n"
     names = ["ApmRxMgmtPrefixView", "ApmAssocStaAddIndPayload", "MeStaAddReqPayload",
              "MeStaAddCfmPayload", "MmStaAddReqPayload", "ApmStaAddIndPayload",
              "ApmStaAddCfmParamView", "VifHtCapabilitiesOverlay", "MacIeView", "WpaCallbacksView",
              "ApmPendingAssociation"]
-    for name in names:
-        types += "  " + name + layout.split("  " + name, 1)[1].split("\n\n  ", 1)[0] + "\n"
-    types += "const\n"
+    types = layouts(*names) + "const\n"
     for name in ["MeStaAddCfmPayload", "ApmStaAddIndPayload"]:
         types += f"  {name}Size = sizeof({name}).uint32\n"
     helpers = ""
@@ -784,11 +783,10 @@ def test_association_response_pointer_abi(tmp_path: Path, build: str) -> None:
     if nim is None:
         pytest.skip("Nim is required")
     layout = (FW / "layout_types.nim").read_text()
-    declarations = "type\n"
-    for name in ["ApmAssocStaAddIndPayload", "AssocRspFixedBodyView", "MacIeView",
-                 "WmmAcParamRecord", "WmmParameterIeView", "BssMaxIdlePeriodIeView",
-                 "MmWmmParameterSourceView"]:
-        declarations += "  " + name + layout.split("  " + name, 1)[1].split("\n\n  ", 1)[0] + "\n"
+    declarations = layouts(
+        "ApmAssocStaAddIndPayload", "AssocRspFixedBodyView", "MacIeView", "WmmAcParamRecord",
+        "WmmParameterIeView", "BssMaxIdlePeriodIeView", "MmWmmParameterSourceView",
+    )
     platform = r'''
 const MAX_VIFS = 2
 type
@@ -826,6 +824,9 @@ proc me_add_ie_ht_capa(buf: pointer): uint32 = appendIe(buf, 45, [])
 proc me_add_ie_ht_oper(buf, vif: pointer): uint32 =
   doAssert vif == addr vifs[expectedVif]
   appendIe(buf, 61, [])
+proc me_add_ie_wpa(buf: pointer; privacy: uint8): uint32 =
+  doAssert false, "unexpected WPA IE in association response"
+  0
 proc mmWmmParameterSource(): ptr MmWmmParameterSourceView = addr wmmSource
 proc wmmParameterIeAt(p: pointer): ptr WmmParameterIeView = cast[ptr WmmParameterIeView](p)
 proc bssMaxIdlePeriodIeAt(p: pointer): ptr BssMaxIdlePeriodIeView = cast[ptr BssMaxIdlePeriodIeView](p)
@@ -875,6 +876,7 @@ doAssert buildResponse(cursor, 0, 0, addr request) == 0
 '''
     scan = (FW / "scan_station_ap_me.nim").read_text()
     body = procedure(scan, "writeWmmParameterIe")
+    body += procedure(scan, "appendApCapabilityIes")
     body += procedure(scan, "me_build_associate_rsp_impl")
     program = tmp_path / "association_response.nim"
     program.write_text(declarations + platform + procedure(layout, "setLe32") + body + checks)

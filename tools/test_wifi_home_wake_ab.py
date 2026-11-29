@@ -206,7 +206,9 @@ def test_home_wake_ab(tmp_path: Path, defines: tuple[str, ...]) -> None:
         "    vifIdx, vifType, state, staIdx: uint8\n    chanCtxt: pointer",
     )
     split = platform.index("const NUM_TX_QUEUES")
-    functions = "".join(procedure(tx, name) for name in (
+    management = (FW / "scan_station_ap_me.nim").read_text()
+    functions = procedure(management, "copyTxMacHeaderAddresses")
+    functions += "".join(procedure(tx, name) for name in (
         "txl_frame_desc_index", "txlCaptureFrameIdentity", "txlFrameBeginLease",
         "txlFrameEndLease", "txlFrameLeaseToken", "txlFrameLeaseMatches",
         "txlFrameIdentityCurrent", "txlFrameSessionCurrent", "txlCaptureFrameCallback",

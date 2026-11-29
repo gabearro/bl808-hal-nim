@@ -13,7 +13,8 @@ var nimFwDbgTcpipInputNoPbufFlags* {.exportc: "nimfw_dbg_tcpip_input_no_pbuf_fla
 var nimFwDbgTcpipInputNoPbufMeta* {.exportc: "nimfw_dbg_tcpip_input_no_pbuf_meta".}: uint32
 var nimFwDbgTcpipInputNoPbufPkt* {.exportc: "nimfw_dbg_tcpip_input_no_pbuf_pkt".}: uint32
 var nimFwDbgTcpipInputNoPbufStage* {.exportc: "nimfw_dbg_tcpip_input_no_pbuf_stage".}: uint32
-var nimFwDbgTcpipInputNoPbufRaw* {.exportc: "nimfw_dbg_tcpip_input_no_pbuf_raw".}: array[64, uint8]
+when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+  var nimFwDbgTcpipInputNoPbufRaw* {.exportc: "nimfw_dbg_tcpip_input_no_pbuf_raw".}: array[64, uint8]
 
 proc noteTcpipNoPbuf(stage, status, flags, msduOffset: uint32;
                      usedMpduInput: bool; pkt: pointer) =
@@ -33,24 +34,25 @@ proc noteTcpipNoPbuf(stage, status, flags, msduOffset: uint32;
     ((if usedMpduInput: 1'u32 else: 0'u32) shl 16) or
     (if pkt == nil: 0'u32 else: loadU16(pkt, WifiPktLenOff).uint32 shl 17)
   nimFwDbgTcpipInputNoPbufPkt = cast[uint](pkt).uint32
-  for noPbufRawByteIndex in 0 ..< nimFwDbgTcpipInputNoPbufRaw.len:
-    nimFwDbgTcpipInputNoPbufRaw[noPbufRawByteIndex] = 0
-  if pkt != nil:
-    let firstLen = loadU16(pkt, WifiPktLenOff).uint32
-    if firstLen == 0 or firstLen > WifiPktFragmentSize:
-      return
-    let address = loadU32(pkt, WifiPktPktOff)
-    if address == 0 or address > high(uint32) - (firstLen - 1):
-      return
-    let uploadFrameData = cast[pointer](address.uint)
-    let noPbufRawCopyLimit =
-      if firstLen.int < nimFwDbgTcpipInputNoPbufRaw.len:
-        firstLen.int
-      else:
-        nimFwDbgTcpipInputNoPbufRaw.len
-    for noPbufRawByteIndex in 0 ..< noPbufRawCopyLimit:
-      nimFwDbgTcpipInputNoPbufRaw[noPbufRawByteIndex] =
-        loadU8(uploadFrameData, noPbufRawByteIndex.uint)
+  when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+    for noPbufRawByteIndex in 0 ..< nimFwDbgTcpipInputNoPbufRaw.len:
+      nimFwDbgTcpipInputNoPbufRaw[noPbufRawByteIndex] = 0
+    if pkt != nil:
+      let firstLen = loadU16(pkt, WifiPktLenOff).uint32
+      if firstLen == 0 or firstLen > WifiPktFragmentSize:
+        return
+      let address = loadU32(pkt, WifiPktPktOff)
+      if address == 0 or address > high(uint32) - (firstLen - 1):
+        return
+      let uploadFrameData = cast[pointer](address.uint)
+      let noPbufRawCopyLimit =
+        if firstLen.int < nimFwDbgTcpipInputNoPbufRaw.len:
+          firstLen.int
+        else:
+          nimFwDbgTcpipInputNoPbufRaw.len
+      for noPbufRawByteIndex in 0 ..< noPbufRawCopyLimit:
+        nimFwDbgTcpipInputNoPbufRaw[noPbufRawByteIndex] =
+          loadU8(uploadFrameData, noPbufRawByteIndex.uint)
 
 proc wifi_nimfw_tcpip_input_calls*(): uint32 {.exportc, cdecl.} =
   nimFwDbgTcpipInputCalls

@@ -49,6 +49,7 @@ var
   payloads: array[2, RxPayloadHwDescView]
   pairs: array[41, Pair]
   rxUploadEpochs: array[41, uint32]
+  rxCapturedChannels: array[41, bool]
   rxInitializationEpoch: uint32
   rxStationIdentities: array[41, uint32]
 proc rxMpduDescIndex(p: pointer): int =

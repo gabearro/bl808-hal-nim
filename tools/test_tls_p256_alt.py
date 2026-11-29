@@ -49,6 +49,7 @@ def mul(k, point):
 HARNESS = r'''
 import bl808/mbedtls/build
 import bl808/p256
+{.passC: "-DBL808_MBEDTLS_HW_P256 -DBL808_MBEDTLS_SAE -DBL808_MBEDTLS_FULL_ECP".}
 {.compile: "PORT/ecp_p256_hook.c".}
 {.compile: "LIBRARY/ecp_curves.c".}
 {.compile: "LIBRARY/ecdsa.c".}
@@ -72,6 +73,9 @@ type
 proc mbedtls_ecp_group_init(grp: ptr EcpGroup)
 proc mbedtls_ecp_group_load(grp: ptr EcpGroup; id: cint): cint
 proc mbedtls_ecp_point_init(point: ptr EcpPoint)
+proc mbedtls_ecp_point_free(point: ptr EcpPoint)
+proc mbedtls_ecp_set_zero(point: ptr EcpPoint): cint
+proc mbedtls_ecp_is_zero(point: ptr EcpPoint): cint
 proc mbedtls_ecp_mul(grp: ptr EcpGroup; r: ptr EcpPoint; m: ptr Mpi; p: ptr EcpPoint;
                      rng: Rng; state: pointer): cint
 proc mbedtls_ecp_muladd(grp: ptr EcpGroup; r: ptr EcpPoint; m: ptr Mpi; p: ptr EcpPoint;
@@ -81,12 +85,11 @@ proc mbedtls_mpi_lset(x: ptr Mpi; value: clong): cint
 proc mbedtls_mpi_read_binary(x: ptr Mpi; data: ptr uint8; len: csize_t): cint
 proc mbedtls_mpi_write_binary(x: ptr Mpi; data: ptr uint8; len: csize_t): cint
 {.pop.}
+proc bl808_ecp_add_sae(grp: ptr EcpGroup; sum, left, right: ptr EcpPoint): cint
+    {.importc, cdecl.}
 proc mbedtls_ecdsa_verify(grp: ptr EcpGroup; hash: ptr uint8; len: csize_t; q: ptr EcpPoint;
                           r, s: ptr Mpi): cint {.importc, cdecl, header: "<mbedtls/ecdsa.h>".}
 var MBEDTLS_ECP_DP_SECP256R1 {.importc, nodecl, header: "<mbedtls/ecp.h>".}: cint
-
-proc softwareMul(scalar, px, py, rx, ry: ptr uint8): cint
-  {.importc: "bl808_software_p256_mul", cdecl.}
 
 type Coordinate = array[32, uint8]
 
@@ -101,7 +104,26 @@ proc secIrqSave(): uint32 =
   result = if irqsEnabled: 8'u32 else: 0'u32
   irqsEnabled = false
 proc secIrqRestore(saved: uint32) = irqsEnabled = (saved and 8) != 0
-proc pkaAvailable(): bool = pkaFree
+const secBlkPka = 3
+var groupAlreadyOwned: bool
+var groupClaims, groupReleases, releaseAfterPolls: int
+var ticks: uint32
+proc pkaLeaseTick(): uint32 =
+  ticks += 100
+  ticks
+proc pkaIsEnabled(): bool = false
+proc secClaimGroup0(blockId: int; release: var bool): bool =
+  doAssert blockId == secBlkPka and not irqsEnabled
+  if releaseAfterPolls > 0:
+    dec releaseAfterPolls
+    if releaseAfterPolls == 0: pkaFree = true
+  release = pkaFree and not groupAlreadyOwned
+  if release: inc groupClaims
+  pkaFree
+proc secReleaseGroup0(blockId: int; release: bool) =
+  doAssert blockId == secBlkPka and not irqsEnabled
+  if release: inc groupReleases
+include "PORT/pka_lease.nim"
 proc pkaScalarMul(scalar, px, py, outX, outY: ptr uint32): bool
 
 include "PORT/p256_engine.nim"
@@ -116,7 +138,7 @@ proc reversed(data: ptr uint32): Coordinate =
 
 proc pkaScalarMul(scalar, px, py, outX, outY: ptr uint32): bool =
   ## The PKA driver call: big-endian operands in word-aligned buffers.
-  doAssert irqsEnabled and p256InFlight
+  doAssert irqsEnabled and pkaClaimed
   for operand in [scalar, px, py, outX, outY]: doAssert (cast[uint](operand) and 3) == 0
   inc pkaCalls
   if pkaCalls == failAt: return false
@@ -142,11 +164,13 @@ proc pkaScalarMul(scalar, px, py, outX, outY: ptr uint32): bool =
 proc reset() =
   irqsEnabled = true
   pkaFree = true
+  groupAlreadyOwned = false
+  groupClaims = 0; groupReleases = 0; releaseAfterPolls = 0
   pkaCalls = 0
   wrongPointAt = 0; offCurveAt = 0; failAt = 0; reenterAt = 0
   reentered = -1
   p256Backend = default(typeof(p256Backend))
-  p256InFlight = false
+  pkaClaimed = false
 
 proc testRng(state: pointer; output: ptr uint8; len: csize_t): cint {.cdecl.} =
   let bytes = cast[ptr UncheckedArray[uint8]](output)
@@ -226,8 +250,8 @@ def expect(k: int, point) -> str:
     return f'(hex("{h(x)}"), hex("{h(y)}"))'
 
 
-def call(k: int, point) -> str:
-    return f'product("{h(k)}", "{h(point[0])}", "{h(point[1])}")'
+def call(k: int, point, status: int = 0) -> str:
+    return f'product("{h(k)}", "{h(point[0])}", "{h(point[1])}", {status})'
 
 
 def run(tmp_path: Path, checks: str) -> None:
@@ -241,6 +265,32 @@ def run(tmp_path: Path, checks: str) -> None:
          "--assertions:on", f"--path:{ROOT / 'src'}", f"--nimcache:{tmp_path / 'cache'}", str(path)],
         capture_output=True, text=True, timeout=300, cwd=ROOT)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_sae_mixed_add_handles_aliasing_and_infinity(tmp_path: Path) -> None:
+    opposite = (G[0], -G[1] % P)
+    run(tmp_path, f'''
+var point, infinity: EcpPoint
+load(point, "{h(G[0])}", "{h(G[1])}")
+doAssert bl808_ecp_add_sae(addr group, addr point, addr point, addr group.G) == 0
+doAssert store(point) == {expect(2, G)}
+doAssert bl808_ecp_add_sae(addr group, addr point, addr group.G, addr point) == 0
+doAssert store(point) == {expect(3, G)}
+mbedtls_ecp_point_free(addr point)
+
+load(point, "{h(opposite[0])}", "{h(opposite[1])}")
+doAssert bl808_ecp_add_sae(addr group, addr point, addr point, addr group.G) == 0
+doAssert mbedtls_ecp_is_zero(addr point) == 1
+mbedtls_ecp_point_init(addr infinity)
+doAssert mbedtls_ecp_set_zero(addr infinity) == 0
+doAssert bl808_ecp_add_sae(addr group, addr point, addr infinity, addr group.G) == 0
+doAssert store(point) == {expect(1, G)}
+doAssert bl808_ecp_add_sae(addr group, addr point, addr group.G, addr infinity) == 0
+doAssert store(point) == {expect(1, G)}
+doAssert pkaCalls == 0
+mbedtls_ecp_point_free(addr point)
+mbedtls_ecp_point_free(addr infinity)
+''')
 
 
 def test_p256_products_through_the_provider_match_the_curve(tmp_path: Path) -> None:
@@ -263,10 +313,10 @@ def test_p256_products_through_the_provider_match_the_curve(tmp_path: Path) -> N
     m, n = rng.randrange(1, N), rng.randrange(1, N)
     total = add(mul(m, G), mul(n, peer))
     checks += f"""
-# The first use compared one product with software. Multiples of the base
+# The first use checked a known product. Multiples of the base
 # point are left to software (its table is built in); the rest ran on the PKA.
 doAssert p256Backend == [2'u32, {count}'u32, {base}'u32, 0'u32] and pkaCalls == {count} + 1
-doAssert irqsEnabled and not p256InFlight
+doAssert irqsEnabled and not pkaClaimed
 # Invalid scalars are refused before the PKA sees them, as in software.
 discard product("{h(0)}", "{h(G[0])}", "{h(G[1])}", -0x4C80)
 discard product("{h(N)}", "{h(G[0])}", "{h(G[1])}", -0x4C80)
@@ -314,20 +364,21 @@ doAssert pkaCalls == before + 1
 doAssert verdict("{h(z ^ 1)}", "{h(r)}", "{h(s)}", {key}) == -0x4E00
 doAssert verdict("{h(z)}", "{h(r)}", "{h(s ^ 2)}", {key}) == -0x4E00
 doAssert verdict("{h(z)}", "{h(r)}", "{h(s)}", "{h(peer[0])}", "{h(peer[1])}") == -0x4E00
-doAssert pkaCalls == before + 4 and irqsEnabled and not p256InFlight
+doAssert pkaCalls == before + 4 and irqsEnabled and not pkaClaimed
 
-# With the PKA owned elsewhere the same checks run in software.
+# Contention leaves the provider ready to run after the owner releases it.
 pkaFree = false
-doAssert verdict("{h(z)}", "{h(r)}", "{h(s)}", {key}) == 0
-doAssert verdict("{h(z ^ 1)}", "{h(r)}", "{h(s)}", {key}) == -0x4E00
-{combined(m, n, peer)}doAssert pkaCalls == before + 4
+doAssert verdict("{h(z)}", "{h(r)}", "{h(s)}", {key}) == -0x0070
+doAssert pkaCalls == before + 4 and p256Backend[0] == 2
+pkaFree = true
+{combined(m, n, peer)}doAssert pkaCalls == before + 5
 
-# A product that is not on the curve is caught; the verdict is still right.
+# A product that is not on the curve retires the hardware path.
 reset()
 offCurveAt = 2
-doAssert verdict("{h(z)}", "{h(r)}", "{h(s)}", {key}) == 0
+doAssert verdict("{h(z)}", "{h(r)}", "{h(s)}", {key}) == -0x0070
 doAssert p256Backend[0] == 3 and p256Backend[3] == 1 and pkaCalls == 2
-doAssert verdict("{h(z)}", "{h(r)}", "{h(s)}", {key}) == 0 and pkaCalls == 2
+doAssert verdict("{h(z)}", "{h(r)}", "{h(s)}", {key}) == -0x0070 and pkaCalls == 2
 """)
 
 
@@ -335,19 +386,20 @@ def test_p256_hardware_that_cannot_be_trusted_is_retired(tmp_path: Path) -> None
     rng = random.Random(909)
     k, peer = rng.randrange(1, N), mul(rng.randrange(1, N), G)
     good = f"doAssert {call(k, peer)} == {expect(k, peer)}\n"
+    failed = f"discard {call(k, peer, -0x0070)}\n"
     run(tmp_path, f"""
 reset()
 wrongPointAt = 1                     # the probe sees a valid but wrong point
-{good}{good}doAssert p256Backend == [3'u32, 0'u32, 2'u32, 0'u32] and pkaCalls == 1
+{failed}{failed}doAssert p256Backend == [3'u32, 0'u32, 0'u32, 1'u32] and pkaCalls == 1
 
 reset()
 offCurveAt = 3                       # a later product is not on the curve
-{good}{good}{good}doAssert p256Backend == [3'u32, 1'u32, 2'u32, 1'u32] and pkaCalls == 3
+{good}{failed}{failed}doAssert p256Backend == [3'u32, 1'u32, 0'u32, 1'u32] and pkaCalls == 3
 
 reset()
 failAt = 2                           # the driver reports failure
-{good}{good}doAssert p256Backend == [3'u32, 0'u32, 2'u32, 1'u32] and pkaCalls == 2
-doAssert irqsEnabled and not p256InFlight
+{failed}{failed}doAssert p256Backend == [3'u32, 0'u32, 0'u32, 1'u32] and pkaCalls == 2
+doAssert irqsEnabled and not pkaClaimed
 """)
 
 
@@ -355,17 +407,19 @@ def test_p256_defers_while_the_pka_is_owned_or_running(tmp_path: Path) -> None:
     rng = random.Random(1010)
     k, peer = rng.randrange(1, N), mul(rng.randrange(1, N), G)
     good = f"doAssert {call(k, peer)} == {expect(k, peer)}\n"
+    failed = f"discard {call(k, peer, -0x0070)}\n"
     run(tmp_path, f"""
 reset()
 pkaFree = false                      # another CPU group owns the block
-{good}doAssert p256Backend == [0'u32, 0'u32, 1'u32, 0'u32] and pkaCalls == 0
+{failed}doAssert p256Backend == [0'u32, 0'u32, 0'u32, 0'u32] and pkaCalls == 0
 pkaFree = true
 {good}doAssert p256Backend[0] == 2 and p256Backend[1] == 1 and p256Backend[3] == 0 and pkaCalls == 2
 pkaFree = false
-{good}doAssert p256Backend == [2'u32, 1'u32, 2'u32, 0'u32] and pkaCalls == 2
+{failed}doAssert p256Backend == [2'u32, 1'u32, 0'u32, 0'u32] and pkaCalls == 2
 
 reset()
 reenterAt = 2                        # a second request arrives mid-product
-{good}doAssert reentered == 1          # it was told to use software
+{good}doAssert reentered == -0x0070    # release requires the preempted owner
 doAssert p256Backend[0] == 2 and p256Backend[1] == 1 and p256Backend[3] == 0 and pkaCalls == 2
+doAssert groupClaims == 1 and groupReleases == 1
 """)

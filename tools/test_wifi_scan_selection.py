@@ -60,13 +60,21 @@ proc ssidIeAt(p: pointer): ptr SsidIe = cast[ptr SsidIe](p)
 def snapshot_source() -> str:
     scan = (FW / "scan_station_ap_me.nim").read_text()
     body = scan.split("type ScanuResultSnapshot = object", 1)[1].split("\n{.emit:", 1)[0]
-    return "type ScanuResultSnapshot = object" + body + "\n"
+    return (
+        '\nwhen not declared(c_memcmp):\n'
+        '  proc c_memcmp(a, b: pointer; size: csize_t): cint {.importc: "memcmp", header: "<string.h>".}\n'
+        'when not declared(c_memcpy):\n'
+        '  proc c_memcpy(dst, src: pointer; size: csize_t): pointer {.importc: "memcpy", header: "<string.h>".}\n'
+        + procedure(scan, "scanuSameResult")
+        + "type ScanuResultSnapshot = object" + body + "\n"
+    )
 
 
 def source() -> str:
     scan = (FW / "scan_station_ap_me.nim").read_text()
     code = layouts("ScanSsidSlotView", "ScanuCachedSsid", "ScanuResultEntry", "ScanChannelEntry") + PLATFORM
-    for name in ["scanuCachedSsidFor", "scanuCachedSsidMatches", "scanuCachedSsidMeta"]:
+    for name in ["scanuResultSlotIndex", "scanuCachedSsidFor", "scanuCachedSsidMatches",
+                 "scanuCachedSsidMeta"]:
         code += procedure(scan, name)
     code += snapshot_source() + procedure(scan, "scanu_search_by_ssid")
     return code + r'''

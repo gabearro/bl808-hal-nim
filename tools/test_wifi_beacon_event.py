@@ -206,7 +206,7 @@ def source() -> str:
     kernel = (FW / "kernel_mac_channel.nim").read_text()
     tx = (FW / "tx_layer.nim").read_text()
     layout = (FW / "layout_types.nim").read_text()
-    types = "".join(re.search(rf"(?ms)^  {name}\b.*?(?=^  \w|\Z)", layout).group()
+    types = "".join(re.search(rf"(?ms)^  {name}\b.*?(?=^  \w|^\S|\Z)", layout).group()
                     for name in ("MmVifIdentity", "MmTimerMutation"))
     code = procedure(tx, "txl_cntrl_clear_bcn_ac")
     for name in ["mmCaptureVif", "mmVifCurrent", "mmTimerActiveDelivery", "mmStaOwnerCurrent", "mmStaTimerCurrent",

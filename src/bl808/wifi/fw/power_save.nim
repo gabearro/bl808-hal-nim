@@ -721,7 +721,7 @@ proc ps_disable_cfm_handle*(vifEntry: pointer): uint32 {.exportc, cdecl.} =
   if psOwn.kind == psWake:
     ps.flags = ps.flags or 8'u8
     var localStatus: uint32 = 0  # PM writes a word at sp+12 in the blob.
-    wifi_hosal_pm_post_event(4, 0, cast[pointer](addr localStatus))
+    wifi_hosal_pm_post_event(4, 0, addr localStatus)
     if vifEntry != nil:
       td_cfm_set_timer(vifChannelAt(vifEntry).vifIdx, localStatus and 0xFF'u32)
       result = 1
@@ -1079,7 +1079,10 @@ proc phyif_utils_decode*(rxvec: pointer, rssi: ptr int8): uint32 {.exportc, cdec
     # The wide sample is signed; integer division truncates toward zero.
     cast[int16](rxv.rssiRaw.uint16).int32 div 122
   else:
-    # CCK uses only the signed low byte. Keep the vendor's binary64 scaling.
-    ((-cast[int8](rxv.rssiLo).int32).float64 * 0.7).int32
+    # The binary64 product falls just below 63 in magnitude for ±90.
+    # Integer scaling gives the same truncation for all other CCK samples.
+    let sample = -cast[int8](rxv.rssiLo).int32
+    let correction = if sample == 90: 1'i32 elif sample == -90: -1'i32 else: 0'i32
+    (sample * 7 - correction) div 10
   rssi[] = cast[int8](decoded)
   return 0

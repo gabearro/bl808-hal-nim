@@ -7,6 +7,7 @@ import subprocess
 
 import pytest
 
+from test_wifi_auth_frames import layouts
 from test_wifi_disconnect_tx import procedure
 from test_wifi_frame_preparation import PLATFORM as FRAME_PLATFORM
 
@@ -371,14 +372,12 @@ def test_ap_mlme_preparation(tmp_path: Path, mode: str) -> None:
     management = (FW / "scan_station_ap_me.nim").read_text()
     functions += procedure(management, "apm_tx_cfm_handler")
     functions += procedure(management, "readApFrameExtras")
+    functions += procedure(management, "copyTxMacHeaderAddresses")
     functions += procedure(management, "apm_send_mlme")
-    layout = (FW / "layout_types.nim").read_text()
-    declarations = "type\n"
-    for name in ["TxSessionIdentity", "MacDataFrameHeaderView", "ApmAssocStaAddIndPayload", "ApFrameExtras"]:
-        declarations += "  " + name + layout.split("  " + name, 1)[1].split("\n\n  ", 1)[0] + "\n"
-    # The base platform also declares accessors for these headers.
-    for name in ["MacQosDataFrameHeaderView", "MacCtsFrameHeaderView"]:
-        declarations += "  " + name + layout.split("  " + name, 1)[1].split("\n\n  ", 1)[0] + "\n"
+    declarations = layouts(
+        "TxSessionIdentity", "MacDataFrameHeaderView", "ApmAssocStaAddIndPayload", "ApFrameExtras",
+        "MacQosDataFrameHeaderView", "MacCtsFrameHeaderView",
+    )
     debug = "\nvar\n" + "".join(
         f"  {name}: uint32\n" for name in sorted(set(re.findall(r"\bnimFwDbg\w+", functions)))
     )

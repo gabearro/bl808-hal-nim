@@ -41,7 +41,7 @@ var
   replacementHw: HwDesc
   replacementLink: LinkDesc
   stage: string
-  action, pushes, powers, warnings, kind: int
+  action, pushes, forcedPushes, powers, warnings, kind: int
   expectedAc = 3'u8
   fired: bool
   triggerOnChannel = true
@@ -81,8 +81,8 @@ proc tpc_update_frame_tx_power(vif, p: pointer) =
   if not fired or action != 3:
     # Exercise the wrapper's pointer-repair trace after builder preparation.
     hostTxHwDescAt(currentFrame.hwDesc).payloadStart = 0x12345678
-proc nimFwTrace2U32(s: string; a, b: uint32) =
-  if s == "[WIFI-NIMFW] frame_push_fix " or s == "[WIFI-NIMFW] frame_force_fix ":
+proc nimFwTrace2U32(s: cstring; a, b: uint32) =
+  if $s == "[WIFI-NIMFW] frame_push_fix " or $s == "[WIFI-NIMFW] frame_force_fix ":
     observe("trace")
 proc assert_err(file, condition: cstring; line: int) = inc warnings
 proc submit(p: pointer; ac: uint8): uint8 =
@@ -94,7 +94,9 @@ proc submit(p: pointer; ac: uint8): uint8 =
   observe("handoff")
   1
 proc txl_cntrl_push_int(p: pointer; ac: uint8): uint8 = submit(p, ac)
-proc txl_cntrl_push_int_force(p: pointer; ac: uint8): uint8 = submit(p, ac)
+proc txl_cntrl_push_int_force(p: pointer; ac: uint8): uint8 =
+  inc forcedPushes
+  submit(p, ac)
 proc sta_mgmt_aging_postponed_desc(sta: pointer; maxCount: uint32): uint32 = 0
 """
 
@@ -137,6 +139,7 @@ proc setup(irq: bool; allocatedCount: int) =
   fired = false
   stage = ""
   pushes = 0
+  forcedPushes = 0
   expectedAc = 3
   triggerOnChannel = true
   powers = 0
@@ -276,6 +279,7 @@ for irq in [false, true]:
         else:
           doAssert txl_frame_push(currentFrame, 3) == 1
         doAssert pushes == 1 and interruptsEnabled == irq
+        doAssert forcedPushes == forced.int
         doAssert hw.ackPolicyControl ==
           (if not groupAddress and (forced or frameControl != 0x0004'u16): 512'u32 else: 0'u32)
         doAssert hw.controlFlags == 0xFF87FFFF'u32
@@ -354,7 +358,9 @@ def test_frame_preparation(tmp_path: Path, mode: str, mutation: str | None) -> N
     if nim is None:
         pytest.skip("Nim is required")
     tx = (FW / "tx_layer.nim").read_text()
-    functions = "".join(procedure(tx, name) for name in [
+    management = (FW / "scan_station_ap_me.nim").read_text()
+    functions = procedure(management, "copyTxMacHeaderAddresses")
+    functions += "".join(procedure(tx, name) for name in [
         "txl_frame_desc_index", "txlCaptureFrameIdentity", "txlFrameBeginLease", "txlFrameEndLease",
         "txlFrameLeaseToken", "txlFrameLeaseMatches", "txlFrameIdentityCurrent", "txlFrameSessionCurrent",
         "txlCaptureFrameCallback", "txlFrameCallbackCurrent", "txlInvokeFrameCallback",

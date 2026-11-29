@@ -9,7 +9,9 @@ from test_wifi_message_allocation import run_program
 
 
 PLATFORM = r'''
-const STA_MGMT_FREE_STAS = 5
+const
+  STA_MGMT_FREE_STAS = 5
+  MAX_VIFS = 2
 type
   CoListHdr = object
     next: ptr CoListHdr

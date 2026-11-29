@@ -38,7 +38,7 @@ proc irqSave(): uint32 = 0
 proc irqRestore(saved: uint32) = discard
 proc vifChannelForIdx(i: uint8): ptr Vif = addr vifs[i]
 proc mmEdcaRefreshCurrent(): bool = false
-proc mmProgramEdca(vif: ptr Vif) = doAssert false
+proc mmProgramEdca(vif: ptr Vif; vifType: uint8) = doAssert false
 proc mmEdcaOwner(): ptr Vif =
   if vifs[1].state != 0: addr vifs[1] else: nil
 proc mmEnvView(): ptr MmEnvView = addr mm
@@ -101,7 +101,7 @@ def source() -> str:
     registers = (FW / "register_constants.nim").read_text().split("  # MAC platform registers", 1)[0]
     kernel = (FW / "kernel_mac_channel.nim").read_text()
     functions = "\n".join(procedure(kernel, name) for name in [
-        "mm_rx_filter_set", "mm_env_max_ampdu_duration_set", "mm_env_init"
+        "mm_rx_filter_set", "mmEdcaDuration", "mm_env_max_ampdu_duration_set", "mm_env_init"
     ])
     handler = procedure((FW / "task_handlers.nim").read_text(), "mm_hw_config_handler")
     edca = handler.split("  of 22:", 1)[1].split("  of 24:", 1)[0]
@@ -112,9 +112,9 @@ proc applyEdca(param: pointer): cint =
   let hdr = addr header
   if hdr.paramLen < MmSetEdcaReqPayloadSize: return 0
   let edcaRefresh = false
-  var cfmBasicId: uint16
+  var sendBasicCfm: bool
 '''
-    return registers + types + PLATFORM + functions + wrapper + edca + "\n  cfmBasicId.cint\n"
+    return registers + types + PLATFORM + functions + wrapper + edca + "\n  (if sendBasicCfm: 23 else: 0).cint\n"
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])

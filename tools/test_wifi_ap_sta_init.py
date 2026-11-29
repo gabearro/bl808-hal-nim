@@ -257,7 +257,7 @@ def test_ap_station_wire_translation(tmp_path: Path, build: str) -> None:
         pytest.skip("Nim is required")
     layout = (FW / "layout_types.nim").read_text()
     handlers = (FW / "task_handlers.nim").read_text()
-    declarations = "type\n"
+    declarations = "{.pragma: wifiWordLayout, packed.}\ntype\n"
     for name in ["MeStaAddReqPayload", "MmStaAddReqPayload", "MeStaAddCfmPayload",
                  "VifHtCapabilitiesOverlay"]:
         declarations += "  " + name + layout.split("  " + name, 1)[1].split("\n\n  ", 1)[0] + "\n"

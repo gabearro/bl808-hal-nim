@@ -72,62 +72,13 @@ proc ipc_emb_init*() {.exportc, cdecl.} =
   regWrite(IPC_EMB_LINE_SEL_LOW, 0)
   regWrite(IPC_EMB_LINE_SEL_HIGH, 0)
 
-  # Configure IPC control register at 0x24800114 with read-modify-write
-  # sequence matching blob ipc_emb_init (10 separate RMW writes, each
-  # targeting a distinct 2-bit field).
-  let cfgReg = IPC_EMB_LINE_SEL_LOW  # 0x24800114
-  var cfg: uint32
-
-  # [1:0] clear
-  cfg = regRead(cfgReg)
-  cfg = cfg and not 0x3'u32
-  regWrite(cfgReg, cfg)
-
-  # [3:2] = 01 (clear then set bit 2)
-  cfg = regRead(cfgReg)
-  cfg = (cfg and not 0xC'u32) or 0x4'u32
-  regWrite(cfgReg, cfg)
-
-  # [9:8] = 10 (set bit 9)
-  cfg = regRead(cfgReg)
-  cfg = (cfg and not 0x300'u32) or 0x200'u32
-  regWrite(cfgReg, cfg)
-
-  # [11:10] = 10 (set bit 11)
-  cfg = regRead(cfgReg)
-  cfg = (cfg and not 0xC00'u32) or 0x800'u32
-  regWrite(cfgReg, cfg)
-
-  # [13:12] = 10 (set bit 13). NB: mask is 0x3000, NOT 0xF000 — blob
-  # preserves bits [15:14] (an earlier bug here cleared too much).
-  cfg = regRead(cfgReg)
-  cfg = (cfg and not 0x3000'u32) or 0x2000'u32
-  regWrite(cfgReg, cfg)
-
-  # [17:16] = 11
-  cfg = regRead(cfgReg)
-  cfg = (cfg and not 0x30000'u32) or 0x30000'u32
-  regWrite(cfgReg, cfg)
-
-  # [19:18] = 11
-  cfg = regRead(cfgReg)
-  cfg = (cfg and not 0xC0000'u32) or 0xC0000'u32
-  regWrite(cfgReg, cfg)
-
-  # [21:20] = 11
-  cfg = regRead(cfgReg)
-  cfg = (cfg and not 0x300000'u32) or 0x300000'u32
-  regWrite(cfgReg, cfg)
-
-  # [23:22] = 11
-  cfg = regRead(cfgReg)
-  cfg = (cfg and not 0xC00000'u32) or 0xC00000'u32
-  regWrite(cfgReg, cfg)
-
-  # [25:24] = 11
-  cfg = regRead(cfgReg)
-  cfg = (cfg and not 0x3000000'u32) or 0x3000000'u32
-  regWrite(cfgReg, cfg)
+  # Keep the separate RMW operation for each configured field.
+  const lineSelections = [(0'u8, 0'u8), (2'u8, 1'u8), (8'u8, 2'u8),
+    (10'u8, 2'u8), (12'u8, 2'u8), (16'u8, 3'u8), (18'u8, 3'u8),
+    (20'u8, 3'u8), (22'u8, 3'u8), (24'u8, 3'u8)]
+  for (shift, selection) in lineSelections:
+    regWrite(IPC_EMB_LINE_SEL_LOW, (regRead(IPC_EMB_LINE_SEL_LOW) and
+      not (3'u32 shl shift)) or (selection.uint32 shl shift))
 
   # Write timeout value 0x1F03 to IPC_EMB_UNMASK_SET (0x2480010C)
   regWrite(IPC_EMB_UNMASK_SET, 0x1F03'u32)
@@ -210,7 +161,7 @@ proc ipc_emb_tx_evt*(ac: uint32) {.exportc, cdecl.} =
     let logFn = getLogFunc(0xCC)
     if logFn != nil:
       cast[proc(level: uint32; tag, file: cstring; line: cint;
-                format: cstring) {.cdecl, varargs.}](logFn)(
+                format: cstring) {.cdecl, varargs, raises: [].}](logFn)(
         2'u32, nil, cstring("ipc_emb.c"), 290.cint,
         cstring("queue_idx is %d\r\n"), ac.cint)
   # Event bits for host TX AC0..AC4 are 0x200..0x2000. The handler table passes

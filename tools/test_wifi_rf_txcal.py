@@ -10,6 +10,16 @@ from test_wifi_rf_power_replay import RF, array_constant
 from test_wifi_rf_rxcal import rxcal_source
 
 
+def txcal_search_core(rf: str) -> str:
+    start = rf.index("type TxcalPowerSampler")
+    return rf[start:rf.index("proc sampleLegacyTxcalSearch", start)]
+
+
+def txcal_row_steps(rf: str) -> str:
+    start = rf.index("const\n  TxcalRowCenters")
+    return rf[start:rf.index("\nproc ", start)] + "\n"
+
+
 def txcal_source(names: tuple[str, ...]) -> str:
     rf = RF.read_text()
     code = rxcal_source(()).replace(
@@ -29,13 +39,12 @@ def txcal_source(names: tuple[str, ...]) -> str:
         "RfTxcalModeMask", "RfTxcalStartMode", "RfTxcalDoneMode",
         "RfTxcalParam0Mask", "RfTxcalParam1Mask", "RfTxcalParam2Mask",
         "RfTxcalParam2EnableBit", "RfTxcalParam3Mask", "RfTxcalParam3SignBit",
-        "RfTxcalWaitLimit", "RfMeasureRccalTriggerMask", "RfMeasureFrequencyShift",
+        "RfMeasureRccalTriggerMask", "RfMeasureFrequencyShift",
         "RfMeasureTriggerClearMask", "RfMeasureModeKeepMask", "RfMeasureStartMask",
         "RfTxcalAverageMeasureMode",
         "RfTxcalSampleTraceEntries", "RfPriTxcalSearchRecords", "RfPriBzTxcalSearchRecords",
         "RfTxcalGainAmp", "RfTxcalGainAdcMax", "RfTxcalGainAdcMin",
         "RfTxcalSearchFreqIq", "RfTxcalSearchFreqOsdac",
-        "RfBzTxcalSearchFreqIq", "RfBzTxcalSearchFreqOsdac",
     ):
         lines = [line for line in rf.splitlines() if line.startswith("  " + name + " = ")]
         if lines:
@@ -56,8 +65,13 @@ var
 '''
     for name in names:
         if f"proc {name}(" in rf:
-            code += procedure(rf, name)
-    return code
+            if name == "searchRfTxcalParam":
+                code += txcal_search_core(rf) + procedure(rf, "sampleLegacyTxcalSearch")
+            fn = procedure(rf, name)
+            if name == "measureRfTxcalCandidate":
+                fn = fn.split("\ntype TxcalPowerSampler", 1)[0]
+            code += fn
+    return "{.define: bl808WifiRfTraceHistory.}\n" + code
 
 
 ENCODERS = ("clampRfTxcalParam", "encodeRfTxcalParam3", "writeRfTxcalParam")
@@ -103,7 +117,7 @@ for delay in [10001, 0, 1, 20017]:
   let previous = nim_wifi_rf_txcal_wait_timeout_count
   doAssert waitRfTxcalMeasurementReady(), "TXCAL returned before READY"
   doAssert polls == delay + 1 and events.len == 0 and registerStorage == before
-  doAssert nim_wifi_rf_txcal_wait_timeout_count == previous + (delay div RfTxcalWaitLimit).uint32
+  doAssert nim_wifi_rf_txcal_wait_timeout_count == previous + (delay div RfMeasureWaitLimit).uint32
 ''')
 
 
@@ -208,7 +222,9 @@ proc measureRfTxcalCandidate(parameter: uint32; value: int32; freq: uint32; init
   result = (true, scriptedPower[measurementIndex])
   inc measurementIndex
 '''
-    code += procedure(RF.read_text(), "searchRfTxcalParam")
+    rf = RF.read_text()
+    code += txcal_search_core(rf) + procedure(rf, "sampleLegacyTxcalSearch")
+    code += procedure(rf, "searchRfTxcalParam")
     run_program(tmp_path, mode, code + r'''
 for parameter in [0'u32, 1, 2, 3]:
   let lo = if parameter == 3: -512'i32 else: 0'i32
@@ -365,6 +381,24 @@ doAssert calibration == before and events.len == 0
 ''')
 
 
+def txcal_row_search(rf: str) -> str:
+    start = rf.index("  RfPriTxcalSearchRow =")
+    end = rf.index("]\n", start) + 2
+    return "\ntype\n" + rf[start:end] + txcal_row_steps(rf) + procedure(rf, "searchRfPriTxcalRow")
+
+
+def txcal_gain_codec(rf: str) -> str:
+    start = rf.index("\ntype RfPriTxcalGain =")
+    return rf[start:rf.index("\nconst\n", start)]
+
+
+def txcal_gain_tables(rf: str) -> str:
+    start = rf.index("\nconst\n", rf.index("\nfunc packRfPriTxcalTable"))
+    end = rf.index("\nproc configureRfPriTxcalGain(", start)
+    return (array_constant(rf, "RfPriTxcalParams") +
+            array_constant(rf, "RfPriBzTxcalParams") + txcal_gain_codec(rf) + rf[start:end])
+
+
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
 @pytest.mark.parametrize("bz", [False, True])
 @pytest.mark.parametrize("zero_amp", [False, True])
@@ -374,10 +408,9 @@ def test_callers_program_results_or_store_default_record(
     rf = RF.read_text()
     code = txcal_source(())
     code = code.replace("doAssert tag in [0xB1'u32, 0xB2, 0xB5]", "discard tag")
-    for name in ("RfPriTxcalParams", "RfPriBzTxcalParams", "RfPriBzTxcalPowerSetup"):
-        if "  " + name + ":" in rf:
-            code += array_constant(rf, name)
+    code += txcal_gain_tables(rf)
     code += f"const ForceZeroAmp = {'true' if zero_amp else 'false'}\n"
+    code += f"const Bluetooth = {'true' if bz else 'false'}\n"
     code += r'''
 var
   rfTxcalOsdacCode: uint32
@@ -385,6 +418,7 @@ var
   inputs: seq[tuple[parameter: uint32, center, delta: int32, freq: uint32]]
   programmed: seq[tuple[parameter: uint32, value: int32]]
 const Results = [20'i32, 21, 22, 23, 1000, -32, 1100, -25]
+const Powers = [1'u32, 2, 0x30004, 0x50008, 16, 32, 64, 128]
 proc saveRfPriCalState(): uint32 = 0
 proc restoreRfPriCalState(saved: uint32) = discard
 proc prepareRfPriTxcal() = discard
@@ -396,9 +430,8 @@ proc rfPriApplyTxcalLowBandRf70ReplayNibble() = discard
 proc chooseRfTxcalMixerCs(): uint32 = 0
 proc chooseRfTxcalOsdacCode(): uint32 = 0
 proc prepareRfTxcalSearchStage() = discard
-proc configureRfPriTxcalGain(index: int; params: array[7, uint32]) = discard
-proc configureRfPriTxcalGain(power: array[9, uint16]; params: array[7, uint32]) = discard
-proc configureRfPriTxcalGain(power: RfPriTxPowerTableRow; params: array[7, uint32]) = discard
+proc configureRfPriTxcalGain(index: int; gain: RfPriTxcalGain) = discard
+proc configureRfPriTxcalGain(power: RfPriTxPowerTableRow; gain: RfPriTxcalGain) = discard
 proc tuneRfTxcalSingenPower(amp: uint32; hi, lo: int32): uint32 = amp
 proc tuneRfTxcalRowPower(target, code: uint32): uint32 =
   if ForceZeroAmp: 0'u32 else: target
@@ -408,8 +441,9 @@ proc searchRfTxcalParam(parameter: uint32; center, delta: int32; freq: uint32):
     tuple[ok: bool, value: int32, power: uint32] =
   doAssert programmed.len == inputs.len, "TXCAL caller did not program the previous search result"
   let index = inputs.len mod 8
+  let row = inputs.len div 8
   inputs.add((parameter, center, delta, freq))
-  (true, Results[index], (index + 1).uint32)
+  (row mod 8 == index, Results[index], Powers[index])
 proc storeRfTxcalRecord(row: int; p0, p1, p2, p3: int32; power: uint32) =
   doAssert row == storedRows
   inc storedRows
@@ -417,6 +451,7 @@ proc storeRfTxcalRecord(row: int; p0, p1, p2, p3: int32; power: uint32) =
     doAssert [p0, p1, p2, p3] == [32'i32, 32, 1024, 0] and power == 0
   else:
     doAssert [p0, p1, p2, p3] == [22'i32, 23, 1100, -25]
+    doAssert power == (Powers[2] or Powers[3] or Powers[6] or Powers[7])
 proc storeRfPriBzTxcalRecord(row: int; p0, p1, p2, p3: int32) =
   doAssert row == storedRows
   inc storedRows
@@ -426,12 +461,18 @@ proc storeRfPriBzTxcalRecord(row: int; p0, p1, p2, p3: int32) =
     doAssert [p0, p1, p2, p3] == [22'i32, 23, 1100, -25]
 '''
     name = "runRfPriBzTxcal" if bz else "runRfPriTxcal"
-    code += procedure(rf, name)
+    code += txcal_row_search(rf) + procedure(rf, name)
     code += f"\nconst Rows = {9 if bz else 18}\n"
     run_program(tmp_path, mode, code + f"\nrxcalSetup()\n{name}()\n" + r'''
 doAssert inputs.len == (if ForceZeroAmp: 0 else: 8 * Rows)
 doAssert programmed.len == inputs.len
 doAssert storedRows == Rows
+when Bluetooth:
+  for row in 0 ..< Rows:
+    let okMask = if ForceZeroAmp: 0'u32 else: 1'u32 shl (row mod 8)
+    let power = if ForceZeroAmp: 0'u32 else: 0x00080004'u32
+    doAssert nim_wifi_rf_bz_txcal_ok_mask_log[row] == okMask
+    doAssert nim_wifi_rf_bz_txcal_power_log[row] == power
 let expected = @[(0'u32, 32'i32, 16'i32, 0x49'u32), (1'u32, 32'i32, 16'i32, 0x49'u32),
                  (0'u32, 20'i32, 8'i32, 0x49'u32), (1'u32, 21'i32, 8'i32, 0x49'u32),
                  (2'u32, 1024'i32, 128'i32, 0x92'u32), (3'u32, 0'i32, 64'i32, 0x92'u32),

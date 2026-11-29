@@ -23,7 +23,7 @@ CASES = {
     "filter_order_and_urgent": r'''
 var seen: seq[int]
 proc wifi(event: ptr AosInputEvent; priv: pointer) {.cdecl.} =
-  doAssert interrupts and event.time == 0
+  doAssert interrupts and event.time == 0 and event.extra == 0
   doAssert event.eventType == 2 and event.value in [7.culong, 9.culong]
   seen.add(100 + event.code.int)
 proc allEvents(event: ptr AosInputEvent; priv: pointer) {.cdecl.} =

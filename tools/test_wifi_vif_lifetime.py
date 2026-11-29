@@ -209,9 +209,19 @@ def vif_lifetime_source(mutation: str | None = None,
     for name in ["co_list_init", "co_list_push_front", "co_list_push_back", "co_list_pop_front",
                  "co_list_extract", "co_list_find"]:
         code += procedure(kernel, name)
-    for name in ["vif_mgmt_entry_init", "vif_mgmt_init", "vif_mgmt_register",
+    guard_mutations = {
+        "epoch": ("rxVifEpochs[index] == epoch", "true"),
+        "type": ("vif.vifType == ifaceType", "true"),
+        "active": ("not co_list_find(addr manager.activeList, node)", "true"),
+        "free": ("not co_list_find(addr manager.freeList, node) and", "true and"),
+    }
+    for name in ["vif_mgmt_entry_init", "vifReturnFree", "vif_mgmt_init", "vifDetachedCurrent", "vif_mgmt_register",
                  "vif_mgmt_unregister"]:
         body = procedure(vif, name)
+        if name == "vifDetachedCurrent" and mutation in guard_mutations:
+            old, new = guard_mutations[mutation]
+            assert body.count(old) == 1
+            body = body.replace(old, new)
         if name == "vif_mgmt_register" and mutation == "ap_reservation":
             old = ("  if vifType == VIF_TYPE_AP:\n"
                    "    # A detached AP still owns the shared beacon resources until reset.\n"
@@ -220,24 +230,14 @@ def vif_lifetime_source(mutation: str | None = None,
                    "        return 1\n")
             assert body.count(old) == 1
             body = body.replace(old, "")
-        if name == "vif_mgmt_unregister" and mutation not in [None, "ap_reservation"]:
-            if mutation == "epoch":
-                old, new = "rxVifEpochs[vifIdx] == retiredEpoch", "true"
-            elif mutation == "type":
-                old, new = "vif.vifType == vifType", "true"
-            elif mutation == "active":
-                old = "not co_list_find(addr env.activeList, cast[ptr CoListHdr](vifEntry)) and"
-                new = "true and"
-            elif mutation == "free":
-                old = "not co_list_find(addr env.freeList, cast[ptr CoListHdr](vifEntry))"
-                new = "true"
-            elif mutation == "prepare":
-                old = ("    if rxVifEpochs[vifIdx] != entryEpoch or vif.vifType != vifType or\n"
-                       "        not co_list_find(addr env.activeList, cast[ptr CoListHdr](vifEntry)):\n"
-                       "      return true\n")
+        if name == "vif_mgmt_unregister" and mutation not in [None, "ap_reservation", *guard_mutations]:
+            if mutation == "prepare":
+                old = ("      if rxVifEpochs[vifIdx] != entryEpoch or vif.vifType != vifType or\n"
+                       "          not co_list_find(addr env.activeList, cast[ptr CoListHdr](vifEntry)):\n"
+                       "        return true\n")
                 new = ""
             elif mutation == "deferred":
-                old = "    if not prepared:\n      return false\n"
+                old = "      if not prepared:\n        return false\n"
                 new = ""
             elif mutation == "counters":
                 old = ("  if vifType == VIF_TYPE_STA:\n    dec env.staCount\n"
@@ -527,6 +527,27 @@ def test_vif_registration_does_not_publish_after_callback_reset(
     run_program(tmp_path, mode,
                 vif_lifetime_source(platform=REGISTER_CALLBACK_PLATFORM) +
                 REGISTER_CALLBACK_CHECKS)
+
+
+@pytest.mark.parametrize("mode", ["checked", "firmware"])
+def test_station_only_rejects_ap_vif_before_mutating_state(
+    tmp_path: Path, mode: str
+) -> None:
+    checks = r'''
+reset()
+doAssert vif_mgmt_init()
+let originalEnv = env
+let originalVifs = vifs
+var assigned = 255'u8
+for kind in [VIF_TYPE_AP, 1'u8, 3'u8]:
+  doAssert vif_mgmt_register(addr mac[0], kind, false, addr assigned) == 1
+  doAssert assigned == 255 and env == originalEnv and vifs == originalVifs
+doAssert hwSets == 0 and starts == 0
+doAssert vif_mgmt_register(addr mac[0], VIF_TYPE_STA, false, addr assigned) == 0
+doAssert assigned == 0 and env.staCount == 1 and env.apCount == 0
+'''
+    run_program(tmp_path, mode, vif_lifetime_source() + checks,
+                defines=("bl808WifiStationOnly",))
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])

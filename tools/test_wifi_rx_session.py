@@ -22,7 +22,6 @@ type
   RxStationIdentity = object
     epoch: uint32
     vifEpochs: array[MAX_VIFS, uint32]
-    keyRevision: uint64
     station, vif: uint8
     captured, associated: bool
   Sta = object
@@ -34,7 +33,9 @@ var
   headers: array[3, RxSwDescView]
   payloads: array[3, RxPayloadHwDescView]
   rxStationIdentities: array[41, RxStationIdentity]
+  rxHarvestKeyRevisions: array[41, uint64]
   rxUploadEpochs: array[41, uint32]
+  rxCapturedChannels: array[41, bool]
   rxVifEpochs: array[MAX_VIFS, uint32]
   rxKeyRevision = 1'u64
   captureInterrupts = true

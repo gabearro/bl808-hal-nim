@@ -8,6 +8,7 @@ import struct
 import pytest
 
 from test_wifi_disconnect_tx import procedure
+from test_wifi_message_allocation import WIFI_WORD_LAYOUT
 from test_wifi_tx_policy import compile_and_run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -173,7 +174,7 @@ def test_fixed_rate(mode, tmp_path):
                                  for stats in profiles()))
     layout = (FW / "layout_types.nim").read_text()
     helpers = (FW / "runtime_helpers.nim").read_text()
-    source = PLATFORM
+    source = WIFI_WORD_LAYOUT + PLATFORM
     source += "\ntype\n  RcRateEntryView" + layout.split("  RcRateEntryView", 1)[1].split("  TxFrameEnvView", 1)[0]
     source += "\ntype\n  MeRcSetRateReqPayload" + layout.split("  MeRcSetRateReqPayload", 1)[1].split("  MeTrafficIndReqPayload", 1)[0]
     source += "\nconst MeRcSetRateReqPayloadSize = sizeof(MeRcSetRateReqPayload).uint32\n"

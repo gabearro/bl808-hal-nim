@@ -10,6 +10,7 @@ import pytest
 from test_wifi_ap_teardown import procedure
 from test_wifi_beacon_frames import AP_EXTRAS_PLATFORM
 from test_wifi_disconnect_tx import procedure as fw_procedure, ps_machine_source
+from test_wifi_message_allocation import WIFI_WORD_LAYOUT
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +51,7 @@ const
   MM_SET_BSSID_REQ = 20'u16
   MM_SET_BASIC_RATES_REQ = 18'u16
   MM_SET_BEACON_INT_REQ = 16'u16
+  MM_SET_EDCA_REQ = 22'u16
   MM_SET_VIF_STATE_REQ = 24'u16
   MM_SET_VIF_STATE_CFM = 25'u16
   MM_BCN_CHANGE_REQ = 45'u16
@@ -91,6 +93,7 @@ type
     pendingBssParams: CoList
     embeddedEnabled, flags, vifIdx, cryptoType, selfStaIdx, maxSta, staCount: uint8
     securityIe: array[64, uint8]
+  ApmEnvView = Apm
   Context = object
     contextIndexOrMarker, invalidMarker: uint8
   Callbacks = object
@@ -108,13 +111,10 @@ var
   callbacks: Callbacks
   wpa_cbs: pointer
   apmStartConfirmation, apmStartBeaconMessage, apmStartVifMessage: pointer
-  apmStartReplyPool: array[6, pointer]
-  apmStartReplyIndex: int
   apmStartRequest, apmStartReply: pointer
   apmStartReplyId: uint16
   apmStartReplySource: uint8
   apmStartReplyPublished: bool
-  apmRollbackCommands, apmRollbackReplies: array[3, pointer]
   apmStartSideEffects, apmRollbackActive, apmRollbackHaltPending: bool
   apmRollbackStatus: uint8
   apmStopActive: bool
@@ -142,6 +142,7 @@ var
   idleRequests: int
   phyNss: uint8
   allocated: seq[pointer]
+  requeueAsSaved: pointer
   cfms: seq[ApmStartCfmPayload]
   controlReplies: seq[tuple[id: uint16, src, dst: uint8, length: uint32]]
   configCfmSawCommand: bool
@@ -199,7 +200,19 @@ proc ke_msg_alloc(id: uint16; dst, src: uint8; n: uint32): pointer =
   result = newMessage(id, dst, src, n)
   if id == MM_SET_BASIC_RATES_REQ:
     cast[ptr MmSetBasicRatesReqPayload](result).band = 0xFF
-proc ke_msg_free(h: pointer) =
+proc ke_msg_try_alloc(id: uint16; dst, src: uint8; n: uint32): pointer =
+  doAssert false, "AP setup must use the allocator that requests recovery"
+proc apmControlFreeAddress(header: pointer): pointer {.noinline.}
+proc ke_msg_free(header: pointer) =
+  if requeueAsSaved != nil and header == requeueAsSaved:
+    requeueAsSaved = nil
+    let node = cast[ptr Header](header)
+    doAssert keMsgQueueSaved.first == nil
+    node.next = nil
+    keMsgQueueSaved = CoList(first: node, last: node)
+    return
+  let h = apmControlFreeAddress(header)
+  if h == nil: return
   let p = keMsgPayload(cast[ptr Header](h))
   let index = allocated.find(p)
   doAssert index >= 0, "double free or unowned message"
@@ -439,17 +452,18 @@ proc me_build_beacon(buf: pointer; vif: uint8; tim: ptr uint16;
   tim[] = 80
   timLength[] = 6
   200
+proc expectApRollbackReserve() =
+  doAssert apmRollbackReserve != nil
+  doAssert allocated == @[cast[pointer](apmRollbackReserve)]
+  doAssert apmPublishedReserves == nil and apmUnsentReplies == nil
 proc reset(vif: uint8; secure = true) =
   poolBusy = false
   beaconResets = 0
   beaconStops = 0
-  # Successful startup intentionally retains only the six teardown buffers.
-  var reserved: seq[pointer]
-  for pool in [apmRollbackCommands, apmRollbackReplies]:
-    for p in pool:
-      if p != nil: reserved.add(p)
-  doAssert allocated.len == reserved.len
-  for p in allocated: doAssert p in reserved
+  if apmRollbackReserve == nil:
+    doAssert allocated.len == 0 and apmPublishedReserves == nil
+  else:
+    expectApRollbackReserve()
   apmFreeStartBuffers()
   doAssert allocated.len == 0
   apm = default(Apm)
@@ -458,13 +472,9 @@ proc reset(vif: uint8; secure = true) =
   apmStartConfirmation = nil
   apmStartBeaconMessage = nil
   apmStartVifMessage = nil
-  apmStartReplyPool = default(typeof(apmStartReplyPool))
-  apmStartReplyIndex = 0
   apmStartRequest = nil
   apmStartReply = nil
   apmStartReplyPublished = false
-  apmRollbackCommands = default(typeof(apmRollbackCommands))
-  apmRollbackReplies = default(typeof(apmRollbackReplies))
   apmStartSideEffects = false
   apmRollbackActive = false
   apmRollbackHaltPending = false
@@ -678,7 +688,8 @@ for vif in 0'u8 .. 1'u8:
     failAt = kernelAllocations + 1
     drainStartup()
     doAssert kernelAllocations == allocationsBefore
-    doAssert requestFreed and allocated.len == 6 and cfms.len == 1
+    doAssert requestFreed and cfms.len == 1
+    expectApRollbackReserve()
     doAssert cfms[0] == ApmStartCfmPayload(status: 0, vifIdx: vif,
                                           channelContextIndex: 2, staIdx: vif + 5)
     doAssert apm.connectInfo == nil and state == ApmIdleState and vifs[vif].state == 1
@@ -702,7 +713,7 @@ for vif in 0'u8 .. 1:
     doAssert vifs[vif].state == 0 and timers.len == 0
     doAssert channelDeletes == 1 and apm.hostapdCtx == nil
 
-for failure in 1 .. 20:
+for failure in 1 .. 10:
   reset(0)
   failAt = failure
   doAssert dispatchStart() == KeMsgConsumed
@@ -790,7 +801,8 @@ let r64 = apmStartReqView(request)
 for i in 0 ..< 64: r64.passphrase[i] = 'x'.uint8
 doAssert dispatchStart() == KeMsgNoFree
 drainStartup()
-doAssert cfms[0].status == 0 and allocated.len == 6
+doAssert cfms[0].status == 0
+expectApRollbackReserve()
 apm.hostapdCtx = nil
 
 for busy in [1'u16, 2]:
@@ -823,7 +835,7 @@ for stage in 0 ..< 6:
       doAssert cfms[0].status == 1 and allocated.len == 0
       doAssert keMsgQueueSent.first == nil
       doAssert apmStartRequest == nil and apmStartReply == nil
-      for reply in apmStartReplyPool: doAssert reply == nil
+      doAssert apmUnsentReplies == nil and apmPublishedReserves == nil
 
 # A correlated reply in the wrong state is consumed before abort cleanup, so
 # the dispatcher remains its sole owner and does not double free it.
@@ -849,16 +861,16 @@ def program_source() -> str:
     layout = (FW / "layout_types.nim").read_text()
     names = ["ApFrameExtras", "ApmStartInfoView", "ApmStartChannelView", "ApmStartReqView",
              "ApmStartCfmPayload", "ApmStopReqPayload", "MmBcnChangeReqPayload", "MmBcnChangeCfmPayload", "MmSetVifStateReqPayload",
-             "MeSetPsDisableReqPayload", "MmSetBssidReqPayload", "MmSetBasicRatesReqPayload",
+             "MeSetPsDisableReqPayload", "MmSetBssidReqPayload", "MmSetBasicRatesReqPayload", "MmSetEdcaReqPayload",
              "MmSetBeaconIntReqPayload", "MeSetActiveReqPayload", "ScanChannelEntry",
              "ChanCtxtDefView", "RateSetView", "WpaBeaconRegisterParamView", "VifApConfigOverlay",
              "StatusCfmPayload", "MmSetIdleReqPayload", "MmSetPsModeReqPayload", "MeConfigReqPayload"]
-    types = "type\n"
+    types = WIFI_WORD_LAYOUT + "type\n"
     for name in names:
         types += "  " + name + layout.split("  " + name, 1)[1].split("\n\n  ", 1)[0] + "\n"
     types += "const\n"
     for name in ["ApmStartCfmPayload", "MmSetVifStateReqPayload", "MeSetPsDisableReqPayload",
-                 "MmSetBssidReqPayload", "MmSetBasicRatesReqPayload", "MmSetBeaconIntReqPayload",
+                 "MmSetBssidReqPayload", "MmSetBasicRatesReqPayload", "MmSetBeaconIntReqPayload", "MmSetEdcaReqPayload",
                  "MeSetActiveReqPayload", "StatusCfmPayload", "MmSetIdleReqPayload",
                  "MmSetPsModeReqPayload", "MeConfigReqPayload"]:
         types += f"  {name}Size = sizeof({name}).uint32\n"
@@ -870,22 +882,23 @@ def program_source() -> str:
         helpers += match.group(0)
     scan = (FW / "scan_station_ap_me.nim").read_text()
     handlers = (FW / "task_handlers.nim").read_text()
-    bodies = ""
+    bodies = (FW / "ap_control_reserve.nim").read_text()
     bodies += procedure((FW / "rx_layer.nim").read_text(), "rxInvalidateQuiescentVif")
     bodies += procedure((FW / "rx_layer.nim").read_text(), "rxInvalidateVif")
     bodies += "proc apm_start_cfm*(param: pointer) {.exportc, cdecl.}\n"
     bodies += "proc apm_send_next_bss_param*(param: pointer) {.exportc, cdecl.}\n"
     kernel = (FW / "kernel_mac_channel.nim").read_text()
-    bodies += procedure(kernel, "ke_queue_extract")
-    for name in ["apmStartPendingForVif", "apmPrepareRollbackBuffers", "apmPrepareStartReplies", "apmSendStartRequest",
-                 "apmTakeStartReply", "apmConsumeStartReply", "apmStartMessageMatches",
-                 "apmCancelStartExchange"]:
+    for name in ["ke_queue_extract", "keQueuedPayloadMatches", "keCancelQueuedPayload"]:
+        bodies += procedure(kernel, name)
+    bodies += (FW / "control_requests.nim").read_text() + (FW / "bss_requests.nim").read_text()
+    for name in ["apmStartPendingForVif", "apmFreeRollbackBuffers", "apmAllocateMessageReserve",
+                 "apmPrepareRollbackBuffers", "apmPrepareStartReplies", "apmSendStartRequest",
+                 "apmTakeStartReply", "apmConsumeStartReply", "apmCancelStartExchange"]:
         bodies += procedure(scan, name)
     for name in ["ke_msg_alloc_reply", "ke_msg_send_basic_reply", "mmBeaconChangeConfirm"]:
         bodies += procedure(kernel, name)
     bodies += "\nwhen not declared(ke_reschedule_saved_messages):\n  proc ke_reschedule_saved_messages(task: uint8): bool {.discardable.} = false\n"
-    for name in ["meControlMessageMatches", "meCancelQueuedPayload",
-                 "meControlReset", "meTakeControlReply", "meReserveControl", "meForwardControl",
+    for name in ["meControlReset", "meTakeControlReply", "meReserveControl", "meForwardControl",
                  "meBeginControl", "meCompleteControl"]:
         bodies += procedure(handlers, name)
     bodies += ("\nwhen not declared(ke_msg_forward_and_change_id):\n"
@@ -893,7 +906,9 @@ def program_source() -> str:
                             fw_procedure(kernel, "ke_msg_forward_and_change_id").splitlines()) + "\n")
     bodies += ps_machine_source("psAnswer", record=False)
     for name in ["apm_embedded_enabled", "me_rate_translate", "me_get_basic_rates", "me_add_chan_ctx",
-                 "meBeaconFrameLength", "apmFreeStartBuffers", "apmFinishStop", "apmContinueStartRollback", "apmBeginStartRollback", "apmResumeHaltRollback",
+                 "meBeaconFrameLength", "apmFreeStartBuffers", "apmClearSecurityFields",
+                 "apmNotifySecurityStopped", "apmReleaseSecurity", "apmFinishStop",
+                 "apmContinueStartRollback", "apmBeginStartRollback", "apmResumeHaltRollback",
                  "apmVifNeedsStop", "apmBeginStop", "apmPrepareVifRemoval", "apm_stop",
                  "apm_start_cfm", "apm_send_next_bss_param",
                  "apm_set_bss_param", "apm_bcn_set"]:
@@ -908,8 +923,8 @@ def program_source() -> str:
                  "mm_bcn_change_cfm_handler", "mm_set_vif_state_cfm_handler_apm", "mm_bss_param_setting_handler_apm",
                  "me_set_active_cfm_handler_apm", "me_set_ps_disable_cfm_handler_apm"]:
         bodies += procedure(handlers, name)
-    platform, reset = PLATFORM.split("proc reset(", 1)
-    return types + helpers + platform + AP_EXTRAS_PLATFORM + bodies + "proc reset(" + reset
+    platform, checks = PLATFORM.split("proc expectApRollbackReserve", 1)
+    return types + helpers + platform + AP_EXTRAS_PLATFORM + bodies + "proc expectApRollbackReserve" + checks
 
 
 def run_program(tmp_path: Path, build: str, checks: str, *, lease: bool = False) -> None:
@@ -934,6 +949,56 @@ def run_program(tmp_path: Path, build: str, checks: str, *, lease: bool = False)
 @pytest.mark.parametrize("build", ["checked", "release", "asan"])
 def test_ap_start_transaction(tmp_path: Path, build: str) -> None:
     run_program(tmp_path, build, CHECKS)
+
+
+@pytest.mark.parametrize("build", ["checked", "release", "asan"])
+def test_ap_cancel_keeps_message_requeued_by_free(tmp_path: Path, build: str) -> None:
+    run_program(tmp_path, build, r'''
+for published in [false, true]:
+  reset(0)
+  ke_msg_free(keMsgHdrFromPayload(request))
+  let command = if published: nil else: newMessage(0x727, TASK_MM, TASK_APM, 0)
+  let reply = newMessage(0x728, TASK_APM, TASK_MM, 0)
+  apmStartRequest = command
+  apmStartReply = reply
+  apmStartReplyPublished = published
+  let queued = if published: reply else: command
+  ke_msg_send(queued)
+  let header = keMsgHdrFromPayload(queued)
+  requeueAsSaved = header
+  apmCancelStartExchange()
+  doAssert apmStartRequest == nil and apmStartReply == nil and not apmStartReplyPublished
+  doAssert keMsgQueueSent.first == nil and keMsgQueueSaved.first == header
+  doAssert allocated == @[queued]
+  keCancelQueuedPayload(queued)
+  doAssert allocated.len == 0 and keMsgQueueSaved.first == nil
+''')
+
+
+@pytest.mark.parametrize("build", ["checked", "release", "asan"])
+def test_ap_reserves_retire_independently(tmp_path: Path, build: str) -> None:
+    run_program(tmp_path, build, r'''
+reset(0)
+ke_msg_free(keMsgHdrFromPayload(request))
+let startup = apmAllocateMessageReserve()
+let rollback = apmAllocateMessageReserve()
+doAssert startup != nil and rollback != nil
+apmReserveReplies(startup, 0)
+apmReserveReplies(rollback, 3)
+apmUnsentReplies = nil  # Every cell belongs to the dispatcher.
+for index in 0 ..< startup.cells.high:
+  ke_msg_free(addr startup.cells[index].header)
+  ke_msg_free(addr rollback.cells[index].header)
+let ordinary = newMessage(0x777, TASK_MM, TASK_APM, 0)
+ke_msg_free(keMsgHdrFromPayload(ordinary))
+doAssert allocated == @[cast[pointer](startup), cast[pointer](rollback)]
+# The final startup reply can retire after the rollback has been queued.
+ke_msg_free(addr startup.cells[startup.cells.high].header)
+doAssert allocated == @[cast[pointer](rollback)]
+doAssert apmPublishedReserves == rollback and rollback.next == nil
+ke_msg_free(addr rollback.cells[rollback.cells.high].header)
+doAssert allocated.len == 0 and apmPublishedReserves == nil
+''')
 
 
 def test_ap_key_setup_failure_rolls_back_even_if_vendor_returns_context(tmp_path: Path) -> None:

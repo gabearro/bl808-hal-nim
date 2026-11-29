@@ -2,10 +2,10 @@ proc bl808_wifi_backend_init(conf: ptr WifiConf): cint
   {.importc: "bl808_wifi_backend_init", cdecl.}
 proc bl808_wifi_backend_poll*(iterations: uint32)
   {.importc: "bl808_wifi_backend_poll", cdecl.}
-proc bl808_wifi_backend_set_work_hook*(hook: proc() {.cdecl.})
+proc bl808_wifi_backend_set_work_hook*(hook: proc() {.cdecl, raises: [].})
   {.importc: "bl808_wifi_backend_set_work_hook", cdecl.}
 proc bl808_wifi_backend_signal_work*()
-  {.importc: "bl808_wifi_backend_signal_work", cdecl.}
+  {.importc: "bl808_wifi_backend_signal_work", cdecl, raises: [].}
 proc bl808_wifi_backend_service*(maxRounds: uint32): uint32
   {.importc: "bl808_wifi_backend_service", cdecl.}
 proc bl808_wifi_backend_work_pending*(): bool

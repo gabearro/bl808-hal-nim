@@ -6,7 +6,8 @@ import pytest
 
 from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
-from test_wifi_rf_power_replay import RF, array_constant, source
+from test_wifi_rf_power_replay import RF, source, full_calibration_sequence_source
+from test_wifi_rf_txcal import txcal_gain_tables, txcal_row_search
 from test_wifi_rf_txcal_setup import setup_source
 
 
@@ -276,8 +277,7 @@ def test_completion_replays_before_restore_and_wlan_uses_record_three(tmp_path: 
     rf = RF.read_text()
     code = setup_source(()).replace("doAssert tag in [0xB1'u32, 0xB2, 0xB5]", "discard tag")
     code = code.replace("rfPriWriteTxPowerTable", "unusedRfPriWriteTxPowerTable")
-    for name in ("RfPriTxcalParams", "RfPriBzTxcalParams"):
-        code += array_constant(rf, name)
+    code += txcal_gain_tables(rf)
     code += r'''
 var replayCount, restoreCount, rows: int
 var expectedScope: RfPriPowerTableScope
@@ -291,8 +291,8 @@ proc rfPriPopulateWb03TxcalRf70ReplayFields() = discard
 proc rfPriApplyTxcalLowBandRf70ReplayNibble() = discard
 proc prepareRfTxcalSearchStage() = discard
 proc chooseRfTxcalOsdacCode(): uint32 = 10
-proc configureRfPriTxcalGain(index: int; params: array[7, uint32]) = discard
-proc configureRfPriTxcalGain(power: RfPriTxPowerTableRow; params: array[7, uint32]) = discard
+proc configureRfPriTxcalGain(index: int; gain: RfPriTxcalGain) = discard
+proc configureRfPriTxcalGain(power: RfPriTxPowerTableRow; gain: RfPriTxcalGain) = discard
 proc tuneRfTxcalRowPower(target, code: uint32): uint32 = 0
 proc primeRfTxcalSearch() = doAssert false
 proc writeRfTxcalParam(parameter: uint32; value: int32) = doAssert false
@@ -313,6 +313,7 @@ proc restoreRfPriCalState(saved: uint32) =
   rf70.txcalTosdac600 = saved600
   rf70.calMode14 = savedMode
 '''
+    code += txcal_row_search(rf)
     for name in ("publishRfTxcalActiveRecord", "runRfPriBzTxcal" if bz else "runRfPriTxcal"):
         if f"proc {name}(" in rf: code += procedure(rf, name)
     code += f"\nconst Bz = {'true' if bz else 'false'}\n"
@@ -351,7 +352,7 @@ proc expectedRecords(words: var array[43, uint32]; wlan, bz: bool) =
   for domain in 0 ..< 2:
     if (domain == 0 and not wlan) or (domain == 1 and not bz): continue
     for slot in 0 ..< (if domain == 0: 13 else: 4):
-      let record = if domain == 0: bl808RfTxPowerTableIndex[slot].int else: bl808RfBzTargetPowerRecords[slot]
+      let record = if domain == 0: rfPriTxPowerIndex(slot).int else: bl808RfBzTargetPowerRecords[slot]
       let offset = (if domain == 0: 0x68 else: 0xF8) + record * 8
       let word = (if domain == 0: 3 else: 35) + slot * 2
       field(words[word], 0, 11, bytes[offset + 2].int32 or (bytes[offset + 3].int32 shl 8))
@@ -403,7 +404,7 @@ proc replayRfPriCalRegisters() = inc unexpected
 proc rfPriReplayWb03Rf70FromTxcalCalWords() = inc unexpected
 proc rfPriSnapshotStage(tag: uint32) = discard
 '''
-    code += procedure(RF.read_text(), "runRfPriFullCalRestoreBaseline")
+    code += full_calibration_sequence_source(RF.read_text())
     run_program(tmp_path, mode, code + r'''
 for board in [false, true]:
   for crystal in 0'u32 ..< 6:

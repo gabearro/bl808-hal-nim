@@ -24,19 +24,13 @@ proc regUpdate32(reg, mask, value: uint32) {.inline.} =
 proc zero(memory: pointer; byteCount: uint) {.inline.} = discard c_memset(memory, 0, byteCount.csize_t)
 proc copyMem(dest, src: pointer; byteCount: uint) {.inline.} = discard c_memcpy(dest, src, byteCount.csize_t)
 proc wifiHwRaw(): pointer {.inline.} = cast[pointer](addr wifi_hw)
-proc mgmrRaw(): pointer {.inline.} = cast[pointer](addr wifiMgmr)
-proc staIface(): pointer {.inline.} = ptrAt(mgmrRaw(), MgmrStaOff)
-proc apIface(): pointer {.inline.} = ptrAt(mgmrRaw(), MgmrApOff)
+proc staIface(): pointer {.inline.} = addr staInterface
+proc apIface(): pointer {.inline.} = addr apInterface
 proc ifaceNetif(iface: pointer): pointer {.inline.} =
-  when defined(bl808WifiRealLwip):
-    if iface == staIface():
-      cast[pointer](addr bl808_real_sta_netif)
-    elif iface == apIface():
-      cast[pointer](addr bl808_real_ap_netif)
-    else:
-      nil
+  if iface == staIface() or iface == apIface():
+    addr cast[ptr WifiWlanIface](iface).netif
   else:
-    ptrAt(iface, WifiIfaceNetifOff)
+    nil
 proc netifHwaddr(netif: pointer): ptr uint8 {.inline.} =
   when defined(bl808WifiRealLwip):
     realNetifHwaddr(cast[ptr Netif](netif))

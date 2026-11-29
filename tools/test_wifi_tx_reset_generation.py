@@ -57,9 +57,14 @@ for lower in [true, false]:
       backup = default(typeof(backup))
     if lower: discard txl_cntrl_push(addr frames[0], 3)
     else: doAssert not txu_cntrl_push(addr frames[0], 3)
-    doAssert fired and publications == 0,
-      "lower=" & $lower & " stage=" & stage & " publications=" & $publications
-    doAssert txEnv.packetCounter == 1 and droppedStatus == 0xC0020000'u32
+    doAssert fired
+    if stage == "ps":
+      # Power-save bookkeeping runs after publication. The reset clears
+      # that publication, and preparation must return without retrying it.
+      doAssert publications == 1 and txEnv.packetCounter == 0
+    else:
+      doAssert publications == 0, "lower=" & $lower & " stage=" & stage
+      doAssert txEnv.packetCounter == 1 and droppedStatus == 0xC0020000'u32
     doAssert hostPublished.len == 0 and interrupts
     for ac in 0 .. 4:
       doAssert backup[ac].first == nil and txEnv.ac[ac].pending.first == nil

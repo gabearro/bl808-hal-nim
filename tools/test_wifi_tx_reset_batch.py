@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from test_wifi_disconnect_tx import FW, procedure
+from test_wifi_disconnect_tx import FW, procedure, tx_host_completion_source
 from test_wifi_message_allocation import run_program
 from test_wifi_tx_flush_lifetime import PLATFORM
 
@@ -49,6 +49,7 @@ proc ipcTxHwDescWordHalfword(ac: uint32): uint16 = ac.uint16
 '''
     tx = (FW / "tx_layer.nim").read_text()
     functions = procedure((FW / "tx_upper.nim").read_text(), "txu_cntrl_cfm")
+    functions += tx_host_completion_source(tx)
     for name in ["txl_frame_cfm", "txlFrameConfirmPending", "txl_frame_evt",
                  "txl_frame_release", "txl_cfm_flush", "txl_cntrl_halt_ac",
                  "txlDetachAc", "txl_cntrl_flush_ac", "txl_cntrl_clear_ac",

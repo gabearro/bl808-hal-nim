@@ -30,6 +30,7 @@ proc rx_swdesc_init*() {.exportc, cdecl.} =
   defer: irqRestore(saved)
   inc rxInitializationEpoch
   rxStationIdentities = default(typeof(rxStationIdentities))
+  rxCapturedChannels = default(typeof(rxCapturedChannels))
   for rxSwTableIndex in 0 ..< WifiRxRingSlots:
     inc rxUploadEpochs[rxSwTableIndex]
     rxSwTableDescAt(rxSwTableIndex).firstHeaderDesc =
@@ -41,8 +42,8 @@ proc rxInitializeHwDescriptors(resetAll: uint32): bool =
   let saved = irqSave()
   inc rxInitializationEpoch
   let generation = rxInitializationEpoch
-  let enterFn = cast[proc(): uint32 {.cdecl.}](blOpsFunc(20))
-  let leaveFn = cast[proc(level: uint32) {.cdecl.}](blOpsFunc(24))
+  let enterFn = cast[proc(): uint32 {.cdecl, raises: [].}](blOpsFunc(20))
+  let leaveFn = cast[proc(level: uint32) {.cdecl, raises: [].}](blOpsFunc(24))
   irqRestore(saved)
   if enterFn == nil or leaveFn == nil:
     assert_rec("rxl_hwdesc.c", "RX critical callbacks", 0)
@@ -262,8 +263,8 @@ proc rxl_hwdesc_dump*() {.exportc, cdecl, noinline.} =
     cast[PutsFn](putsFuncPtr)("---------- rxl_hwdesc_dump -------\r\n")
   printFn("rx_dma_hdrdesc: %d\r\n", WifiRxRingSlots.cint)
   block:
-    let enterFn = cast[proc(): uint32 {.cdecl.}](blOpsFunc(20))
-    let leaveFn = cast[proc(level: uint32) {.cdecl.}](blOpsFunc(24))
+    let enterFn = cast[proc(): uint32 {.cdecl, raises: [].}](blOpsFunc(20))
+    let leaveFn = cast[proc(level: uint32) {.cdecl, raises: [].}](blOpsFunc(24))
     let entered = enterFn != nil and leaveFn != nil
     let level = if entered: enterFn() else: 0'u32
     defer:
@@ -393,8 +394,7 @@ proc rxMpduDescIndex(desc: pointer): int {.inline.} =
     return -1
   (offset div sizeof(RxSwTableDescView).uint).int
 
-proc rxMpduHeader(desc: pointer): ptr RxSwDescView {.inline.} =
-  let index = rxMpduDescIndex(desc)
+proc rxMpduHeaderAt(desc: pointer; index: int): ptr RxSwDescView {.noinline.} =
   if index < 0 or index >= rx_dma_hdrdesc.len div sizeof(RxHeaderHwDescView):
     return nil
   let header = rxHeaderHwDescAt(index)
@@ -402,6 +402,9 @@ proc rxMpduHeader(desc: pointer): ptr RxSwDescView {.inline.} =
       header.swDesc != pointerAddrU32(desc):
     return nil
   rxSwDescView(cast[pointer](header))
+
+proc rxMpduHeader(desc: pointer): ptr RxSwDescView {.inline.} =
+  rxMpduHeaderAt(desc, rxMpduDescIndex(desc))
 
 proc rxPayloadDescIndex(desc: pointer): int {.inline.} =
   let base = cast[uint](addr rx_payload_desc[0])
@@ -417,6 +420,9 @@ proc rxPayloadDescIndex(desc: pointer): int {.inline.} =
 proc rxForgetStation(header: pointer) =
   let index = rxHeaderDescIndex(header)
   if index >= 0:
+    let saved = irqSave()
+    defer: irqRestore(saved)
+    rxCapturedChannels[index] = false
     inc rxUploadEpochs[index]
     rxStationIdentities[index] = default(RxStationIdentity)
 
@@ -431,6 +437,10 @@ proc rxUploadCurrent(desc: pointer; generation: uint32): bool =
 proc rxInvalidateUpload(desc: pointer) =
   let index = rxMpduDescIndex(desc)
   if index >= 0:
+    let saved = irqSave()
+    defer: irqRestore(saved)
+    # Invalidate the channel snapshot with the generation it belongs to.
+    rxCapturedChannels[index] = false
     inc rxUploadEpochs[index]
 
 proc rxInvalidateQuiescentVif(vifIdx: uint8; selected: uint8) =
@@ -452,10 +462,10 @@ proc rxCaptureStation(desc: pointer; flags: uint32; statusWord: ptr uint32 = nil
   let index = rxMpduDescIndex(desc)
   if index < 0:
     return
+  rxCapturedChannels[index] = false
   inc rxUploadEpochs[index]
   var identity = RxStationIdentity(captured: true, station: 0xFF, vif: 0xFF,
     vifEpochs: rxVifEpochs,
-    keyRevision: rxKeyRevision,
     associated: (flags and 0x02000000'u32) != 0)
   if identity.associated:
     let hardwareStation = (flags shr 15) and 0x3FF'u32
@@ -471,9 +481,10 @@ proc rxCaptureStation(desc: pointer; flags: uint32; statusWord: ptr uint32 = nil
         identity.station = station
         identity.vif = sta.instNbr
         identity.epoch = staDeleteEpoch(station)
+  rxHarvestKeyRevisions[index] = rxKeyRevision
   rxStationIdentities[index] = identity
 
-proc rxIdentityCurrent(identity: RxStationIdentity): bool =
+proc rxIdentityCurrent(identity {.byref.}: RxStationIdentity): bool {.noinline.} =
   if not identity.captured:
     return false
   if identity.vif != 0xFF:
@@ -492,6 +503,13 @@ proc rxStationCurrent(desc: pointer): bool =
   let index = rxMpduDescIndex(desc)
   index >= 0 and rxIdentityCurrent(rxStationIdentities[index])
 
+proc rxCurrentMpdu(desc: pointer; generation: uint32): ptr RxSwDescView {.noinline.} =
+  let index = rxMpduDescIndex(desc)
+  if index < 0 or rxUploadEpochs[index] != generation or
+      not rxIdentityCurrent(rxStationIdentities[index]):
+    return nil
+  rxMpduHeaderAt(desc, index)
+
 proc rxCaptureChannel(desc: pointer) =
   let saved = irqSave()
   defer: irqRestore(saved)
@@ -502,16 +520,13 @@ proc rxCaptureChannel(desc: pointer) =
   let generation = rxUploadGeneration(desc)
   var channel: array[2, uint32]
   phy_get_channel_raw(addr channel[0], 0)
-  if not rxUploadCurrent(desc, generation) or not rxStationCurrent(desc) or
-      rxMpduHeader(desc) != header: return
+  if rxCurrentMpdu(desc, generation) != header: return
   copyMem(addr header.channelInfo[0], addr channel[0], sizeof(channel))
-  rxStationIdentities[index].channelGeneration = generation
-  rxStationIdentities[index].channelCaptured = true
+  rxCapturedChannels[index] = true
 
 proc rxCapturedChannelCurrent(desc: pointer): bool =
   let index = rxMpduDescIndex(desc)
-  index >= 0 and rxStationIdentities[index].channelCaptured and
-    rxStationIdentities[index].channelGeneration == rxUploadGeneration(desc)
+  index >= 0 and rxCapturedChannels[index]
 
 proc rxReadCapturedChannel(desc: pointer; channel: var array[2, uint32]): bool =
   let saved = irqSave()
@@ -537,20 +552,16 @@ proc rxBindVif(desc: pointer; vifIdx: uint8): bool =
   identity.vif = vifIdx
   rxIdentityCurrent(identity[])
 
-proc rxMgtMessageCurrent(header: pointer; protection: ptr RxMgtProtection = nil): bool =
+proc rxMgtMessageCurrent(header: pointer; protection: ptr RxMgtProtection = nil): bool {.raises: [].} =
   let saved = irqSave()
   defer: irqRestore(saved)
   when defined(bl808WifiDiagPeerRxAdmission):
     if protection != nil: protection[] = rxMgtProtectionUnknown
-  var node = rxMgtIdentities
-  while node != nil:
-    if node.message == header:
-      result = rxIdentityCurrent(node.identity)
-      when defined(bl808WifiDiagPeerRxAdmission):
-        if result and protection != nil: protection[] = node.identity.mgmtProtection
-      return
-    node = node.next
-  true
+  let node = cast[ptr RxMgtIdentityNode](keMsgFindIdentity(rxMgtIdentities, header))
+  if node == nil: return true
+  result = rxIdentityCurrent(node.identity)
+  when defined(bl808WifiDiagPeerRxAdmission):
+    if result and protection != nil: protection[] = node.identity.mgmtProtection
 
 proc rxMgtNoteProtection(desc: pointer; generation: uint32; protection: RxMgtProtection) =
   when defined(bl808WifiDiagPeerRxAdmission):
@@ -562,14 +573,7 @@ proc rxMgtNoteProtection(desc: pointer; generation: uint32; protection: RxMgtPro
       rxStationIdentities[index].mgmtProtection = protection
 
 proc rxMgtForget(header: pointer) =
-  let saved = irqSave()
-  defer: irqRestore(saved)
-  var link = addr rxMgtIdentities
-  while link[] != nil:
-    if link[].message == header:
-      link[] = link[].next
-      return
-    link = addr link[].next
+  discard keMsgRemoveIdentity(rxMgtIdentities, header)
 
 proc rxMgtIdentityAt(payload: pointer; payloadLength: uint32): ptr RxMgtIdentityNode =
   const mask = alignof(RxMgtIdentityNode).uint - 1
@@ -587,7 +591,7 @@ proc rxMgtAllocMessage(frame: pointer; destination: uint8;
     let saved = irqSave()
     defer: irqRestore(saved)
     identity = rxStationIdentities[index]
-    generation = rxUploadGeneration(frame)
+    generation = rxUploadEpochs[index]
     if not rxIdentityCurrent(identity):
       return nil
   const
@@ -606,40 +610,46 @@ proc rxMgtAllocMessage(frame: pointer; destination: uint8;
   block:
     let saved = irqSave()
     defer: irqRestore(saved)
-    current = rxUploadCurrent(frame, generation) and rxIdentityCurrent(identity)
+    current = rxUploadEpochs[index] == generation and rxIdentityCurrent(identity)
     if current:
       let node = rxMgtIdentityAt(result, payloadLength)
-      node.message = cast[pointer](header)
+      node.link = KeMsgIdentity(next: rxMgtIdentities, header: header)
       node.identity = identity
-      node.next = rxMgtIdentities
-      rxMgtIdentities = node
+      rxMgtIdentities = addr node.link
   if not current:
     ke_msg_free(header)
     return nil
 
-proc rxPayloadBufferValid(desc: pointer): bool {.inline.} =
-  let index = rxPayloadDescIndex(desc)
-  if index < 0:
-    return false
-  cast[ptr RxPayloadHwDescView](desc).bufferAddr ==
-    pointerAddrU32(addr rxPayloadBufferAt(index).payloadBytes[0])
+type RxPayloadChecks = enum
+  rxPayloadLinks  # Recycle or transfer a chain that may have been stripped.
+  rxPayloadUpload # Require pool-backed buffers that are still firmware-owned.
+  rxPayloadFresh  # Also require the original buffer start before stripping.
 
-proc rxPayloadChainBounds(head: pointer; previous, last: var pointer): uint8 =
+proc rxPayloadChainBounds(head: pointer; previous, last: var pointer;
+                          checks = rxPayloadLinks): uint8 {.noinline.} =
   ## Status bit 0 marks the final payload descriptor, not DMA ownership.
   ## Check the whole frame before publishing or changing any ownership flags.
   previous = nil
   last = nil
   var current = head
   var predecessor: pointer = nil
-  var visited = 0'u64
-  for count in 1 .. rx_payload_desc.len div sizeof(RxPayloadHwDescView):
+  const descriptorCount = rx_payload_desc.len div sizeof(RxPayloadHwDescView)
+  type VisitMask = (when descriptorCount <= 32: uint32 else: uint64)
+  var visited: VisitMask
+  for count in 1 .. descriptorCount:
     let index = rxPayloadDescIndex(current)
     if index < 0:
       return 0
-    let bit = 1'u64 shl index
+    let bit = VisitMask(1) shl index
     if (visited and bit) != 0:
       return 0
     visited = visited or bit
+    if checks != rxPayloadLinks:
+      let dma = cast[ptr RxPayloadHwDescView](current)
+      if dma.usedFlag != 0 or dma.bufferAddr !=
+          pointerAddrU32(addr rxPayloadBufferAt(index).payloadBytes[0]) or
+          (checks == rxPayloadFresh and dma.bufferStart != dma.bufferAddr):
+        return 0
     let payload = rxDmaProgressDescAt(current)
     if (payload.status and 1) != 0:
       previous = predecessor
@@ -653,20 +663,17 @@ proc rxBeaconLengthSupported(length: uint16): bool {.inline.} =
   # Beacon MAC header plus the unencrypted management body (no FCS).
   length <= 24'u16 + 2304'u16
 
-proc rxAdmitMpdu(desc: pointer; header: var ptr RxSwDescView): RxFrameAdmission =
-  header = rxMpduHeader(desc)
+proc rxAdmitMpdu(desc: pointer; generation: uint32;
+                 identity: var RxFrameIdentity): RxFrameAdmission =
+  # Publish the admitted span only on the ready path.
+  let header = rxMpduHeader(desc)
   if header == nil or header.uploadDone != 0 or (header.hwFlags and 0x4000) == 0:
     return rxFrameCorrupt
+  let payload = header.bufferChain
   var previous, last: pointer
-  let count = rxPayloadChainBounds(header.bufferChain, previous, last)
+  let count = rxPayloadChainBounds(payload, previous, last, rxPayloadFresh)
   if count == 0:
     return rxFrameCorrupt
-  var payload = cast[ptr RxPayloadHwDescView](header.bufferChain)
-  for _ in 0 ..< count.int:
-    if payload.usedFlag != 0 or not rxPayloadBufferValid(cast[pointer](payload)) or
-        payload.bufferStart != payload.bufferAddr:
-      return rxFrameCorrupt
-    payload = cast[ptr RxPayloadHwDescView](payload.next)
 
   if not rxStationCurrent(desc):
     return rxFrameDrop
@@ -675,7 +682,7 @@ proc rxAdmitMpdu(desc: pointer; header: var ptr RxSwDescView): RxFrameAdmission 
   if length < 2 or length > count.uint32 * 1736'u32 or
       length <= (count.uint32 - 1) * 1736'u32 or (header.hwFlags and 0x2000) == 0:
     return rxFrameDrop
-  let frame = rxFramePayload(header)
+  let frame = rxFrameBufferChainAt(payload).frameData
   if frame == nil:
     return rxFrameCorrupt
   let frameControl = macDataFrameAt(frame).frameControl
@@ -690,16 +697,17 @@ proc rxAdmitMpdu(desc: pointer; header: var ptr RxSwDescView): RxFrameAdmission 
   if (frameControl and 0x00FC) == 0x0080:
     if length < headerLength.uint32 + 12 or not rxBeaconLengthSupported(length.uint16):
       return rxFrameDrop
+  identity = RxFrameIdentity(descriptor: desc, header: header,
+    payload: payload, frame: frame, generation: generation,
+    length: length.uint16)
   rxFrameReady
 
-proc rxFrameCurrent(identity: RxFrameIdentity): bool =
+proc rxFrameCurrent(identity {.byref.}: RxFrameIdentity): bool {.raises: [].} =
   let saved = irqSave()
   defer: irqRestore(saved)
-  if identity.header == nil or
-      not rxUploadCurrent(identity.descriptor, identity.generation) or
-      not rxStationCurrent(identity.descriptor):
+  if identity.header == nil:
     return false
-  let header = rxMpduHeader(identity.descriptor)
+  let header = rxCurrentMpdu(identity.descriptor, identity.generation)
   header != nil and cast[pointer](header) == identity.header and
     header.bufferChain == identity.payload and
     header.mpduLengthBytes == identity.length and
@@ -718,30 +726,32 @@ proc rxCaptureFrame(desc: pointer): RxFrameIdentity =
   if result.frame == nil:
     result = default(RxFrameIdentity)
 
+proc rxFramePeerMatches(index: int; vifEntry, staEntry: pointer): bool {.noinline.} =
+  if index < 0: return false
+  let station = rxStationIdentities[index]
+  station.associated and station.station < STA_INFO_TAB_ENTRIES.uint8 and
+    station.vif < MAX_VIFS.uint8 and
+    cast[pointer](staInfoForIdx(station.station)) == staEntry and
+    cast[pointer](vifChannelForIdx(station.vif)) == vifEntry
+
 proc rxCaptureFrameHeader(header, vifEntry, staEntry: pointer): RxFrameIdentity =
   let saved = irqSave()
   defer: irqRestore(saved)
   let index = rxHeaderDescIndex(header)
-  if index < 0:
+  if not rxFramePeerMatches(index, vifEntry, staEntry):
     return
   let descriptor = cast[pointer](rxSwTableDescAt(index))
-  let station = rxStationIdentities[index]
-  if not station.associated or station.station >= STA_INFO_TAB_ENTRIES.uint8 or
-      station.vif >= MAX_VIFS.uint8 or
-      cast[pointer](staInfoForIdx(station.station)) != staEntry or
-      cast[pointer](vifChannelForIdx(station.vif)) != vifEntry:
-    return
   result = rxCaptureFrame(descriptor)
 
-proc rxOpenBeaconView(identity: RxFrameIdentity): RxBeaconView =
+proc rxOpenBeaconView(identity {.byref.}: RxFrameIdentity): RxBeaconView {.noinline.} =
   ## Parse through a contiguous copy without changing DMA ownership or links.
   const segmentSize = sizeof(RxPayloadBufferView)
   if not rxBeaconLengthSupported(identity.length) or not rxFrameCurrent(identity):
     return
   if identity.length.int <= segmentSize:
     return RxBeaconView(data: identity.frame)
-  let allocate = cast[proc(size: uint32): pointer {.cdecl.}](blOpsFunc(184))
-  let release = cast[proc(data: pointer) {.cdecl.}](blOpsFunc(188))
+  let allocate = cast[proc(size: uint32): pointer {.cdecl, raises: [].}](blOpsFunc(184))
+  let release = cast[proc(data: pointer) {.cdecl, raises: [].}](blOpsFunc(188))
   if allocate == nil or release == nil: return
   let storage = allocate(identity.length.uint32)
   if storage == nil: return
@@ -750,13 +760,8 @@ proc rxOpenBeaconView(identity: RxFrameIdentity): RxBeaconView =
     defer: irqRestore(saved)
     if not rxFrameCurrent(identity): break copySplitBeacon
     var previous, last: pointer
-    if rxPayloadChainBounds(identity.payload, previous, last) != 2:
+    if rxPayloadChainBounds(identity.payload, previous, last, rxPayloadFresh) != 2:
       break copySplitBeacon
-    for descriptor in [identity.payload, last]:
-      if not rxPayloadBufferValid(descriptor): break copySplitBeacon
-      let payload = cast[ptr RxPayloadHwDescView](descriptor)
-      if payload.usedFlag != 0 or payload.bufferStart != payload.bufferAddr:
-        break copySplitBeacon
     let firstBytes = addr rxPayloadBufferAt(rxPayloadDescIndex(identity.payload)).payloadBytes[0]
     let lastBytes = addr rxPayloadBufferAt(rxPayloadDescIndex(last)).payloadBytes[0]
     copyMem(storage, firstBytes, segmentSize)
@@ -777,8 +782,8 @@ proc rxl_mpdu_free*(desc: pointer) {.exportc, cdecl.} =
   if sw == nil:
     assert_rec("rxl_hwdesc.c", "rxl_hwdesc.c", 872)
     return
-  let enterFn = cast[proc(): uint32 {.cdecl.}](blOpsFunc(20))
-  let leaveFn = cast[proc(level: uint32) {.cdecl.}](blOpsFunc(24))
+  let enterFn = cast[proc(): uint32 {.cdecl, raises: [].}](blOpsFunc(20))
+  let leaveFn = cast[proc(level: uint32) {.cdecl, raises: [].}](blOpsFunc(24))
   if enterFn == nil or leaveFn == nil:
     assert_rec("rxl_hwdesc.c", "rxl_hwdesc.c", 872)
     return
@@ -887,7 +892,7 @@ proc rxl_mpdu_transfer*(desc: pointer) {.exportc, cdecl.} =
   ## Record the last payload and its predecessor before queuing a host upload.
   discard rxTransferFrame(desc)
 
-proc rxlRequestBufferedTraffic(identity: ApmPsSession; packetCount: uint8; uapsd: bool): bool =
+proc rxlRequestBufferedTraffic(identity {.byref.}: ApmPsSession; packetCount: uint8; uapsd: bool): bool =
   if not apmPsSessionCurrent(identity):
     return false
   let sta = staInfoForIdx(identity.station)
@@ -909,6 +914,12 @@ proc rxlRequestBufferedTraffic(identity: ApmPsSession; packetCount: uint8; uapsd
   ke_msg_send(msg)
   true
 
+proc rxlApPowerSaveServiceCurrent(identity {.byref.}: ApmPsSession; sta: ptr StaInfoView;
+                                  powerMode: uint8; service: uint32;
+                                  deliveryMask: uint8): bool {.noinline.} =
+  apmPsSessionCurrent(identity) and sta.psMode == powerMode and
+    sta.psStatus == service and sta.psState == deliveryMask
+
 proc rxlHandleApPowerSave(vif: ptr VifChannelView; sta: ptr StaInfoView;
                           staIdx: uint8; frame: pointer) =
   if vif == nil or sta == nil or frame == nil:
@@ -925,8 +936,8 @@ proc rxlHandleApPowerSave(vif: ptr VifChannelView; sta: ptr StaInfoView;
   var expectedService = sta.psStatus
   let deliveryMask = sta.psState
   template ensureCurrentService() =
-    if not apmPsSessionCurrent(identity) or sta.psMode != expectedPowerMode or
-        sta.psStatus != expectedService or sta.psState != deliveryMask:
+    if not rxlApPowerSaveServiceCurrent(identity, sta, expectedPowerMode,
+                                       expectedService, deliveryMask):
       return
   let hdr = macDataFrameAt(frame)
   let frameCtrl = hdr.frameControl
@@ -1020,15 +1031,16 @@ proc rxlHandleApPowerSave(vif: ptr VifChannelView; sta: ptr StaInfoView;
     ensureCurrentService()
     sta.psStatus = 0
 
-proc rxlObserveStaWmm(desc: pointer; vif: ptr VifChannelView; sta: ptr StaInfoView;
+proc rxlObserveStaWmm(identity {.byref.}: RxFrameIdentity;
+                     vif: ptr VifChannelView; sta: ptr StaInfoView;
                      frameData: pointer) =
   let saved = irqSave()
   defer: irqRestore(saved)
   if smActivationLive() and smActivation.vif == vif.vifIdx:
     return
-  let identity = rxCaptureFrame(desc)
   var channel: array[2, uint32]
-  if not rxFrameCurrent(identity) or not rxReadCapturedChannel(desc, channel): return
+  if not rxFrameCurrent(identity) or
+      not rxReadCapturedChannel(identity.descriptor, channel): return
   let frame = if frameData != nil: frameData else: identity.frame
   if updateStaWmmFromBeacon(vif, sta, frame, identity.length, (channel[0] shr 16).uint16):
     mmRequestStaEdcaRefresh(vif)
@@ -1038,6 +1050,126 @@ when defined(radioDiag):
   # [atMs, totalUs, frames, maxFrameUs, beacons, beaconCheckUs, upperUs, lastFc].
   var wifiRxControlSlow*: array[16, array[8, uint32]]
   var wifiRxControlSlowCount*: uint32
+
+type RxlBeaconTiming = object
+  when defined(radioDiag):
+    count, checkUs: uint32
+
+proc rxlProcessStaBeacon(frameIdentity {.byref.}: RxFrameIdentity;
+                         vif: ptr VifChannelView; sta: ptr StaInfoView;
+                         timing: ptr RxlBeaconTiming): bool {.noinline.} =
+  ## Return true when the beacon may also be dispatched to upper RX.
+  let pVif = cast[pointer](vif)
+  let pSta = cast[pointer](sta)
+  var tim: pointer
+  var view: RxBeaconView
+  defer: rxCloseBeaconView(view)
+  when defined(radioDiag):
+    inc timing.count
+    let beaconStart = readTick()
+  view.data = frameIdentity.frame
+  if frameIdentity.length.int > sizeof(RxPayloadBufferView):
+    view = rxOpenBeaconView(frameIdentity)
+    if view.data == nil or not rxFrameCurrent(frameIdentity): return false
+  # The lower RX admission record still belongs to this peer.
+  let peerMatches = block:
+    let saved = irqSave()
+    defer: irqRestore(saved)
+    rxFramePeerMatches(rxMpduDescIndex(frameIdentity.descriptor), pVif, pSta)
+  if not peerMatches:
+    return false
+  let beaconChanged =
+    mmCheckBeaconFrame(frameIdentity, pVif, pSta, view.data, tim)
+  when defined(radioDiag):
+    timing.checkUs += uint32(min(
+      ticksToUs(readTick() - beaconStart), high(uint32).uint64))
+  if not rxFrameCurrent(frameIdentity): return false
+  if beaconChanged == high(uint32): return false
+  # WMM follows its own update count, not the RXU beacon fingerprint.
+  rxlObserveStaWmm(frameIdentity, vif, sta, view.data)
+  if not rxFrameCurrent(frameIdentity): return false
+  # ps_check_beacon ABI: (a0=resultVar, a1=rx frame length, a2=vifEntry)
+  let rxFrameLen = beaconRxDescView(frameIdentity.header).frameLen
+  ps_check_beacon(tim, rxFrameLen.uint32, pVif)
+  if not rxFrameCurrent(frameIdentity): return false
+  vif_mgmt_bcn_recv(pVif)
+  if not rxFrameCurrent(frameIdentity): return false
+  if vif.chanCtxt != nil:
+    chan_tbtt_switch_update(pVif, vif.tbttTimer.expiry)
+    if not rxFrameCurrent(frameIdentity): return false
+  beaconChanged != 0
+
+type
+  RxlPeerAction = enum
+    rxlDrop, rxlDispatch, rxlProcessBeacon
+  RxlBeaconPeer = object
+    vif: ptr VifChannelView
+    sta: ptr StaInfoView
+
+proc rxlControlPeerAction(frameIdentity {.byref.}: RxFrameIdentity; hwFlags: uint32;
+                          beacon: var RxlBeaconPeer): RxlPeerAction {.noinline.} =
+  # Blob uses th.extu(hwFlags, 24, 15), asserts that the raw MAC HW STA
+  # index is at least the hardware station base, then subtracts that base.
+  let hwStaIdx = (hwFlags shr 15) and 0x3FF'u32
+  if (hwStaIdx and 0x3F8'u32) == 0:
+    assert_rec("rxl_cntrl.c", "rxl_cntrl.c", 495)
+    return rxlDrop
+  if hwStaIdx >= 8 + STA_INFO_TAB_ENTRIES.uint32:
+    return rxlDrop
+  let staIdx = (hwStaIdx - 8).uint8
+
+  # Look up STA entry, check active flag
+  let sta = staInfoForIdx(staIdx)
+  if sta.valid == 0:
+    return rxlDrop
+
+  let lastSeen = cast[proc(): uint32 {.cdecl, raises: [].}](blOpsFunc(200))()
+  if not rxFrameCurrent(frameIdentity):
+    return rxlDrop
+  staConnectionStartWord(sta)[] = lastSeen
+
+  # VIF lookup
+  let vifIdx = sta.instNbr
+  if vifIdx.int >= MAX_VIFS:
+    return rxlDrop
+  let vif = vifChannelForIdx(vifIdx)
+
+  # Read frame control from RX header
+  let rxHdrPtr = macDataFrameAt(frameIdentity.frame)
+  let frameCtrl = rxHdrPtr.frameControl
+  let vifHwIdx = vif.vifIdx
+  if vifHwIdx.int >= MAX_VIFS:
+    return rxlDrop
+  when not defined(bl808WifiStationOnly):
+    rxlHandleApPowerSave(vifChannelForIdx(vifHwIdx), sta, staIdx, rxHdrPtr)
+    if not rxFrameCurrent(frameIdentity):
+      return rxlDrop
+
+  # L54: Vendor runs post-processing before its single RX-upper call site.
+  let postVif = vifChannelForIdx(sta.instNbr)
+  let postVifEntry = cast[pointer](postVif)
+  let pendingCrypto = postVif.state
+  if pendingCrypto != 0:
+    if (frameCtrl and 4) == 0:
+      # Blob 0x1ee: td_pck_ind(a0=vif[87], a1=staIdx, a2=1) for
+      # traffic-detect packet counting.
+      td_pck_ind(postVif.vifIdx, staIdx, 1)
+      if not rxFrameCurrent(frameIdentity): return rxlDrop
+
+    # L66/L67: STA-mode VIF post-processing. Beacon frames run the beacon
+    # pipeline and only reach RX upper when mm_check_beacon returns nonzero;
+    # other non-retry frames call ps_check_frame before the shared RX-upper
+    # site.
+    let postCrypto = postVif.vifType
+    if postCrypto == 0:
+      let postMaskedFC = frameCtrl and 0x00FC
+      if postMaskedFC == 0x80:
+        beacon = RxlBeaconPeer(vif: postVif, sta: sta)
+        return rxlProcessBeacon
+      elif (frameCtrl and 4) == 0:
+        ps_check_frame(cast[pointer](rxHdrPtr), hwFlags, postVifEntry)
+        if not rxFrameCurrent(frameIdentity): return rxlDrop
+  rxlDispatch
 
 proc rxl_cntrl_evt*() {.exportc, cdecl.} =
   ## Drain at most four queued MPDUs, matching the vendor's pre-decremented
@@ -1063,8 +1195,9 @@ proc rxl_cntrl_evt*() {.exportc, cdecl.} =
         cntrlEnv.queue.first != nil:
       ke_evt_set(0x00100000'u32)
   when defined(radioDiag):
+    var beaconTiming: RxlBeaconTiming
     let eventStart = readTick()
-    var frameCount, maxFrameUs, beaconCount, beaconCheckUs, upperUs: uint32
+    var frameCount, maxFrameUs, upperUs: uint32
     var lastFc: uint32
     defer:
       let elapsed = uint32(min(ticksToUs(readTick() - eventStart),
@@ -1073,8 +1206,11 @@ proc rxl_cntrl_evt*() {.exportc, cdecl.} =
         let slot = wifiRxControlSlowCount mod wifiRxControlSlow.len.uint32
         wifiRxControlSlow[slot] = [
           uint32(ticksToUs(eventStart) div 1000), elapsed, frameCount,
-          maxFrameUs, beaconCount, beaconCheckUs, upperUs, lastFc]
+          maxFrameUs, beaconTiming.count, beaconTiming.checkUs, upperUs, lastFc]
         inc wifiRxControlSlowCount
+    template beaconTimingPtr(): ptr RxlBeaconTiming = addr beaconTiming
+  else:
+    template beaconTimingPtr(): ptr RxlBeaconTiming = nil
   inc nimFwDbgRxlCntrlEvt
   nimFwDbgRxlCntrlHead = pointerAddrU32(cast[pointer](cntrlEnv.queue.first))
 
@@ -1107,8 +1243,8 @@ proc rxl_cntrl_evt*() {.exportc, cdecl.} =
       continue
 
     # Validate identities and all bytes read by peer processing before pop.
-    var sw: ptr RxSwDescView
-    let admission = rxAdmitMpdu(queuedRxMpduDesc, sw)
+    var frameIdentity {.noinit.}: RxFrameIdentity
+    let admission = rxAdmitMpdu(queuedRxMpduDesc, frameGeneration, frameIdentity)
     if admission == rxFrameCorrupt:
       recoveryRequested = true
       assert_rec("rxl_cntrl.c", "rxl_cntrl.c", 479)
@@ -1138,35 +1274,21 @@ proc rxl_cntrl_evt*() {.exportc, cdecl.} =
     if admission == rxFrameDrop:
       rxReleaseUpload(queuedRxMpduDesc, frameGeneration)
       continue
-    let swDesc = cast[pointer](sw)
-    let bufChain = sw.bufferChain
+    let swDesc = frameIdentity.header
+    let sw = cast[ptr RxSwDescView](swDesc)
+    let bufChain = frameIdentity.payload
     var releaseFrame = true
     defer:
       if releaseFrame:
         rxReleaseControlFrame(queuedRxMpduDesc, frameGeneration, sw, bufChain)
-    let frameIdentity = rxCaptureFrame(queuedRxMpduDesc)
-    if frameIdentity.generation != frameGeneration:
-      continue
-    let hwFlags = sw.hwFlags
-    var staIdx: uint8 = 0
-    var sta: ptr StaInfoView = nil
-    var staEntry: pointer = nil
     # The blob has one tail release. Scope cleanup also covers callback errors
     # while preserving any ownership already transferred to upper RX.
     block frameWork:
       template currentFrame(): bool = rxFrameCurrent(frameIdentity)
       if not currentFrame(): break frameWork
-      if bufChain == nil:
-        assert_rec("rxl_cntrl.c", "rxl_cntrl.c", 479)
-        break frameWork
-
-      # Validate frame: both valid and associated bits must be set
-      let dbgPayload = rxFrameBufferChainAt(bufChain).frameData
-      if dbgPayload == nil:
-        break frameWork
-      let dbgFc =
-        if dbgPayload != nil: cast[ptr uint16](dbgPayload)[].uint32
-        else: 0'u32
+      let hwFlags = sw.hwFlags
+      let dbgPayload = frameIdentity.frame
+      let dbgFc = macDataFrameAt(dbgPayload).frameControl.uint32
       when defined(radioDiag):
         lastFc = dbgFc
       when defined(bl808WifiDirectCsiProbe):
@@ -1212,122 +1334,24 @@ proc rxl_cntrl_evt*() {.exportc, cdecl.} =
                 break
       nimFwTrace2U32("[WIFI-NIMFW] rxl_frame ", hwFlags, dbgFc)
       if not currentFrame(): break frameWork
-      if (hwFlags and 0x02002000'u32) != 0x02002000'u32:
-        releaseFrame = rxu_cntrl_frame_handle(queuedRxMpduDesc) == 0
-        break frameWork
-
-      # Blob uses th.extu(hwFlags, 24, 15), asserts that the raw MAC HW STA
-      # index is at least the hardware station base, then subtracts that base.
-      let hwStaIdx = (hwFlags shr 15) and 0x3FF'u32
-      if (hwStaIdx and 0x3F8'u32) == 0:
-        assert_rec("rxl_cntrl.c", "rxl_cntrl.c", 495)
-        break frameWork
-      if hwStaIdx >= 8 + STA_INFO_TAB_ENTRIES.uint32:
-        break frameWork
-      staIdx = (hwStaIdx - 8).uint8
-
-      # Look up STA entry, check active flag
-      sta = staInfoForIdx(staIdx)
-      staEntry = cast[pointer](sta)
-      if sta.valid == 0:
-        break frameWork
-
-      let lastSeen = cast[proc(): uint32 {.cdecl, raises: [Exception].}](blOpsFunc(200))()
-      if not currentFrame():
-        break frameWork
-      staConnectionStartWord(sta)[] = lastSeen
-
-      # VIF lookup
-      let vifIdx = sta.instNbr
-      if vifIdx.int >= MAX_VIFS:
-        break frameWork
-      let vif = vifChannelForIdx(vifIdx)
-
-      # Read frame control from RX header
-      let rxHdrPtr = macDataFrameAt(rxFrameBufferChainAt(bufChain).frameData)
-      let frameCtrl = rxHdrPtr.frameControl
-      let vifHwIdx = vif.vifIdx
-      if vifHwIdx.int >= MAX_VIFS:
-        break frameWork
-      rxlHandleApPowerSave(vifChannelForIdx(vifHwIdx), sta, staIdx, rxHdrPtr)
-      if not currentFrame():
-        break frameWork
-      var dispatchFrame = true
-
-      # L54: Vendor runs post-processing before its single RX-upper call site.
-      let postVif = vifChannelForIdx(sta.instNbr)
-      let postVifEntry = cast[pointer](postVif)
-      let pendingCrypto = postVif.state
-      if pendingCrypto != 0:
-        if (frameCtrl and 4) == 0:
-          # Blob 0x1ee: td_pck_ind(a0=vif[87], a1=staIdx, a2=1) for
-          # traffic-detect packet counting.
-          td_pck_ind(postVif.vifIdx, staIdx, 1)
-          if not currentFrame(): break frameWork
-
-        # L66/L67: STA-mode VIF post-processing. Beacon frames run the beacon
-        # pipeline and only reach RX upper when mm_check_beacon returns nonzero;
-        # other non-retry frames call ps_check_frame before the shared RX-upper
-        # site.
-        let postCrypto = postVif.vifType
-        if postCrypto == 0:
-          let postMaskedFC = frameCtrl and 0x00FC
-          if postMaskedFC == 0x80:
-            # Beacon processing path (blob offsets 0x212-0x254).
-            # mm_check_beacon ABI: (a0=bufChain, a1=vifEntry, a2=staEntry, a3=&resultVar)
-            let pVif = postVifEntry
-            let pSta = staEntry
-            let pBuf = swDesc
-            var tim: pointer
-            var view: RxBeaconView
-            defer: rxCloseBeaconView(view)
-            when defined(radioDiag):
-              inc beaconCount
-              let beaconStart = readTick()
-            let beaconChanged = block:
-              if frameIdentity.length.int > sizeof(RxPayloadBufferView):
-                view = rxOpenBeaconView(frameIdentity)
-                if view.data == nil or not currentFrame(): break frameWork
-                mmCheckBeaconFrame(pBuf, pVif, pSta, view.data, tim)
-              else:
-                var timAddress: uint32
-                let changed = mm_check_beacon(pBuf, pVif, pSta, addr timAddress)
-                tim = cast[pointer](timAddress)
-                changed
-            when defined(radioDiag):
-              beaconCheckUs += uint32(min(
-                ticksToUs(readTick() - beaconStart), high(uint32).uint64))
-            if not currentFrame(): break frameWork
-            if beaconChanged == high(uint32): break frameWork
-            # WMM follows its own update count, not the RXU beacon fingerprint.
-            rxlObserveStaWmm(queuedRxMpduDesc, postVif, sta, view.data)
-            if not currentFrame(): break frameWork
-            # ps_check_beacon ABI: (a0=resultVar, a1=rx frame length, a2=vifEntry)
-            let rxFrameLen = beaconRxDescView(pBuf).frameLen
-            ps_check_beacon(tim, rxFrameLen.uint32, pVif)
-            if not currentFrame(): break frameWork
-            vif_mgmt_bcn_recv(pVif)
-            if not currentFrame(): break frameWork
-            if postVif.chanCtxt != nil:
-              chan_tbtt_switch_update(pVif, postVif.tbttTimer.expiry)
-              if not currentFrame(): break frameWork
-            if beaconChanged == 0:
-              dispatchFrame = false
-          elif (frameCtrl and 4) == 0:
-            ps_check_frame(cast[pointer](rxHdrPtr), hwFlags, postVifEntry)
-            if not currentFrame(): break frameWork
-
-      # Shared tail for all dispatch paths (blob has one rxu_cntrl_frame_handle
-      # site after post-processing).
-      if dispatchFrame and currentFrame():
-        when defined(radioDiag):
-          let upperStart = readTick()
-        releaseFrame = rxu_cntrl_frame_handle(queuedRxMpduDesc) == 0
-        when defined(radioDiag):
-          upperUs += uint32(min(ticksToUs(readTick() - upperStart),
-                                high(uint32).uint64))
-        if not releaseFrame:
+      let associated = (hwFlags and 0x02002000'u32) == 0x02002000'u32
+      if associated:
+        var peer {.noinit.}: RxlBeaconPeer
+        case rxlControlPeerAction(frameIdentity, hwFlags, peer)
+        of rxlDrop:
           break frameWork
+        of rxlDispatch:
+          discard
+        of rxlProcessBeacon:
+          if not rxlProcessStaBeacon(frameIdentity, peer.vif, peer.sta, beaconTimingPtr()):
+            break frameWork
+        if not currentFrame(): break frameWork
+      when defined(radioDiag):
+        let upperStart = if associated: readTick() else: 0'u64
+      releaseFrame = rxuDispatchMpdu(queuedRxMpduDesc, frameGeneration, sw) == 0
+      when defined(radioDiag):
+        if associated:
+          upperUs += uint32(min(ticksToUs(readTick() - upperStart), high(uint32).uint64))
 
     when defined(radioDiag):
       maxFrameUs = max(maxFrameUs, uint32(min(

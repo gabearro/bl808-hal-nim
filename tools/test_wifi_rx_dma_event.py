@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from test_wifi_aes_cmac import procedure as declaration
-from test_wifi_disconnect_tx import FW, procedure
+from test_wifi_disconnect_tx import FAKE_EVENT_DISPATCH, FW, procedure
 from test_wifi_message_allocation import run_program
 from test_wifi_rx_upload_owner import source as upload_source
 
@@ -167,7 +167,7 @@ template keEnvEventField(): ptr uint32 = addr events
 proc nimFwTrace2U32(tag: cstring; first, second: uint32) = discard
 proc assert_err(condition, file: cstring; line: cint) = doAssert false
 '''
-    code += "".join(procedure(kernel, name) for name in (
+    code += FAKE_EVENT_DISPATCH + "".join(procedure(kernel, name) for name in (
         "eventIndex32", "keDispatchEvent", "ke_evt_schedule"))
     run_program(tmp_path, mode, code + r'''
 for irq in [false, true]:

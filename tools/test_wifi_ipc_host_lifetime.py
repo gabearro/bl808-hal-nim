@@ -409,6 +409,8 @@ callbackTable[0] = cast[pointer](confirm)
 ipc_host_init(env, addr callbackTable[0], addr poolA[0], nil)
 let ongoing = loadPtr(env, EnvListOngoingOff)
 let confirmations = loadPtr(env, EnvListCfmOff)
+let credit = listPick(loadPtr(env, EnvListFreeOff))
+doAssert ipcHostTxDmaIndex(credit) == -1
 var records: array[WifiTxDmaRecordCount, pointer]
 var packets: array[WifiTxPacketBufferCount, pointer]
 for i in 0 ..< WifiTxHostSlotCount:
@@ -434,12 +436,27 @@ for i in WifiTxHostSlotCount ..< WifiTxDmaRecordCount:
   doAssert records[i] != nil and records[i] notin records[0 ..< i]
   ipc_host_txdesc_push(env, packets[i])
   doAssert listPopFront(ongoing) == records[i]
+  storeU32(records[i], 64, (i + 1).uint32)
+for i, record in records:
+  doAssert ipcHostTxDmaIndex(record) == i
+  doAssert ipcHostTxDmaIndex(ptrAt(record, 1)) == -1
+  if i < SharedTxDmaRecords:
+    let sharedRecords = cast[uint](ptrAt(addr poolA[0], SharedTxdesc0Off))
+    doAssert cast[uint](record) == sharedRecords + i.uint * SharedTxdescHostSize
 for i in WifiTxDmaRecordCount ..< WifiTxPacketBufferCount:
   packets[i] = ipc_host_txbuf_get(env)
 for i, packet in packets:
   doAssert packet != nil and packet notin packets[0 ..< i]
 doAssert ipc_host_txbuf_get(env) == nil
 doAssert ipc_host_txdesc_get(env) == nil
+when defined(radioProfiler):
+  doAssert txPacketPeak == WifiTxPacketBufferCount.uint32
+  ipcHostTxTrackRetry(packets[0], true)
+  ipcHostTxTrackRetry(packets[^1], true)
+  ipcHostTxTrackRetry(packets[^1], true)
+  doAssert txPacketRetryPeak == 2 and txPacketsRetryHeld == 2
+  ipcHostTxTrackRetry(packets[^1], false)
+  doAssert txPacketsRetryHeld == 1
 
 # A credit returned on DONE allows another submission without clearing any
 # old DMA state. Simulate the existing safe retirement of the first record.
@@ -448,6 +465,8 @@ listPushBack(confirmations, records[0])
 ipc_host_irq(env, 1'u32 shl IpcIrqE2aTxCfmPos)
 doAssert seen == @[cast[uint](packets[0])]
 doAssert ipc_host_txbuf_get(env) == packets[0]
+when defined(radioProfiler):
+  doAssert txPacketsRetryHeld == 0
 
 # A flush may retire a frame that never reached primary DONE.
 when WifiTxHostSlotCount == WifiTxDmaRecordCount:
@@ -466,11 +485,15 @@ doAssert seen == @[cast[uint](packets[0]), cast[uint](packets[firstUnfinished])]
 doAssert ipc_host_txdesc_left(env, 0, 0) == 1
 doAssert ipc_host_txdesc_get(env) in [records[0], records[firstUnfinished]]
 doAssert loadU32(records[1], 64) == 2
+
+ipc_host_init(env, addr callbackTable[0], addr poolB[0], nil)
+doAssert ipcHostTxDmaIndex(records[0]) == -1
+doAssert ipcHostTxDmaIndex(ipc_host_txdesc_get(env)) == 0
 """
 
 
 def program(case: str, mutation: str | None) -> str:
-    layout = (HOST / "layout.nim").read_text()
+    layout = (HOST.parent / "tx_airtime_config.nim").read_text() + (HOST / "layout.nim").read_text()
     types = (HOST / "callback_types.nim").read_text()
     runtime = HOST / "runtime.nim"
     runtime_types = runtime.read_text().split("template ipcHostIrqSave", 1)[0] if runtime.exists() else ""
@@ -552,6 +575,9 @@ def program(case: str, mutation: str | None) -> str:
     if case == "split_tx":
         layout = "{.define: bl808WifiSplitTxSlots.}\nimport std/bitops\n" + layout
         pool = (HOST / "tx_dma_pool.nim").read_text()
+        # The fixture scales shared IPC offsets for its host-sized pointers.
+        pool = pool.replace("cast[uint](packet) - cast[uint](txSharedPackets)",
+                            "(cast[uint](packet) - cast[uint](txSharedPackets)) div Scale")
         joined = "\n".join([sources["list_helpers.nim"], sources["callbacks.nim"], pool,
                            sources["init.nim"], sources["tx_shared.nim"], sources["irq.nim"]])
         return layout + types + runtime_types + PLATFORM + helpers + debug + joined + SPLIT_CHECKS
@@ -604,9 +630,11 @@ def test_ipc_host_lifetime(tmp_path: Path, case: str, mode: str) -> None:
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
-@pytest.mark.parametrize("host_slots", [8, 16])
-def test_split_tx_expanded(tmp_path: Path, mode: str, host_slots: int) -> None:
-    run(tmp_path, "split_tx", mode, defines=(f"WifiTxHostSlotCount={host_slots}", "WifiTxDmaRecordCount=16"))
+@pytest.mark.parametrize(("host_slots", "dma_records"), [(1, 2), (8, 16), (16, 16), (20, 20)])
+def test_split_tx_capacities(tmp_path: Path, mode: str, host_slots: int, dma_records: int) -> None:
+    run(tmp_path, "split_tx", mode, defines=("radioProfiler", f"WifiTxHostSlotCount={host_slots}",
+                                           f"WifiTxDmaRecordCount={dma_records}",
+                                           f"WifiTxPacketBufferCount={max(4, host_slots + dma_records)}"))
 
 
 @pytest.mark.parametrize("mutation", MUTANTS)

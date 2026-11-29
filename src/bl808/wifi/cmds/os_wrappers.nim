@@ -26,12 +26,12 @@ proc osEventSend(event: pointer; bits: uint32) {.inline.} =
   if eventGroupSend != nil:
     discard eventGroupSend(event, bits)
 
-proc osEventWait(event: pointer; bits: uint32): uint32 {.inline.} =
+proc osEventWait(event: pointer; bits, ticks: uint32): uint32 {.inline.} =
   let eventGroupWait = cast[EventGroupWaitProc](opPtr(OpEventGroupWaitOff))
   if eventGroupWait == nil:
     0'u32
   else:
-    eventGroupWait(event, bits, 1, 0, WifiCmdWaitTicks)
+    eventGroupWait(event, bits, 1, 0, ticks)
 
 proc osFree(p: pointer) {.inline.} =
   let freeFn = cast[FreeProc](opPtr(OpFreeOff))

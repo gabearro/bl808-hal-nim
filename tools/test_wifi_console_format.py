@@ -134,6 +134,7 @@ verify("pwr chan[%d] offset:%d\r\n", 13.cint, -128.cint)
 for value in [low(int64), -4294967297'i64, -1, 0, 4294967297, high(int64)]:
   verify("%lld|%020lld|%d", value.clonglong, value.clonglong, 173.cint)
   verify("%llu|%#llx|%u", cast[uint64](value).culonglong, cast[uint64](value).culonglong, 173.cuint)
+verify("%llo|%#llo|%llu", high(culonglong), high(culonglong), high(culonglong))
 for value in [low(clong), -1.clong, 0, high(clong)]:
   verify("%ld|%lu|%08lx|%d", value, cast[culong](value), cast[culong](value), 173.cint)
 for value in -300 .. 300:
@@ -276,23 +277,18 @@ for capacity in [0, 1, 8, 128]:
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware", "ubsan"])
 def test_assert_trace_uses_actual_target_formatter(tmp_path: Path, mode: str) -> None:
     from test_wifi_assert_logging import source as assertion_source
-    assertions = assertion_source()
-    stub = "proc nimFwTrace(message: cstring) = discard"
-    assert assertions.count(stub) == 1
-    assertions = assertions.replace(stub, "proc nimFwTrace(message: cstring) = traceMessages.add($message)")
-    run(tmp_path, mode, source() + "var traceMessages: seq[string]\n" + assertions + r'''
+    run(tmp_path, mode, source() + "{.define: testAssertTrace.}\n" + assertion_source() + r'''
 for suppliedFile in [false, true]:
   for longName in [false, true]:
     for line in [low(cint), -7, 0, 479, high(cint)]:
       setup(false)
-      traceMessages.setLen(0)
       var name = if longName: newString(150) else: "rxl_cntrl.c"
       if longName:
         for c in name.mitems: c = 'A'
       assert_err(cstring("condition"), (if suppliedFile: name.cstring else: nil), line)
       var expected = "[WIFI-NIMFW] assert " & (if suppliedFile: name else: "condition") & ":" & $line
       if expected.len > 95: expected.setLen(95)
-      doAssert traceMessages == @[expected]
+      doAssert traces == @[expected]
       doAssert keEvtField == 0x80000040'u32 and notes == 1
 ''')
 

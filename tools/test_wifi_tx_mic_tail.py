@@ -26,14 +26,14 @@ type
     pendingWord: uint32
     micInputScratch: array[12, uint8]
 '''
-    platform = program_source()
+    platform = program_source().replace("macHeader: array[26, uint8]",
+                                        "macHeader: array[128, uint8]", 1)
     platform = platform.replace(
         "  HostTxLinkDescView = object\n",
         "  HostTxLinkDescView = object\n"
         "    headerThd: HostTxThdEntryView\n"
         "    payloadThd: array[4, HostTxThdEntryView]\n"
-        "    micScratch: HostTxMicScratchView\n"
-        "    macHeader: array[128, uint8]\n",
+        "    micScratch: HostTxMicScratchView\n",
     ).replace(
         "  HostTxDescView = object\n",
         "  HostTxDescView = object\n"
@@ -210,20 +210,18 @@ def test_rebuilt_payload_chain_replaces_old_tail(tmp_path: Path, mode: str) -> N
         "  HostTxDescView = object\n",
         "  HostTxDescView = object\n"
         "    bufferPtrs, bufferLens: array[4, uint32]\n"
-        "    seqPassthrough: uint16\n"
-        "    hwDesc: pointer\n",
+        "    seqPassthrough: uint16\n",
     ).replace(
         "    headerThd: HostTxThdEntryView\n",
         "    headerLen: uint32\n"
         "    headerThd: HostTxThdEntryView\n",
+    ).replace(
+        "  HostTxHwDescView = object\n",
+        "  HostTxHwDescView = object\n"
+        "    status, controlFlags, retryLimitControl, ackPolicyControl: uint32\n"
+        "    chainedThd: pointer\n",
     )
-    code += r'''
-type Hardware = object
-  frameLen, status, controlFlags, retryLimitControl, ackPolicyControl: uint32
-  chainedThd: pointer
-var hardware: Hardware
-proc hostTxHwDescAt(p: pointer): ptr Hardware = cast[ptr Hardware](p)
-'''
+    code += "\nvar hardware: HostTxHwDescView\n"
     builder = procedure((FW / "tx_layer.nim").read_text(), "txlBuildBufferThd")
     names = sorted(set(re.findall(r"\bnimFwDbg\w+", builder)))
     code += "\nvar\n" + "".join(f"  {name}: uint32\n" for name in names)

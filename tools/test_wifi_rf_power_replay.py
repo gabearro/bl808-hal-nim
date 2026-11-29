@@ -22,11 +22,21 @@ BZ_ROWS = (
 )
 
 
+def full_calibration_sequence_source(rf: str) -> str:
+    implementation = rf[rf.rindex("\nproc runRfPriFullCalibration(") + 1:]
+    return (procedure(rf, "stopRfCalibrationDfe")
+            + procedure(implementation, "runRfPriFullCalibration")
+            + procedure(rf, "runRfPriFullCalRestoreBaseline").split("\nwhen defined", 1)[0]
+            + "\n")
+
+
 def array_constant(code: str, name: str) -> str:
     return "const\n  " + name + code.split("  " + name, 1)[1].split("\n  ]", 1)[0] + "\n  ]\n"
 
 
 def object_type(code: str, name: str) -> str:
+    code = code.replace("  " + name + " {.wifiWordLayout.} = object\n",
+                        "  " + name + " {.packed.} = object\n")
     start = code.index("  " + name + " {.packed.} = object\n")
     lines = code[start:].splitlines(keepends=True)
     body = [lines[0]]
@@ -35,6 +45,41 @@ def object_type(code: str, name: str) -> str:
             break
         body.append(line)
     return "type\n" + "".join(body)
+
+
+def register_program_source() -> str:
+    return RF.with_name("rf_register_program.nim").read_text()
+
+
+def power_adjustment_source(rf: str, *, fixture_tables: bool = False) -> str:
+    code = next(line for line in rf.splitlines() if line.startswith("type RfPriPowerAdjustment"))
+    code += "\nvar\n" + next(
+        line for line in rf.splitlines() if line.startswith("  rfPriTxPowerAdjustment:")
+    ) + "\n"
+    rows = "fixturePowerRows" if fixture_tables else "RfPriTxPowerTableDefault"
+    code += f"""
+template fixtureWlanPowerField(row: int; field: static int): int16 =
+  {rows}[row][field]
+template fixtureWlanPowerRow(row: int): RfPriTxPowerTableRow =
+  {rows}[row]
+"""
+    code += "".join(procedure(rf, name) for name in (
+        "rfSignExtend16", "rfPriTxPowerThreshold", "rfPriTxPowerBiasTrim", "rfPriTxPowerIndex",
+    )).replace("rfPriDefaultWlanPowerField", "fixtureWlanPowerField").replace(
+        "rfPriDefaultWlanPowerRow", "fixtureWlanPowerRow"
+    )
+    if fixture_tables:
+        code = code.replace("RfPriTxPowerTableIndexDefault", "fixturePowerIndices")
+    return code + r'''
+proc rfPriTxPowerRow(row: int): RfPriTxPowerTableRow =
+  result = fixtureWlanPowerRow(row)
+  result[7] = rfSignExtend16(result[7].int32 + rfPriTxPowerBiasTrim(row).int32)
+  result[RfPriTxPowerRowPowerThresholdTenthsIndex] = rfPriTxPowerThreshold(row)
+proc powerRows(): array[RfPriTxPowerTableDefault.len, RfPriTxPowerTableRow] =
+  for i in 0 ..< result.len: result[i] = rfPriTxPowerRow(i)
+proc powerIndices(): array[RfPriTxPowerTableIndexDefault.len, int16] =
+  for i in 0 ..< result.len: result[i] = rfPriTxPowerIndex(i)
+'''
 
 
 def source(*, real_io: bool = False) -> str:
@@ -56,6 +101,7 @@ def source(*, real_io: bool = False) -> str:
         code += array_constant(rf, "RfPriTxPowerRegisterBase")
     if "  RfPriBzTxPowerTableDefault:" in rf:
         code += array_constant(rf, "RfPriBzTxPowerTableDefault")
+    code += RF.with_name("rf_bl808_power_rows.nim").read_text() + "\n"
     for name in (
         "RfPriBzTargetPowerDefaultRecords", "RfPriBzTargetPowerLowRecords",
         "RfPriBzTargetPowerMidRecords", "RfPriBzTargetPowerHighRecords",
@@ -81,8 +127,9 @@ const
   RfPriTxPowerReplayWb03RestoreBaseline = 2'u32
   RfPriTxPowerReplayWb03CompleteRecords = 3'u32
 var
-  bl808RfTxPowerTable = RfPriTxPowerTableDefault
-  bl808RfTxPowerTableIndex = RfPriTxPowerTableIndexDefault
+  fixturePowerRows = RfPriTxPowerTableDefault
+  fixturePackedPowerRows = PackedWlanPowerRows
+  fixturePowerIndices = RfPriTxPowerTableIndexDefault
   bl808RfBzTargetPowerRecords = [1, 2, 3, 6]
   bl808RfLowPowerTableDelta: int16
   calibration: array[96, uint32]
@@ -125,30 +172,30 @@ proc updateReg32(p: ptr uint32; keep, value: uint32) =
 proc rf_pri_set_bz_channel_pwr_comp() = inc channelCompCalls
 proc rfPriRf70ReplayWindow0Nibble(): uint32 = 9
 '''
+    code += register_program_source()
+    code += power_adjustment_source(rf, fixture_tables=True)
+    code += r'''
+proc setFixturePowerIndex(slot: int; value: int16) =
+  let offset =
+    if slot < rfPriTxPowerAdjustment.firstRow.int: 0'i32
+    else: rfPriTxPowerAdjustment.selection.int32
+  fixturePowerIndices[slot] = rfSignExtend16(value.int32 - offset)
+'''
     for name in (
-        "writeRfTxPowerCompTable", "rfPriReadTxPowerTable",
-        "rfPriPublishTxPowerTable",
-    ):
-        if f"proc {name}(" in rf:
-            code += procedure(rf, name)
-    for name in (
-        "rfSignExtend16", "rfCalibWord", "rfCalibHalf", "rfCalibByte",
+        "rfCalibWord", "rfCalibHalf", "rfCalibByte",
         "rfCalibBzTxcalRecordByteOffset", "rfCalibBzTxcalRecordWord0",
         "rfCalibBzTxcalRecordWord1", "rfPriDivTowardZeroBy10",
-        "rfPriApplyPowerRowToTable", "rfPriPowerTableIndicesValid",
-        "rfPriApplyRuntimePowerTables",
-        "rfPriApplyTxcalRecordToTable", "rfPriApplyBzTxcalRecordToTable",
+        "readRfPriPowerRegisters",
+        "rfPriPublishPowerRow", "rfPriCapturePowerSelection", "rfPriPackGainSlots", "rfPriPublishPowerFields",
+        "rfPriPublishCalibration", "rfPriPublishCalibrations",
         "rfPriTxcalReplayRecordsComplete", "rfPriBzTxcalReplayRecordsComplete",
-        "rfPriWriteTxPowerTable", "rfPriResetTxPowerRuntimeTables",
-        "rfPriApplyLowPowerRuntimeDelta",
     ):
-        if f"proc {name}(" in rf:
-            if name == "rfPriWriteTxPowerTable":
-                if rf.count("\nproc rfPriWriteTxPowerTable(") > 1:
-                    code += procedure(rf, name)
-                code += rf[rf.rindex("\nproc rfPriWriteTxPowerTable(") + 1:].split("\nproc ", 1)[0] + "\n"
-            else:
-                code += procedure(rf, name)
+        fn = procedure(rf, name)
+        code += fn.replace("PackedWlanPowerRows", "fixturePackedPowerRows")
+    code += procedure(rf, "rfPriWriteTxPowerTable")
+    implementation = rf[rf.rindex("\nproc rfPriWriteTxPowerTable(") + 1:]
+    code += procedure(implementation, "rfPriWriteTxPowerTable")
+    code += procedure(rf, "rfPriApplyLowPowerRuntimeDelta")
     if real_io:
         code += procedure(rf, "rfPriSelectBzTargetPowerRecords")
         if "proc rfPriBzTargetPowerWindowActive(" in rf:
@@ -157,7 +204,10 @@ proc rfPriRf70ReplayWindow0Nibble(): uint32 = 9
     code += "const RecordWriteTrace = " + ("true" if real_io else "false") + "\n"
     return code + r'''
 proc setup() =
-  rfPriResetTxPowerRuntimeTables()
+  rfPriTxPowerAdjustment = default(typeof(rfPriTxPowerAdjustment))
+  fixturePowerRows = RfPriTxPowerTableDefault
+  fixturePackedPowerRows = PackedWlanPowerRows
+  fixturePowerIndices = RfPriTxPowerTableIndexDefault
   bl808RfBzTargetPowerRecords = [1, 2, 3, 6]
   calibration = default(typeof(calibration))
   rfCalibDataGlobal = nil
@@ -182,8 +232,8 @@ proc expectedPower(initial = default(array[43, uint32]);
     wlan = true; bz = true): array[43, uint32] =
   result = initial
   for slot in 0 ..< (if wlan: 13 else: 0):
-    let index = bl808RfTxPowerTableIndex[slot]
-    let row = bl808RfTxPowerTable[index.int]
+    let index = rfPriTxPowerIndex(slot)
+    let row = rfPriTxPowerRow(index.int)
     let gainWord = if slot < 8: slot div 4 else: 2
     let gainBit = if slot < 8: (slot mod 4) * 6 else: (slot - 8) * 6
     field(result[gainWord], gainBit, 6, row[8].int32 div 10)
@@ -219,7 +269,7 @@ proc expectedReplay(initial = default(array[43, uint32]);
   result = expectedPower(initial, wlan, bz)
   if rfCalibDataGlobal != nil:
     for slot in 0 ..< (if wlan: 13 else: 0):
-      let index = bl808RfTxPowerTableIndex[slot]
+      let index = rfPriTxPowerIndex(slot)
       applyExpectedCal(result, 3 + slot * 2, 0x68 + index.int * 8)
     for slot in 0 ..< (if bz: 4 else: 0):
       let index = bl808RfBzTargetPowerRecords[slot]
@@ -273,8 +323,8 @@ for value in low(int16).int .. high(int16).int:
   var indices: array[13, int16]
   expectedDelta(value.int16, rows, indices)
   rfPriApplyLowPowerRuntimeDelta(value.int16)
-  doAssert bl808RfTxPowerTable == rows, "wrong LP row update for " & $value
-  doAssert bl808RfTxPowerTableIndex == indices, "wrong LP selection for " & $value
+  doAssert powerRows() == rows, "wrong LP row update for " & $value
+  doAssert powerIndices() == indices, "wrong LP selection for " & $value
   doAssert bl808RfLowPowerTableDelta == value.int16
 doAssert writes == 65536 * 29 and snapshots == 65536
 ''')
@@ -286,9 +336,13 @@ def test_runtime_power_and_calibration_registers(tmp_path: Path, mode: str) -> N
 for vector in 0 ..< 2000:
   setup()
   if vector != 0:
-    for row in bl808RfTxPowerTable.mitems:
-      for value in row.mitems: value = cast[int16]((randomWord() and 0xFFFF).uint16)
-    for index in bl808RfTxPowerTableIndex.mitems: index = (randomWord() mod 18).int16
+    for row in fixturePowerRows.mitems:
+      for index, value in row.mpairs:
+        let width = RfPowerFieldWidths[index]
+        let raw = (randomWord() and ((1'u32 shl width) - 1)).int16
+        value = if index < 7: raw else: raw - (1'i16 shl (width - 1))
+    fixturePackedPowerRows = packRfPowerRows(fixturePowerRows)
+    for index in fixturePowerIndices.mitems: index = (randomWord() mod 18).int16
     for index in bl808RfBzTargetPowerRecords.mitems: index = (randomWord() mod 9).int
   if vector mod 2 != 0:
     for word in calibration.mitems: word = randomWord()
@@ -309,7 +363,7 @@ for variant in 0 ..< 5:
   bl808WifiRfWb03ReplayCompleteTxPowerCal = variant >= 2
   for word in calibration.mitems: word = 0x03212010
   if variant != 0: rfCalibDataGlobal = addr calibration[0]
-  for slot in 7 ..< 13: bl808RfTxPowerTableIndex[slot] = (slot + 5).int16
+  for slot in 7 ..< 13: setFixturePowerIndex(slot, (slot + 5).int16)
   if variant == 3: calibration[26 + 17 * 2] = 0; calibration[27 + 17 * 2] = 0
   if variant == 4: calibration[(0xF8 + 6 * 8) div 4] = 0; calibration[(0xFC + 6 * 8) div 4] = 0
   let expected = expectedReplay()
@@ -327,19 +381,23 @@ def test_row_field_preservation(tmp_path: Path, mode: str) -> None:
 for wlan in [false, true]:
   for vector in 0 ..< 1000:
     var row: RfPriTxPowerTableRow
-    for value in row.mitems: value = cast[int16]((randomWord() and 0xFFFF).uint16)
-    var words: array[43, uint32]
-    for word in words.mitems: word = randomWord()
-    var expected = words
+    for index, value in row.mpairs:
+      let width = RfPowerFieldWidths[index]
+      let raw = (randomWord() and ((1'u32 shl width) - 1)).int16
+      value = if index < 7: raw else: raw - (1'i16 shl (width - 1))
+    let trim = cast[int16](randomWord().uint16)
+    for word in written.mitems: word = randomWord()
+    var expected = written
     let start = vector mod 42
-    for spec in [(0, 26, 2), (1, 28, 2), (2, 18, 3), (3, 21, 5), (7, 11, 7)]:
+    for spec in [(0, 26, 2), (1, 28, 2), (2, 18, 3), (3, 21, 5)]:
       let (parameter, position, width) = spec
       field(expected[start], position, width, row[parameter].int32)
+    field(expected[start], 11, 7, row[7].int32 + trim.int32)
     if wlan: field(expected[start], 30, 2, row[4].int32)
     field(expected[start + 1], 24, 3, row[5].int32)
     field(expected[start + 1], 27, 1, row[6].int32)
-    rfPriApplyPowerRowToTable(words, start, row, wlan)
-    doAssert words == expected, "power-row update changed unrelated register bits"
+    rfPriPublishPowerRow(start, packRfPowerRows([row])[0], trim, wlan)
+    doAssert written == expected, "power-row update changed unrelated register bits"
 ''')
 
 
@@ -349,13 +407,10 @@ def test_invalid_indices_do_not_publish(tmp_path: Path, mode: str) -> None:
 for variant in 0 ..< 4:
   setup()
   case variant
-  of 0: bl808RfTxPowerTableIndex[0] = -1
-  of 1: bl808RfTxPowerTableIndex[12] = 18
+  of 0: setFixturePowerIndex(0, -1)
+  of 1: setFixturePowerIndex(12, 18)
   of 2: bl808RfBzTargetPowerRecords[0] = -1
   else: bl808RfBzTargetPowerRecords[3] = 9
-  var words: array[43, uint32]
-  doAssert not rfPriApplyRuntimePowerTables(words)
-  doAssert words == default(typeof(words))
   rfCalibDataGlobal = addr calibration[0]
   for word in calibration.mitems: word = 0x03212010
   rfPriWriteTxPowerTable()

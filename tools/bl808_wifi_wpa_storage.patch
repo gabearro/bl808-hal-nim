@@ -1,0 +1,195 @@
+diff --git a/components/security/wpa_supplicant/src/bl_supplicant/bl_hostap.c b/components/security/wpa_supplicant/src/bl_supplicant/bl_hostap.c
+index 78c7dac9..01671824 100644
+--- a/components/security/wpa_supplicant/src/bl_supplicant/bl_hostap.c
++++ b/components/security/wpa_supplicant/src/bl_supplicant/bl_hostap.c
+@@ -25,39 +25,37 @@
+ #include "ap/wpa_auth_i.h"
+ #include "bl_wifi_driver.h"
+ 
++int bl808_wpa_derive_pmk(const struct wifi_ssid *ssid, const char *passphrase,
++                         size_t capacity, size_t min_len, u8 pmk[PMK_LEN]);
++void bl808_wpa_wipe(u8 *buf, size_t len);
++
++struct bl808_hostap_storage {
++    struct hostapd_data hapd;
++    struct hostapd_bss_config config;
++    struct hostapd_wpa_psk psk;
++};
++
+ void *hostap_init(wifi_ap_parm_t *parm)
+ {
++    if (parm == NULL)
++        return NULL;
+     struct wifi_ssid *ssid = &parm->ssid;
+-    struct hostapd_data *hapd = NULL;
+-    struct wpa_auth_config *auth_conf;
++    struct bl808_hostap_storage *storage = os_zalloc(sizeof(*storage));
++    if (storage == NULL)
++        goto fail_params;
++    struct hostapd_data *hapd = &storage->hapd;
++    struct hostapd_wpa_psk *psk = &storage->psk;
++    struct wpa_auth_config *auth_conf = os_zalloc(sizeof(*auth_conf));
++    if (auth_conf == NULL)
++        goto fail_storage;
+ #if 0
+     u16 spp_attrubute = 0;
+ #endif
+     u8 pairwise_cipher;
+ 
+-    hapd = (struct hostapd_data *)os_zalloc(sizeof(struct hostapd_data));
+-
+-    if (hapd == NULL) {
+-        return NULL;
+-    }
+-
+     hapd->vif_idx = parm->vif_idx;
++    hapd->conf = &storage->config;
+ 
+-    hapd->conf = (struct hostapd_bss_config *)os_zalloc(sizeof(struct hostapd_bss_config));
+-
+-    if (hapd->conf == NULL) {
+-        os_free(hapd);
+-        return NULL;
+-    }
+-
+-    auth_conf = (struct wpa_auth_config *)os_zalloc(sizeof(struct wpa_auth_config));
+-
+-    if (auth_conf == NULL) {
+-        os_free(hapd->conf);
+-        os_free(hapd);
+-        hapd = NULL;
+-        return NULL;
+-    }
+     if (parm->auth_mode == WIFI_AUTH_WPA_PSK) {
+         auth_conf->wpa = WPA_PROTO_WPA;
+     }
+@@ -98,35 +96,40 @@ void *hostap_init(wifi_ap_parm_t *parm)
+     auth_conf->spp_sup.capable = SPP_AMSDU_CAP_DISABLE;
+     auth_conf->spp_sup.require = SPP_AMSDU_REQ_DISABLE;
+ 
++    if (bl808_wpa_derive_pmk(ssid, parm->passphrase, sizeof parm->passphrase,
++                            8, psk->psk) != 0)
++        goto fail_config;
++
++    psk->group = 1;
++    hapd->conf->ssid.wpa_psk = psk;
+     memcpy(hapd->conf->ssid.ssid, ssid->ssid, ssid->len);
+     hapd->conf->ssid.ssid_len = ssid->len;
+-    hapd->conf->ssid.wpa_passphrase = (char *)os_zalloc(65);
+-    if (hapd->conf->ssid.wpa_passphrase == NULL) {
+-        os_free(auth_conf);
+-        os_free(hapd->conf);
+-        os_free(hapd);
+-        hapd = NULL;
+-        return NULL;
+-    }
+-    memcpy(hapd->conf->ssid.wpa_passphrase, parm->passphrase, strlen(parm->passphrase));
+-
+     hapd->conf->ap_max_inactivity = 5 * 60;
+-    hostapd_setup_wpa_psk(hapd->conf);
+ 
+     hapd->wpa_auth = wpa_init(parm->vif_idx, parm->mac, auth_conf, NULL);
++    if (hapd->wpa_auth == NULL)
++        goto fail_config;
+     bl_wifi_set_appie_internal(parm->vif_idx, WIFI_APPIE_WPA_RSN, hapd->wpa_auth->wpa_ie, (uint16_t)hapd->wpa_auth->wpa_ie_len, false);
+     os_free(auth_conf);
++    bl808_wpa_wipe((u8 *)parm->passphrase, sizeof parm->passphrase);
++    return hapd;
+ 
+-    return (void *)hapd;
++fail_config:
++    bl808_wpa_wipe(psk->psk, sizeof psk->psk);
++    os_free(auth_conf);
++fail_storage:
++    os_free(storage);
++fail_params:
++    bl808_wpa_wipe((u8 *)parm->passphrase, sizeof parm->passphrase);
++    return NULL;
+ }
+ 
+ bool hostap_deinit(void *data)
+ {
+-    struct hostapd_data *hapd = (struct hostapd_data *)data;
+-
+-    if (hapd == NULL) {
++    struct bl808_hostap_storage *storage = data;
++    if (storage == NULL)
+         return true;
+-    }
++    struct hostapd_data *hapd = &storage->hapd;
+ 
+ #if 0 // wpa_ie is from ROM
+     os_free(hapd->wpa_auth->wpa_ie);
+@@ -136,15 +139,11 @@ bool hostap_deinit(void *data)
+ 
+     os_free(hapd->wpa_auth);
+ 
+-    os_free(hapd->conf->ssid.wpa_psk);
+-
+-    os_free(hapd->conf->ssid.wpa_passphrase);
+-
+-    os_free(hapd->conf);
+-
+-    os_free(hapd);
++    bl808_wpa_wipe(storage->psk.psk, sizeof storage->psk.psk);
++    u8 vif_idx = hapd->vif_idx;
++    os_free(storage);
+ 
+-    bl_wifi_unset_appie_internal(hapd->vif_idx, WIFI_APPIE_WPA_RSN);
++    bl_wifi_unset_appie_internal(vif_idx, WIFI_APPIE_WPA_RSN);
+ 
+     return true;
+ }
+diff --git a/components/security/wpa_supplicant/src/rsn_supp/wpa.c b/components/security/wpa_supplicant/src/rsn_supp/wpa.c
+--- a/components/security/wpa_supplicant/src/rsn_supp/wpa.c
++++ b/components/security/wpa_supplicant/src/rsn_supp/wpa.c
+@@ -1738,6 +1738,8 @@
+ }
+ 
+ 
++#define BL808_WPA_STORAGE_PRESENT 1
++
+ /* Decrypt RSN EAPOL-Key key data (RC4 or AES-WRAP) */
+ int wpa_supplicant_decrypt_key_data(struct wpa_sm *sm,
+                        struct wpa_eapol_key *key, u16 ver)
+@@ -1769,7 +1771,6 @@
+     } else if (ver == WPA_KEY_INFO_TYPE_HMAC_SHA1_AES ||
+                ver == WPA_KEY_INFO_TYPE_AES_128_CMAC ||
+                sm->key_mgmt == WPA_KEY_MGMT_SAE) {
+-        u8 *buf;
+         if (keydatalen % 8) {
+             #ifdef DEBUG_PRINT
+             wpa_printf(MSG_DEBUG, "WPA: Unsupported "
+@@ -1777,29 +1778,15 @@
+             #endif
+             return -1;
+         }
+-        keydatalen -= 8; /* AES-WRAP adds 8 bytes */
+-
+-        /*replaced by xxx to remove malloc*/
+-        buf = ((u8 *) (key+1))+ 8;
+-             /*
+-        buf = os_wifi_malloc(keydatalen);
+-        if (buf == NULL) {
+-            #ifdef DEBUG_PRINT
+-            wpa_printf(MSG_DEBUG, "WPA: No memory for "
+-                   "AES-UNWRAP buffer");
+-             #endif
+-            return -1;
+-        }
+-        */
+-        if (aes_unwrap(sm->ptk.kek, keydatalen / 8,
+-                            (u8 *) (key + 1), buf)) {
++        u8 *data = (u8 *)(key + 1);
++        if (aes_unwrap(sm->ptk.kek, keydatalen / 8 - 1, data, data)) {
+             #ifdef DEBUG_PRINT
+             wpa_printf(MSG_DEBUG, "WPA: AES unwrap failed - "
+                     "could not decrypt EAPOL-Key key data");
+             #endif
+             return -1;
+         }
+-        memcpy(key + 1, buf, keydatalen);
++        keydatalen -= 8; /* AES-WRAP adds one 64-bit word. */
+         WPA_PUT_BE16(key->key_data_length, keydatalen);
+     } else {
+         #ifdef DEBUG_PRINT

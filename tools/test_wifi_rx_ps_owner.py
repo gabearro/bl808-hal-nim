@@ -61,7 +61,7 @@ proc ke_msg_free_payload(p: pointer) =
         code += procedure(apm, name)
     code += procedure((FW / "kernel_mac_channel.nim").read_text(), "mm_ps_change_ind")
     rx = (FW / "rx_layer.nim").read_text()
-    for name in ("rxlRequestBufferedTraffic", "rxlHandleApPowerSave"):
+    for name in ("rxlRequestBufferedTraffic", "rxlApPowerSaveServiceCurrent", "rxlHandleApPowerSave"):
         code += procedure(rx, name)
     return code + r'''
 var frame: MacQos4AddrFrameHeaderView

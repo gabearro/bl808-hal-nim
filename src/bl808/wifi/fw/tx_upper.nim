@@ -63,57 +63,31 @@ proc txuBuildFrame(desc: pointer, bufPtr: pointer): bool =
   let hdr = layout.mac
   let hdrBufBase = cast[uint](hdr)
 
-  # Build frame control
-  var fc: uint16 = 0
-  if staIdx != 0xFF:
-    # Set frame control: Data frame (type=2, subtype from txdesc)
-    fc = 0x0080'u16  # QoS data subtype in the low FC byte.
-    hdr.header.frameControl = fc
-
-    # Write sequence control from txdesc[42]
+  let vifMode = vif.vifType
+  var fullFc = 0x0008'u16
+  if staIdx != 0xFF'u8:
+    fullFc = fullFc or 0x0080'u16
     hdr.header.seqCtrl = txDesc.seqAssigned shl 4
     hdr.qosCtrl = staIdx.uint16
   else:
-    # No STA: zero out frame control and address fields
-    hdr.header.frameControl = 0
     hdr.header.seqCtrl = 0
 
-  # OR in "Data" frame type (0x0008) into FC
-  var fullFc = hdr.header.frameControl
-  fullFc = fullFc or 0x0008  # Data type bit
-
-  # VIF mode selects ToDS/FromDS in the vendor frame builder:
-  # 0=STA(ToDS), 2=AP(FromDS), other=no-DS.
-  let vifMode = vif.vifType
-  if vifMode == 0:
-    fullFc = fullFc or 0x0108'u16
-  elif vifMode == 2:
-    fullFc = fullFc or 0x0208'u16
-
-  # Write back FC
+  var addr1 = addr txDesc.da[0]
+  var addr3 = addr vif.bssid[0]
+  case vifMode
+  of 0:
+    fullFc = fullFc or 0x0100'u16
+    addr1 = addr sta.macAddr[0]
+    addr3 = addr txDesc.da[0]
+  of 2:
+    fullFc = fullFc or 0x0200'u16
+    addr3 = addr txDesc.sa[0]
+  else: discard
   hdr.header.frameControl = fullFc
 
-  # Addr2 is always the local VIF MAC in the vendor builder.
   discard c_memcpy(addr hdr.header.addr2[0], addr vif.macAddr[0], 6.csize_t)
-
-  # Fill addresses based on To/From DS bits
-  let toFromDs = fullFc and 0x0300
-  if toFromDs == 0x0100:
-    # ToDS=1, FromDS=0: Addr1=BSSID (from STA), Addr2=SA (from VIF), Addr3=DA
-    discard c_memcpy(addr hdr.header.addr1[0], addr sta.macAddr[0], 6.csize_t)
-    discard c_memcpy(addr hdr.header.addr3[0], addr txDesc.da[0], 6.csize_t)
-  elif toFromDs == 0x0200:
-    # ToDS=0, FromDS=1: Addr1=DA, Addr2=BSSID, Addr3=SA
-    discard c_memcpy(addr hdr.header.addr1[0], addr txDesc.da[0], 6.csize_t)
-    discard c_memcpy(addr hdr.header.addr3[0], addr txDesc.sa[0], 6.csize_t)
-  else:
-    # No DS or WDS: Addr1=DA, Addr2=SA, Addr3=BSSID
-    discard c_memcpy(addr hdr.header.addr1[0], addr txDesc.da[0], 6.csize_t)
-    discard c_memcpy(addr hdr.header.addr3[0], addr vif.bssid[0], 6.csize_t)
-
-  let headerStaIdx = staIdx
-  if headerStaIdx != 0xFF'u8:
-    hdr.qosCtrl = headerStaIdx.uint16
+  discard c_memcpy(addr hdr.header.addr1[0], addr1, 6.csize_t)
+  discard c_memcpy(addr hdr.header.addr3[0], addr3, 6.csize_t)
 
   if frameType == 0x0800'u16:
     nimFwDbgDhcpTxDescBytes =
@@ -185,58 +159,59 @@ proc txuBuildFrame(desc: pointer, bufPtr: pointer): bool =
       hdr.header.frameControl = hdr.header.frameControl or 0x4000'u16
 
   if frameType == 0x0800'u16:
-    let finalStaIdx = staIdx
-    if finalStaIdx != 0xFF'u8:
-      hdr.qosCtrl = finalStaIdx.uint16
-    nimFwDbgDhcpTxLayout[0] = pointerAddrU32(bufPtr)
-    nimFwDbgDhcpTxLayout[1] = pointerAddrU32(cast[pointer](layout.mac))
-    nimFwDbgDhcpTxLayout[2] = pointerAddrU32(cast[pointer](layout.sec))
-    nimFwDbgDhcpTxLayout[3] = pointerAddrU32(cast[pointer](layout.snap))
-    nimFwDbgDhcpTxLayout[4] =
-      txDesc.hdrLen.uint32 or
-      (layout.macLen.uint32 shl 8) or
-      (layout.secLen.uint32 shl 16) or
-      (layout.snapLen.uint32 shl 24)
-    nimFwDbgDhcpTxLayout[5] =
-      if layout.secLen >= 4: debugLoadLe32(cast[pointer](layout.sec))
-      else: 0'u32
-    nimFwDbgDhcpTxLayout[6] = snapTraceLo(layout)
-    nimFwDbgDhcpTxLayout[7] = 0
+    when defined(bl808WifiConnectTrace):
+      if staIdx != 0xFF'u8:
+        hdr.qosCtrl = staIdx.uint16
     nimFwDbgDhcpTxHdr0 =
       hdr.header.frameControl.uint32 or
       (hdr.header.seqCtrl.uint32 shl 16)
     nimFwDbgDhcpTxHdr2 =
       macAddrLo32(addr hdr.header.addr3) or
       (hdr.qosCtrl.uint32 shl 16)
-    # The header-end pointer does not own any payload bytes. Gather the prefix
-    # from descriptor spans, stopping at either the frame or snapshot boundary.
-    for value in nimFwDbgDhcpMacRaw.mitems:
-      value = 0
-    let rawCapacity = nimFwDbgDhcpMacRaw.len.uint32
-    let rawHeaderLen = min(txDesc.hdrLen.uint32, rawCapacity)
-    if rawHeaderLen != 0:
-      discard c_memcpy(addr nimFwDbgDhcpMacRaw[0], cast[pointer](layout.mac),
-                       rawHeaderLen.csize_t)
-    var macRawLen = rawHeaderLen
-    let payloadBytes = txPayloadChainLength(txDesc)
-    var remainingPayload =
-      if payloadBytes == txDesc.seqPassthrough.int32:
-        min(txDesc.seqPassthrough.uint32, 32'u32)
-      else: 0'u32
-    for i in 0 ..< txDesc.bufferPtrs.len:
-      if remainingPayload == 0 or macRawLen == rawCapacity:
-        break
-      let start = txDesc.bufferPtrs[i]
-      let length = txDesc.bufferLens[i]
-      let copied = min(length, min(remainingPayload, rawCapacity - macRawLen))
-      discard c_memcpy(addr nimFwDbgDhcpMacRaw[macRawLen],
-                       cast[pointer](start.uint), copied.csize_t)
-      macRawLen += copied
-      remainingPayload -= copied
-    for i in 0 ..< min(macRawLen - rawHeaderLen, 4'u32):
-      nimFwDbgDhcpTxLayout[7] = nimFwDbgDhcpTxLayout[7] or
-        (nimFwDbgDhcpMacRaw[rawHeaderLen + i].uint32 shl (8 * i))
-    nimFwDbgDhcpMacRawLen = macRawLen
+    when defined(bl808WifiDiagDhcpTxFinalSnapshot):
+      nimFwDbgDhcpTxLayout[0] = pointerAddrU32(bufPtr)
+      nimFwDbgDhcpTxLayout[1] = pointerAddrU32(cast[pointer](layout.mac))
+      nimFwDbgDhcpTxLayout[2] = pointerAddrU32(cast[pointer](layout.sec))
+      nimFwDbgDhcpTxLayout[3] = pointerAddrU32(cast[pointer](layout.snap))
+      nimFwDbgDhcpTxLayout[4] =
+        txDesc.hdrLen.uint32 or
+        (layout.macLen.uint32 shl 8) or
+        (layout.secLen.uint32 shl 16) or
+        (layout.snapLen.uint32 shl 24)
+      nimFwDbgDhcpTxLayout[5] =
+        if layout.secLen >= 4: debugLoadLe32(cast[pointer](layout.sec))
+        else: 0'u32
+      nimFwDbgDhcpTxLayout[6] = snapTraceLo(layout)
+      nimFwDbgDhcpTxLayout[7] = 0
+      # The header-end pointer does not own any payload bytes. Gather the prefix
+      # from descriptor spans, stopping at either the frame or snapshot boundary.
+      for value in nimFwDbgDhcpMacRaw.mitems:
+        value = 0
+      let rawCapacity = nimFwDbgDhcpMacRaw.len.uint32
+      let rawHeaderLen = min(txDesc.hdrLen.uint32, rawCapacity)
+      if rawHeaderLen != 0:
+        discard c_memcpy(addr nimFwDbgDhcpMacRaw[0], cast[pointer](layout.mac),
+                         rawHeaderLen.csize_t)
+      var macRawLen = rawHeaderLen
+      let payloadBytes = txPayloadChainLength(txDesc)
+      var remainingPayload =
+        if payloadBytes == txDesc.seqPassthrough.int32:
+          min(txDesc.seqPassthrough.uint32, 32'u32)
+        else: 0'u32
+      for i in 0 ..< txDesc.bufferPtrs.len:
+        if remainingPayload == 0 or macRawLen == rawCapacity:
+          break
+        let start = txDesc.bufferPtrs[i]
+        let length = txDesc.bufferLens[i]
+        let copied = min(length, min(remainingPayload, rawCapacity - macRawLen))
+        discard c_memcpy(addr nimFwDbgDhcpMacRaw[macRawLen],
+                         cast[pointer](start.uint), copied.csize_t)
+        macRawLen += copied
+        remainingPayload -= copied
+      for i in 0 ..< min(macRawLen - rawHeaderLen, 4'u32):
+        nimFwDbgDhcpTxLayout[7] = nimFwDbgDhcpTxLayout[7] or
+          (nimFwDbgDhcpMacRaw[rawHeaderLen + i].uint32 shl (8 * i))
+      nimFwDbgDhcpMacRawLen = macRawLen
   true
 
 proc txu_cntrl_frame_build*(desc: pointer, bufPtr: pointer) {.exportc, cdecl.} =
@@ -254,8 +229,9 @@ proc txuCancelFrame(param: pointer; ac: uint8) =
   txl_cfm_push(param, 0xC0000000'u32 or TxuDropStatusOrdinary, ac.uint32)
 
 {.emit: "__attribute__((optimize(\"crossjumping\"))) NIM_BOOL txu_cntrl_push(void*, unsigned char);".}
-proc txu_cntrl_push*(param: pointer; ac: uint8): bool {.exportc, cdecl.} =
+proc txu_cntrl_push*(param: pointer; ac: uint8): bool {.exportc, cdecl, noinline.} =
   ## Push a TX frame from upper MAC to lower TX layer (154 instrs).
+  ## Keep descriptor preparation out of the firmware service loop's stack frame.
   ## From disassembly: this is the main TX data path entry point from the host.
   ## param is a txdesc (TX descriptor from host via IPC).
   ##
@@ -353,20 +329,13 @@ proc txu_cntrl_push*(param: pointer; ac: uint8): bool {.exportc, cdecl.} =
 
   # Blob funnels the 3 drop paths through a shared tail, then uses th.lrw to
   # map reasons 0/1/2 to the status masks below before txl_cfm_push.
-  var doDrop = false
-  var dropStatus = TxuDropStatusOrdinary
-  if dropFrame:
-    doDrop = true
-  else:
-    if vif.vifType == 0:
-      if vif.keyPsState != 0:
-        doDrop = true
-        dropStatus = TxuDropStatusCryptoPending
-    if not doDrop and not txl_cntrl_tx_check(vifEntry):
-      doDrop = true
-      dropStatus = TxuDropStatusTxNotReady
+  let dropStatus =
+    if dropFrame: TxuDropStatusOrdinary
+    elif vif.vifType == 0 and vif.keyPsState != 0: TxuDropStatusCryptoPending
+    elif not txl_cntrl_tx_check(vifEntry): TxuDropStatusTxNotReady
+    else: 0'u32
   ensureCurrentSession()
-  if doDrop:
+  if dropStatus != 0:
     vif.psFlags = 1
     txl_cntrl_inc_pck_cnt(ac)
     let dropErrFlags = 0xC0000000'u32 or dropStatus
@@ -377,8 +346,7 @@ proc txu_cntrl_push*(param: pointer; ac: uint8): bool {.exportc, cdecl.} =
   let tid = desc.staIdx  # Host descriptor byte 46 is the TID, not the STA index.
   var hdrLen: uint16 = 24
   if tid != 0xFF:
-    let staInfoForSeq = desc.staInfoIdx
-    let staSeq = staTxSequence(staInfoForIdx(staInfoForSeq))
+    let staSeq = staTxSequence(sta)
     if tid >= 8:
       txuCancelFrame(param, ac)
       return false
@@ -434,11 +402,11 @@ proc txu_cntrl_push*(param: pointer; ac: uint8): bool {.exportc, cdecl.} =
                             secHdrLen.uint32 or (secTailLen.uint32 shl 8) or
                               (hdrLen.uint32 shl 16) or (qosExt.uint32 shl 24),
                             cast[uint32](desc.policy))
-  ensureCurrentSession()
+    # Only this trace can reenter the driver after the security call's check.
+    ensureCurrentSession()
 
   # Step 9: Rate control check (blob: call me_check_rc at 0x122)
-  let staInfoForRate = desc.staInfoIdx
-  me_check_rc(staInfoForRate)
+  me_check_rc(staInfoIdx)
   ensureCurrentSession()
 
   # Step 10: Update buffer control.
@@ -449,7 +417,7 @@ proc txu_cntrl_push*(param: pointer; ac: uint8): bool {.exportc, cdecl.} =
   #   .insn  (th.mula: a0 += a4*a5)   ; a0 = &sta_info_tab[sta_info_idx]
   #   call me_update_buffer_control
   #   sw  a0, 88(s0)             ; desc[88] = returned tx_policy pointer
-  let txPolicyForPush = me_update_buffer_control(cast[pointer](staInfoForIdx(staInfoForRate)))
+  let txPolicyForPush = me_update_buffer_control(cast[pointer](sta))
   ensureCurrentSession()
 
   # Step 11: Store result, clear flags, tail-call txl_cntrl_push

@@ -6,7 +6,7 @@ import pytest
 
 from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
-from test_wifi_rf_power_replay import RF, object_type
+from test_wifi_rf_power_replay import RF, object_type, full_calibration_sequence_source
 from test_wifi_rf_rxcal import rxcal_source
 
 
@@ -14,14 +14,14 @@ def rccal_source(names: tuple[str, ...]) -> str:
     rf = RF.read_text()
     # The RX fixture's wlCfgU32 extraction also includes the adjacent LO tables.
     lo_count = next(line.strip() for line in rf.splitlines() if line.startswith("  RfLoChannelCount = "))
-    code = f"const {lo_count}\n" + rxcal_source(())
+    code = "{.define: bl808WifiRfTraceHistory.}\n" + f"const {lo_count}\n" + rxcal_source(())
     constants = (
         "RfRccalCapabilityMask", "RfRccalModeMask", "RfRccalStartMode",
         "RfRccalDoneMode", "RfRccalFailMode", "RfRccalCodeMask",
         "RfRccalRegisterKeepMask", "RfRccalBaselineCode", "RfRccalInitialStep", "RfRccalTargetNumerator",
         "RfRccalTargetDenominator", "RfRccalFallbackTargetNumerator",
         "RfRccalFallbackTargetDenominator", "RfRccalMinReferencePower",
-        "RfRccalReferenceMeasureCtrl", "RfRccalToneMeasureCtrl", "RfRccalWaitLimit",
+        "RfRccalReferenceMeasureCtrl", "RfRccalToneMeasureCtrl",
         "RfMeasureRccalTriggerMask", "RfMeasureStartMask", "RfMeasureModeKeepMask",
         "RfMeasureRoscalMode", "RfCalibRccalReplayWordIndex",
         "RfPriWb03RccalRf80Seed", "RfPriWb03RccalRf84Seed",
@@ -135,7 +135,7 @@ for delay in [10001, 0, 1, 20017]:
   let previous = nim_wifi_rf_rccal_wait_timeout_count
   doAssert waitRfRccalMeasurementReady(), "RCCAL wait returned before READY"
   doAssert polls == delay + 1 and events.len == 0
-  doAssert nim_wifi_rf_rccal_wait_timeout_count == previous + (delay div RfRccalWaitLimit).uint32
+  doAssert nim_wifi_rf_rccal_wait_timeout_count == previous + (delay div RfMeasureWaitLimit).uint32
 ''')
 
 
@@ -185,7 +185,7 @@ for prime in [true, false]:
 
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
 def test_search_fields_and_publication_own_rf84_and_calibration_word2(tmp_path: Path, mode: str) -> None:
-    code = rccal_source(("writeRfRccalCode", "publishRfRccalResults", "writeRfRccalSearchCode"))
+    code = rccal_source(("writeRfRccalCode", "storeRfRccalLanes", "publishRfRccalResults", "writeRfRccalSearchCode"))
     run_program(tmp_path, mode, code + r'''
 for code in 0'u32 .. 255'u32:
   rccalSetup()
@@ -193,7 +193,7 @@ for code in 0'u32 .. 255'u32:
   var expected = registerStorage
   expected[0x84 div 4] = (expected[0x84 div 4] and 0xC0FFC0FF'u32) or
     ((code and 63) shl 24) or ((code and 63) shl 8)
-  writeRfRccalSearchCode(code)
+  writeRfRccalSearchCode(addr rf70.rccalReplay84, code and 63)
   doAssert calibration == before and registerStorage == expected,
     "RCCAL search must own only RF84's two search lanes"
   doAssert events == @[(cast[uint](addr rf70.rccalReplay84), expected[0x84 div 4])]
@@ -242,10 +242,13 @@ proc sampleRfRccalPower(): uint32 =
   doAssert powerIndex < scriptedPower.len, "RCCAL made an extra sample"
   result = scriptedPower[powerIndex]
   inc powerIndex
-proc writeRfRccalSearchCode(code: uint32) = codes.add(code and 63)
+proc writeRfRccalSearchCode(lanes: ptr uint32; code: uint32) =
+  doAssert lanes == addr rf70.rccalReplay84
+  codes.add(code)
 proc writeRfRccalCode(code: uint32) = inc publications
 '''
-    code += procedure(rf, "chooseRfRccalCode")
+    for name in ("clearRfRccalSearchLog", "searchRfRccalLanes", "chooseRfRccalCode"):
+        code += procedure(rf, name)
     run_program(tmp_path, mode, code + r'''
 for baseline in [0'u32, 1, 63, 64, 53024287, 53024288, 0x12345678'u32, 0x7FFFFFFF'u32, 0x80000000'u32]:
   for pattern in 0 ..< 64:
@@ -312,8 +315,9 @@ def test_search_and_sampling_integrate_without_record_side_effects(tmp_path: Pat
     code = rccal_source((
         "signedRfPowerMeasurement", "squareRfSample", "saturatingRfUint32",
         "waitRfRccalMeasurementReady", "sampleRfRccalPower", "primeRfRccalPowerMeasurement",
-        "writeRfRccalCode", "publishRfRccalResults", "writeRfRccalSearchCode",
-        "prepareRfPriRccalTone", "logRfRccalSearch", "chooseRfRccalCode",
+        "writeRfRccalCode", "storeRfRccalLanes", "publishRfRccalResults", "writeRfRccalSearchCode",
+        "prepareRfPriRccalTone", "logRfRccalSearch", "clearRfRccalSearchLog",
+        "searchRfRccalLanes", "chooseRfRccalCode",
     ))
     run_program(tmp_path, mode, code + r'''
 for baselineI in [0'i32, 1, 64, 32767, -32768]:
@@ -365,7 +369,7 @@ for baselineI in [0'i32, 1, 64, 32767, -32768]:
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
 def test_coordinator_publishes_before_restore_and_preserves_completion_modes(tmp_path: Path, mode: str) -> None:
     rf = RF.read_text()
-    code = rccal_source(("writeRfRccalCode", "publishRfRccalResults")) + r'''
+    code = rccal_source(("writeRfRccalCode", "storeRfRccalLanes", "publishRfRccalResults")) + r'''
 var
   success: bool
   expectedCalibration: array[96, uint32]
@@ -461,7 +465,7 @@ proc replayRfPriCalRegisters() =
 '''
     if "proc rfPriApplyWb03RccalSeed(" in rf:
         code += procedure(rf, "rfPriApplyWb03RccalSeed")
-    code += procedure(rf, "runRfPriFullCalRestoreBaseline")
+    code += full_calibration_sequence_source(rf)
     code += procedure(rf, "rf_pri_init")
     return code
 

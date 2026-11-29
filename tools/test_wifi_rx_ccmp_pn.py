@@ -167,3 +167,11 @@ for fc in [0x4208'u16, 0x4288, 0x4388, 0xC288]:
 @pytest.mark.parametrize("mode", MODES)
 def test_ccmp_zero_pn_before_rx_delivery(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, dispatch_source() + procedure(CHECKS, "snapAt") + DISPATCH)
+
+
+def test_m0_release_replay_dispatch(tmp_path: Path) -> None:
+    # Exercise the production branch that omits repeated identity checks
+    # inside the IRQ-guarded replay commit.
+    run_program(tmp_path, "firmware", dispatch_source() +
+                procedure(CHECKS, "snapAt") + DISPATCH,
+                defines=("bl808m0",))

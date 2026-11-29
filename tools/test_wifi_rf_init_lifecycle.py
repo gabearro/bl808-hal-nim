@@ -12,7 +12,7 @@ from test_wifi_rf_power_replay import RF, object_type, source
 
 def core_procedure(code: str, name: str) -> str:
     body = procedure(code[code.rindex("\nproc " + name + "(") + 1:], name)
-    return re.split(r"^(?:type|var|const|let)\b", body, maxsplit=1, flags=re.M)[0] + "\n"
+    return re.split(r"^(?:type|var|const|let|include)\b", body, maxsplit=1, flags=re.M)[0] + "\n"
 
 
 def restore_source() -> str:
@@ -42,7 +42,7 @@ proc expectedRestore(initial: RegisterImage): RegisterImage =
   field(result[0x70 div 4], 0, 4, cast[int32](calibration[3] shr 24))
   var table: array[43, uint32]
   for i in 0 ..< table.len: table[i] = initial[0x700 div 4 + i]
-  for slot, index in bl808RfTxPowerTableIndex:
+  for slot, index in powerIndices():
     applyExpectedCal(table, 3 + slot * 2, 0x68 + index.int * 8)
   for slot, index in bl808RfBzTargetPowerRecords:
     applyExpectedCal(table, 35 + slot * 2, 0xF8 + index * 8)

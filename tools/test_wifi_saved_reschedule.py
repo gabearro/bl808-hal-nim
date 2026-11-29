@@ -47,13 +47,16 @@ var
   nimFwDbgSavedMsgYield, nimFwDbgSavedMsgYieldTask: uint32
   freed: int
   onEvent: proc()
+proc keTaskDescriptor(task: uint8): ptr KeTaskDesc = addr keTaskDescs[task]
 proc irqSave(): uint32 =
   result = interrupts.uint32 * 8
   interrupts = false
 proc irqRestore(saved: uint32) = interrupts = (saved and 8) != 0
 proc ke_evt_set(bits: uint32) =
   events = events or bits
-  if onEvent != nil: onEvent()
+  if onEvent != nil:
+    {.cast(raises: []).}:
+      onEvent()
 proc ke_evt_clear(bits: uint32) = events = events and not bits
 proc assert_err(condition, file: cstring; line: cint) =
   doAssert false, "unexpected task diagnostic"

@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from test_wifi_disconnect_tx import procedure
+from test_wifi_message_allocation import WIFI_WORD_LAYOUT
 from test_wifi_rate_chain import retry_oracle, sort_oracle
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -340,7 +341,7 @@ def firmware_prelude(platform: str) -> tuple[str, str]:
     helpers = (FW / "runtime_helpers.nim").read_text()
     source = (FW / "rate_control.nim").read_text()
     types = "  RcRateEntryView" + layout.split("  RcRateEntryView", 1)[1].split("  TxFrameEnvView", 1)[0]
-    code = platform + "\ntype\n" + types
+    code = WIFI_WORD_LAYOUT + platform + "\ntype\n" + types
     code += "\ntemplate rcRateEntryAt" + helpers.split("template rcRateEntryAt", 1)[1].split(
         "proc rcClearRateEntryTransientStats", 1)[0]
     return code, source

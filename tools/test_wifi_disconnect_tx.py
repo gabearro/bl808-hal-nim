@@ -284,11 +284,33 @@ doAssert events[^1] == ("abort", nil, 23'u16, 3'u16)
 """
 
 
+FAKE_EVENT_DISPATCH = r'''
+proc keInvokeEvent(index: uint32): bool =
+  let entry = keEvtHandlers[index]
+  if entry.handler == nil: return false
+  cast[proc(param: pointer) {.cdecl.}](entry.handler)(entry.param)
+  true
+'''
+
+
 def procedure(source: str, name: str) -> str:
     start = re.search(rf"^proc {name}\*?\(", source, re.M)
     assert start
     end = re.search(r"^(?:proc|template|func|\{\.emit:) ", source[start.end():], re.M)
     return source[start.start():start.end() + end.start() if end else len(source)]
+
+
+def tx_host_completion_source(source: str) -> str:
+    start = source.index("type TxHostCompletion = enum")
+    end = source.index("proc txl_cfm_evt*(", start)
+    return source[start:end]
+
+
+def tx_completion_event_source(source: str) -> str:
+    # The preceding procedure's source includes the completion-kind declaration.
+    start = source.index("proc txlCfmPending(")
+    end = source.index("proc txl_cfm_flush*(", start)
+    return source[start:end]
 
 
 def scan_machine_source(*names: str, record: bool = True) -> str:
@@ -425,6 +447,7 @@ def test_disconnect_frame_and_completion(tmp_path: Path) -> None:
     source += procedure(sm, "me_build_deauthenticate")
     source += procedure(sm, "sm_disconnect_deauth_cfm")
     source += procedure(sm, "sm_connect_abort_deauth_cfm")
+    source += "type MacDataFrameHeaderView = Header\n" + procedure(sm, "copyTxMacHeaderAddresses")
     source += procedure(sm, "sm_handle_connection")
     source += procedure(tasks, "sm_disconnect") + CHECKS
     path = tmp_path / "disconnect.nim"

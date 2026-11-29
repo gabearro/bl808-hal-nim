@@ -92,10 +92,24 @@ proc reset() =
 '''
 
 
-def source() -> str:
+def source(tmp_path: Path) -> str:
     text = (FW / "platform_bl.nim").read_text()
+    registration = procedure(text, "bl_pm_ops_register")
     code = PLATFORM
-    if "type PmRegFn" in procedure(text, "bl_pm_ops_register"):
+    if 'header: "wifi_hosal.h"' in registration:
+        (tmp_path / "wifi_hosal.h").write_text(
+            "#include <stdint.h>\n"
+            "int wifi_hosal_pm_event_register(int, uint32_t, uint32_t, uint16_t, "
+            "int (*)(void *), void *, int);\n"
+        )
+        code += r'''
+proc registrationShim(event: cint; code, capability: uint32; priority: uint16;
+                      callback: PmCallback; argument: pointer; enable: cint): cint
+    {.exportc: "wifi_hosal_pm_event_register", cdecl.} =
+  recordRegistration(event, code, capability, priority, cast[pointer](callback), argument, enable)
+  registrationResult
+'''
+    elif "type PmRegFn" in registration:
         # Match the old declaration for baseline mapping checks, not ABI validation.
         code += r'''
 proc registrationShim(event, code, capability, priority: uint32;
@@ -115,7 +129,7 @@ proc registrationShim(event: cint; code, capability: uint32; priority: uint16;
     for adapter in ADAPTERS:
         if f"proc {adapter}(" in text:
             code += procedure(text, adapter)
-    code += procedure(text, "bl_pm_ops_register")
+    code += registration
     code += "\nproc callbackName(callback: pointer): string =\n"
     for adapter, operation in ADAPTERS.items():
         if f"proc {adapter}(" in text:
@@ -160,7 +174,7 @@ proc checkTable() =
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 def test_registration_order_callbacks_and_arguments(tmp_path: Path, mode: str) -> None:
-    run_program(tmp_path, mode, source() + r'''
+    run_program(tmp_path, mode, source(tmp_path) + r'''
 reset()
 doAssert bl_pm_ops_register() == 0'u32
 checkTable()
@@ -169,7 +183,7 @@ checkTable()
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 def test_registered_callbacks_use_pm_abi(tmp_path: Path, mode: str) -> None:
-    run_program(tmp_path, mode, source() + r'''
+    run_program(tmp_path, mode, source(tmp_path) + r'''
 reset()
 doAssert bl_pm_ops_register() == 0'u32
 checkTable()
@@ -205,7 +219,7 @@ doAssert values[^2 .. ^1] == @[1'u32, 0'u32]
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 def test_registration_keeps_vendor_sequence_after_provider_error(tmp_path: Path, mode: str) -> None:
-    run_program(tmp_path, mode, source() + r'''
+    run_program(tmp_path, mode, source(tmp_path) + r'''
 reset()
 registrationResult = -1
 doAssert bl_pm_ops_register() == 0'u32

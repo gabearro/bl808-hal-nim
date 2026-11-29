@@ -19,19 +19,28 @@
 /* Configuration                                                              */
 /* ========================================================================= */
 
-/* First-level index: log2 of max block size. 20 = 1MB max block. */
-#define FL_INDEX_MAX    20
+/* Row zero holds aligned payloads smaller than 32 bytes. The remaining
+   rows stop at the largest power-of-two range in the linker arena. */
+#ifndef TLSF_ARENA_LIMIT_LOG2
+#define TLSF_ARENA_LIMIT_LOG2 20
+#endif
+#define FL_LINEAR_LOG2  5
+#define FL_LINEAR_LIMIT (1U << FL_LINEAR_LOG2)
+#define FL_INDEX_COUNT  (TLSF_ARENA_LIMIT_LOG2 - FL_LINEAR_LOG2 + 1)
 /* Second-level index: subdivision bits per first-level. */
 #define SL_INDEX_LOG2   4
 #define SL_INDEX_COUNT  (1 << SL_INDEX_LOG2)
 
-/* Minimum block size (must be >= sizeof(block_header_t) + alignment) */
-#define BLOCK_SIZE_MIN  32
 #define BLOCK_ALIGN     8
+/* The first three rows have 4, 4 and 8 reachable bins at 8-byte alignment. */
+#define COMPACT_HEAD_COUNT (16 + (FL_INDEX_COUNT - 3) * SL_INDEX_COUNT)
+_Static_assert(BLOCK_ALIGN == 8 && SL_INDEX_COUNT == 16 && FL_INDEX_COUNT >= 3,
+               "TLSF free list layout requires the current class geometry");
 
 /* Block header overhead */
 #define ALIGN_UP(x, a)  (((x) + ((a) - 1)) & ~((a) - 1))
 #define BLOCK_OVERHEAD  ALIGN_UP(sizeof(block_header_t), BLOCK_ALIGN)
+#define BLOCK_SIZE_MIN  ALIGN_UP(sizeof(free_list_links_t), BLOCK_ALIGN)
 
 #define BLOCK_MAGIC_USED 0xC0FFEE01u
 #define BLOCK_MAGIC_FREE 0xFEEEFEEDu
@@ -42,18 +51,34 @@
 /* Block header                                                               */
 /* ========================================================================= */
 
+typedef struct free_list_links {
+    struct block_header *next;
+    struct block_header *prev;
+} free_list_links_t;
+
+/* The arena cap leaves room for the header and flags within 16 bits. */
+#define TLSF_NARROW_SIZES (TLSF_ARENA_LIMIT_LOG2 <= 16 && UINTPTR_MAX == UINT32_MAX)
+
 typedef struct block_header {
     /* Size of the data area (excludes header). Low bits used as flags:
        bit 0: 1 = block is free
        bit 1: 1 = previous physical block is free */
+#if TLSF_NARROW_SIZES
+    uint16_t size;
+    uint16_t requested_size;  /* Excludes allocator guard bytes. */
+#else
     size_t size;
+#endif
     /* Previous physical block (only valid when prev_phys is free) */
     struct block_header *prev_phys;
-    /* Free list links (only valid when block is free) */
-    struct block_header *next_free;
-    struct block_header *prev_free;
+#ifdef TLSF_POISON_FREED
+    /* Keep the payload available for the freed-memory poison pattern. */
+    free_list_links_t free_links;
+#endif
+#if !TLSF_NARROW_SIZES
     /* Requested user size, excluding allocator guard bytes. */
     size_t requested_size;
+#endif
     /* Call site that allocated this block (from the malloc/calloc/realloc
        wrappers) — lets canary/invalid-free forensics name the owner. */
     uintptr_t alloc_site;
@@ -104,6 +129,15 @@ static inline void *block_to_ptr(block_header_t *b) {
     return (void *)((uint8_t *)b + BLOCK_OVERHEAD);
 }
 
+static inline free_list_links_t *block_free_links(block_header_t *b) {
+#ifdef TLSF_POISON_FREED
+    return &b->free_links;
+#else
+    /* Only free blocks use these two words of payload. */
+    return (free_list_links_t *)block_to_ptr(b);
+#endif
+}
+
 static inline block_header_t *ptr_to_block(void *p) {
     return (block_header_t *)((uint8_t *)p - BLOCK_OVERHEAD);
 }
@@ -115,9 +149,9 @@ static inline block_header_t *ptr_to_block(void *p) {
 typedef struct {
     /* Bitmaps for O(1) free list lookup */
     uint32_t fl_bitmap;
-    uint32_t sl_bitmap[FL_INDEX_MAX];
+    uint16_t sl_bitmap[FL_INDEX_COUNT];
     /* Segregated free lists */
-    block_header_t *blocks[FL_INDEX_MAX][SL_INDEX_COUNT];
+    block_header_t *blocks[COMPACT_HEAD_COUNT];
     /* Pool bounds for validation */
     void *pool_start;
     void *pool_end;
@@ -154,10 +188,12 @@ typedef struct {
 static tlsf_t tlsf_pool;
 
 /* Recent-frees ring: names the ke_msg type on a later double-free. */
+#ifndef TLSF_NO_FREE_HISTORY
 #define RECENT_FREE_RING 64
 static struct { uintptr_t ptr; uint32_t hdr_id; } recent_free_ring[RECENT_FREE_RING];
 static unsigned recent_free_idx;
 static uint32_t last_double_free_msg;
+#endif
 
 extern uintptr_t tlsf_last_free_site;   /* set by the free()/realloc() wrappers */
 extern uintptr_t tlsf_last_alloc_site;  /* set by the malloc/calloc/realloc wrappers */
@@ -184,7 +220,12 @@ static void update_watermarks(void) {
 }
 
 static int size_with_canary(size_t requested, size_t *out) {
+#if TLSF_NARROW_SIZES
+    const size_t maximum = (1U << TLSF_ARENA_LIMIT_LOG2) - BLOCK_OVERHEAD;
+    if (requested > maximum - BLOCK_CANARY_SIZE) {
+#else
     if (requested > ((size_t)-1) - BLOCK_CANARY_SIZE) {
+#endif
         return 0;
     }
     size_t internal = requested + BLOCK_CANARY_SIZE;
@@ -255,19 +296,19 @@ static inline int tlsf_ffs(uint32_t x) {
 /* ========================================================================= */
 
 static void mapping_insert(size_t size, int *fl, int *sl) {
-    if (size < BLOCK_SIZE_MIN) {
+    if (size < FL_LINEAR_LIMIT) {
         *fl = 0;
-        *sl = (int)(size / (BLOCK_SIZE_MIN / SL_INDEX_COUNT));
+        *sl = (int)(size / BLOCK_ALIGN);
     } else {
-        *fl = tlsf_fls((uint32_t)size);
-        *sl = (int)((size >> (*fl - SL_INDEX_LOG2)) ^ SL_INDEX_COUNT);
-        /* Adjust fl to be relative to BLOCK_SIZE_MIN */
+        int log_size = tlsf_fls((uint32_t)size);
+        *fl = log_size - FL_LINEAR_LOG2 + 1;
+        *sl = (int)((size >> (log_size - SL_INDEX_LOG2)) ^ SL_INDEX_COUNT);
     }
 }
 
 static void mapping_search(size_t size, int *fl, int *sl) {
     /* Round up to next block boundary for search */
-    if (size >= BLOCK_SIZE_MIN) {
+    if (size >= FL_LINEAR_LIMIT) {
         size_t round = (1 << (tlsf_fls((uint32_t)size) - SL_INDEX_LOG2)) - 1;
         size += round;
     }
@@ -278,21 +319,30 @@ static void mapping_search(size_t size, int *fl, int *sl) {
 /* Free list operations                                                       */
 /* ========================================================================= */
 
+static inline block_header_t **free_list_head(unsigned int fl, unsigned int sl) {
+    if (fl >= 3) return &tlsf_pool.blocks[16 + (fl - 3) * SL_INDEX_COUNT + sl];
+    if (fl == 2) return &tlsf_pool.blocks[8 + (sl >> 1)];
+    if (fl == 1) return &tlsf_pool.blocks[4 + (sl >> 2)];
+    return &tlsf_pool.blocks[sl];
+}
+
 static void insert_free_block(block_header_t *block) {
     int fl, sl;
     size_t size = block_size(block);
     mapping_insert(size, &fl, &sl);
 
-    if (fl >= FL_INDEX_MAX) fl = FL_INDEX_MAX - 1;
+    if (fl >= FL_INDEX_COUNT) fl = FL_INDEX_COUNT - 1;
     if (sl >= SL_INDEX_COUNT) sl = SL_INDEX_COUNT - 1;
 
-    block_header_t *head = tlsf_pool.blocks[fl][sl];
-    block->next_free = head;
-    block->prev_free = NULL;
-    if (head) {
-        head->prev_free = block;
+    block_header_t **head = free_list_head(fl, sl);
+    block_header_t *first = *head;
+    free_list_links_t *links = block_free_links(block);
+    links->next = first;
+    links->prev = NULL;
+    if (first) {
+        block_free_links(first)->prev = block;
     }
-    tlsf_pool.blocks[fl][sl] = block;
+    *head = block;
 
     tlsf_pool.fl_bitmap |= (1U << fl);
     tlsf_pool.sl_bitmap[fl] |= (1U << sl);
@@ -302,20 +352,24 @@ static void remove_free_block(block_header_t *block) {
     int fl, sl;
     mapping_insert(block_size(block), &fl, &sl);
 
-    if (fl >= FL_INDEX_MAX) fl = FL_INDEX_MAX - 1;
+    if (fl >= FL_INDEX_COUNT) fl = FL_INDEX_COUNT - 1;
     if (sl >= SL_INDEX_COUNT) sl = SL_INDEX_COUNT - 1;
 
-    if (block->prev_free) {
-        block->prev_free->next_free = block->next_free;
+    block_header_t **head = free_list_head(fl, sl);
+    const free_list_links_t *links = block_free_links(block);
+    block_header_t *prev = links->prev;
+    block_header_t *next = links->next;
+    if (prev) {
+        block_free_links(prev)->next = next;
     } else {
-        tlsf_pool.blocks[fl][sl] = block->next_free;
+        *head = next;
     }
-    if (block->next_free) {
-        block->next_free->prev_free = block->prev_free;
+    if (next) {
+        block_free_links(next)->prev = prev;
     }
 
     /* Update bitmaps if list is now empty */
-    if (tlsf_pool.blocks[fl][sl] == NULL) {
+    if (*head == NULL) {
         tlsf_pool.sl_bitmap[fl] &= ~(1U << sl);
         if (tlsf_pool.sl_bitmap[fl] == 0) {
             tlsf_pool.fl_bitmap &= ~(1U << fl);
@@ -398,7 +452,7 @@ static block_header_t *find_suitable_block(size_t size) {
     int fl, sl;
     mapping_search(size, &fl, &sl);
 
-    if (fl >= FL_INDEX_MAX) return NULL;
+    if (fl >= FL_INDEX_COUNT) return NULL;
 
     /* Search in current sl bitmap first */
     uint32_t sl_map = tlsf_pool.sl_bitmap[fl] & (~0U << sl);
@@ -411,7 +465,7 @@ static block_header_t *find_suitable_block(size_t size) {
     }
     sl = tlsf_ffs(sl_map);
 
-    return tlsf_pool.blocks[fl][sl];
+    return *free_list_head(fl, sl);
 }
 
 /* ========================================================================= */
@@ -425,6 +479,9 @@ void tlsf_init(void *heap_start, void *heap_end) {
     size_t pool_size = end - start;
 
     memset(&tlsf_pool, 0, sizeof(tlsf_pool));
+#if TLSF_ARENA_LIMIT_LOG2 < 20
+    if (pool_size > (1U << TLSF_ARENA_LIMIT_LOG2)) return;
+#endif
     tlsf_pool.pool_start = (void *)start;
     tlsf_pool.pool_end = (void *)end;
     tlsf_pool.total_bytes = pool_size;
@@ -509,12 +566,14 @@ void tlsf_free(void *ptr) {
         if (ptr_in_pool(block) && block->magic == BLOCK_MAGIC_FREE) {
             tlsf_pool.last_double_free_alloc_site = block->alloc_site;
             tlsf_pool.double_free_count++;
+#ifndef TLSF_NO_FREE_HISTORY
             for (unsigned i = 0; i < RECENT_FREE_RING; i++) {
                 if (recent_free_ring[i].ptr == (uintptr_t)ptr) {
                     last_double_free_msg = recent_free_ring[i].hdr_id;
                     break;
                 }
             }
+#endif
         }
         return;
     }
@@ -527,7 +586,8 @@ void tlsf_free(void *ptr) {
             const uint32_t *w = (const uint32_t *)ptr;
             tlsf_pool.last_canary_fail_data[0] = w[0];
             tlsf_pool.last_canary_fail_data[1] = w[1];
-            tlsf_pool.last_canary_fail_data[2] = w[2];
+            tlsf_pool.last_canary_fail_data[2] =
+                block_size(block) >= 3 * sizeof(*w) ? w[2] : 0;
             const uint8_t *c = (const uint8_t *)ptr + block->requested_size;
             tlsf_pool.last_canary_fail_overwrite =
                 ((uint32_t)c[0]) | ((uint32_t)c[1] << 8) |
@@ -540,11 +600,13 @@ void tlsf_free(void *ptr) {
        WiFi ke_msg that's the {id|dst<<16|src<<24} header — in a small ring
        keyed by pointer. A later double-free of the same pointer looks it up to
        name the message type, even though the freed block's contents are gone. */
+#ifndef TLSF_NO_FREE_HISTORY
     {
         recent_free_ring[recent_free_idx].ptr = (uintptr_t)ptr;
         recent_free_ring[recent_free_idx].hdr_id = ((const uint32_t *)ptr)[1];
         recent_free_idx = (recent_free_idx + 1) & (RECENT_FREE_RING - 1);
     }
+#endif
 
     tlsf_pool.used_bytes -= accounted_block_size(block);
     tlsf_pool.free_count++;
@@ -697,7 +759,13 @@ size_t tlsf_get_last_canary_fail_overwrite(void) { return tlsf_pool.last_canary_
 size_t tlsf_get_last_canary_fail_ptr(void) { return tlsf_pool.last_canary_fail_ptr; }
 size_t tlsf_get_last_double_free_alloc_site(void) { return tlsf_pool.last_double_free_alloc_site; }
 size_t tlsf_get_double_free_count(void) { return tlsf_pool.double_free_count; }
-size_t tlsf_get_last_double_free_msg(void) { return last_double_free_msg; }
+size_t tlsf_get_last_double_free_msg(void) {
+#ifdef TLSF_NO_FREE_HISTORY
+    return 0;
+#else
+    return last_double_free_msg;
+#endif
+}
 
 size_t tlsf_get_largest_free(void) {
     size_t largest = 0;

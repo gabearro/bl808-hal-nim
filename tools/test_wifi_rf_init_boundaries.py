@@ -18,20 +18,20 @@ var pll: RfPllBlock
 var dfe: RfDfeInitBlock
 proc rfPllRegs(): ptr RfPllBlock = addr pll
 proc rfDfeInitRegs(): ptr RfDfeInitBlock = addr dfe
-proc rfPriEfuseInit() = discard
 proc rf_pri_xtalfreq() = discard
 proc writeRfPriFixedValueRegs() = discard
+proc prepareBl808RfColdRegisters() = doAssert false
 proc rfPriSnapshotStage(tag: uint32) = discard
 '''
     if "proc writeRfPriStaticInit(" in rf:
         code += procedure(rf, "writeRfPriStaticInit")
     init = procedure(rf, "rf_pri_init")
-    prefix = init[init.index("  rfPriEfuseInit()"):].split(
-        "  rfPriWifiPllConfig()", 1
-    )[0]
-    code += "proc initializePrePll() =\n" + prefix
-    rx = init.split("  let rf = rfRegs()", 1)[1].split("  if needsFullCal:", 1)[0]
-    code += "proc initializeRxMode() =\n  let rf = rfRegs()" + rx
+    prefix = init[init.index("  rfPriSnapshotStage(0xF400"):]
+    prefix = prefix.split("\n  if not useBl808ColdDefaults:\n    rfPriWifiPllConfig()", 1)[0]
+    code += "proc initializePrePll() =\n  const useBl808ColdDefaults = false\n"
+    code += prefix + "\n"
+    rx = init.split("  let rf = rfRegs()", 1)[1].split("  if legacyFullCal:", 1)[0]
+    code += "proc initializeRxMode(useBl808ColdDefaults: bool) =\n  let rf = rfRegs()" + rx
     return code + r'''
 static:
   doAssert offsetof(RfRegBlock, rxMode220) == 0x220
@@ -67,12 +67,14 @@ for vector in 0 ..< 1000:
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
 def test_rx_preparation_preserves_calibration_path_control(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, boundary_source() + r'''
-for vector in 0 ..< 1000:
-  setup()
-  seedRegisters()
-  var expected = registerStorage
-  expected[0x220 div 4] = expected[0x220 div 4] and 0xFFFFE67D'u32 and 0xFFFFFF9E'u32
-  initializeRxMode()
-  doAssert registerStorage == expected,
-    "RX preparation changed calibration-path control or unrelated RF fields"
+for useBl808ColdDefaults in [false, true]:
+  for vector in 0 ..< 1000:
+    setup()
+    seedRegisters()
+    var expected = registerStorage
+    if not useBl808ColdDefaults:
+      expected[0x220 div 4] = expected[0x220 div 4] and 0xFFFFE67D'u32 and 0xFFFFFF9E'u32
+    initializeRxMode(useBl808ColdDefaults)
+    doAssert registerStorage == expected,
+      "RX preparation changed calibration-path control or unrelated RF fields"
 ''')

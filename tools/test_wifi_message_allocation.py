@@ -129,11 +129,23 @@ reset()
 '''
 
 
+AP_CONTROL_RESERVE_STUB = r"""
+when not declared(apmPublishedReserves):
+  var apmPublishedReserves: pointer
+  proc apmControlFreeAddress(header: pointer): pointer = header
+"""
+
+
+WIFI_WORD_LAYOUT = "{.pragma: wifiWordLayout, packed.}\n"
+
+
 def run_program(tmp_path: Path, mode: str, code: str, *, defines: tuple[str, ...] = ()) -> None:
     nim = shutil.which("nim")
     if nim is None:
         pytest.skip("Nim is required")
     path = tmp_path / "allocation.nim"
+    if "{.wifiWordLayout.}" in code and "{.pragma: wifiWordLayout" not in code:
+        code = WIFI_WORD_LAYOUT + code
     if "WifiRxRingSlots" in code:
         # Supply the compile-time setting to extracted RX routines.
         code = RX_RING_CONFIG_IMPORT + code

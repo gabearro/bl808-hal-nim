@@ -10,8 +10,12 @@ from test_wifi_rx_decapsulation import CHECKS, FW, dispatch_source, procedure
 
 def source(real_upload: bool) -> str:
     code = dispatch_source()
-    body = procedure(code, "rxu_cntrl_frame_handle")
-    code = code.replace(body, "", 1)
+    body = procedure(code, "rxuDispatchMpdu")
+    entry = procedure(code, "rxu_cntrl_frame_handle")
+    code = code.replace(body, "", 1).replace(entry, "", 1)
+    transfer = procedure(code, "rxuPrepareCurrentUpload")
+    claim = procedure(code, "rxuRawUploadClaim")
+    code = code.replace(transfer, "", 1).replace(claim, "", 1)
     code = code.replace(procedure(code, "rxu_mpdu_upload_and_indicate"), "", 1)
     code = code.replace(procedure(code, "irqSave"), "", 1)
     code = code.replace(procedure(code, "irqRestore"), "", 1)
@@ -50,6 +54,7 @@ proc ke_evt_set(mask: uint32) =
   doAssert mask == 0x00800000'u32
   inc wakeups
 '''
+    code += transfer
     if real_upload:
         code += r'''
 type RxPayloadHwDescView = Chain
@@ -70,7 +75,7 @@ proc rxu_mpdu_upload_and_indicate(p: pointer) =
   rxu_cntrl_desc_prepare(p)
   irqRestore(saved)
 '''
-    code += body + procedure(CHECKS, "setup")
+    code += claim + body + entry + procedure(CHECKS, "setup")
     return code + r'''
 proc reset(fc: uint16; length: int) =
   setup(fc, length, 0)

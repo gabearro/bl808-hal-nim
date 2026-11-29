@@ -13,6 +13,7 @@
 # nothing pulls clock.nim into the link, so kernel_read_tick_ms is
 # unresolved as soon as anything references sys_now (e.g. lwIP timer
 # callbacks reachable from ethernet_input).
+from ../wifi/c_size_options import compileWifiLtoC
 import ./clock
 
 # =============================================================================
@@ -46,28 +47,28 @@ else:
   {.passC: "-I src/bl808/kernel".}        # for lwipopts.h
 
 # Core files
-{.compile: LwipRoot & "/src/core/init.c".}
-{.compile: LwipRoot & "/src/core/def.c".}
-{.compile: LwipRoot & "/src/core/mem.c".}
-{.compile: LwipRoot & "/src/core/memp.c".}
-{.compile: LwipRoot & "/src/core/pbuf.c".}
-{.compile: LwipRoot & "/src/core/netif.c".}
-{.compile: LwipRoot & "/src/core/ip.c".}
-{.compile: LwipRoot & "/src/core/raw.c".}
+compileWifiLtoC(LwipRoot & "/src/core/init.c")
+compileWifiLtoC(LwipRoot & "/src/core/def.c")
+compileWifiLtoC(LwipRoot & "/src/core/mem.c")
+compileWifiLtoC(LwipRoot & "/src/core/memp.c")
+compileWifiLtoC(LwipRoot & "/src/core/pbuf.c")
+compileWifiLtoC(LwipRoot & "/src/core/netif.c")
+compileWifiLtoC(LwipRoot & "/src/core/ip.c")
+compileWifiLtoC(LwipRoot & "/src/core/raw.c")
 when defined(bl808WifiRealLwipTcp):
-  {.compile: "src/bl808/kernel/lwip_wifi_http/tcp_enabled.c".}
-  {.compile: "src/bl808/kernel/lwip_wifi_http/tcp_in_enabled.c".}
-  {.compile: "src/bl808/kernel/lwip_wifi_http/tcp_out_enabled.c".}
+  compileWifiLtoC("src/bl808/kernel/lwip_wifi_http/tcp_enabled.c")
+  compileWifiLtoC("src/bl808/kernel/lwip_wifi_http/tcp_in_enabled.c")
+  compileWifiLtoC("src/bl808/kernel/lwip_wifi_http/tcp_out_enabled.c")
 elif not defined(bl808WifiRealLwip):
-  {.compile: LwipRoot & "/src/core/tcp.c".}
-  {.compile: LwipRoot & "/src/core/tcp_in.c".}
-  {.compile: LwipRoot & "/src/core/tcp_out.c".}
-{.compile: LwipRoot & "/src/core/udp.c".}
-{.compile: LwipRoot & "/src/core/inet_chksum.c".}
+  compileWifiLtoC(LwipRoot & "/src/core/tcp.c")
+  compileWifiLtoC(LwipRoot & "/src/core/tcp_in.c")
+  compileWifiLtoC(LwipRoot & "/src/core/tcp_out.c")
+compileWifiLtoC(LwipRoot & "/src/core/udp.c")
+compileWifiLtoC(LwipRoot & "/src/core/inet_chksum.c")
 when defined(bl808WifiRealLwip):
-  {.compile: "src/bl808/kernel/lwip_wifi_smoke/timeouts.c".}
+  compileWifiLtoC("src/bl808/kernel/lwip_wifi_smoke/timeouts.c")
 else:
-  {.compile: LwipRoot & "/src/core/timeouts.c".}
+  compileWifiLtoC(LwipRoot & "/src/core/timeouts.c")
 const lwipDnsEnabled* = not defined(bl808WifiRealLwip) or
     (defined(bl808WifiRealLwipTcp) and defined(bl808WifiRealLwipDns))
   ## Whether lwIP's resolver is in the image. Wi-Fi images leave it out unless
@@ -77,7 +78,7 @@ when defined(bl808WifiRealLwipDns) and not lwipDnsEnabled:
   {.error: "bl808WifiRealLwipDns needs the TCP profile: add -d:bl808WifiRealLwipTcp".}
 
 when lwipDnsEnabled:
-  {.compile: LwipRoot & "/src/core/dns.c".}
+  compileWifiLtoC(LwipRoot & "/src/core/dns.c")
 when defined(bl808WifiRealLwipDns):
   proc os_get_random(randomBytes: ptr uint8; length: csize_t): cint {.importc, cdecl.}
 
@@ -89,25 +90,25 @@ when defined(bl808WifiRealLwipDns):
     ## just as much).
     while os_get_random(cast[ptr uint8](addr result), sizeof(result).csize_t) != 0:
       discard
-{.compile: LwipRoot & "/src/core/sys.c".}
+compileWifiLtoC(LwipRoot & "/src/core/sys.c")
 when not defined(bl808WifiRealLwip):
-  {.compile: LwipRoot & "/src/core/stats.c".}
+  compileWifiLtoC(LwipRoot & "/src/core/stats.c")
 
 # IPv4
 when not defined(bl808WifiNimFw):
-  {.compile: LwipRoot & "/src/core/ipv4/acd.c".}
-{.compile: LwipRoot & "/src/core/ipv4/etharp.c".}
-{.compile: LwipRoot & "/src/core/ipv4/ip4.c".}
-{.compile: LwipRoot & "/src/core/ipv4/ip4_addr.c".}
-{.compile: LwipRoot & "/src/core/ipv4/ip4_frag.c".}
-{.compile: LwipRoot & "/src/core/ipv4/icmp.c".}
+  compileWifiLtoC(LwipRoot & "/src/core/ipv4/acd.c")
+compileWifiLtoC(LwipRoot & "/src/core/ipv4/etharp.c")
+compileWifiLtoC(LwipRoot & "/src/core/ipv4/ip4.c")
+compileWifiLtoC(LwipRoot & "/src/core/ipv4/ip4_addr.c")
+compileWifiLtoC(LwipRoot & "/src/core/ipv4/ip4_frag.c")
+compileWifiLtoC(LwipRoot & "/src/core/ipv4/icmp.c")
 when defined(bl808m0) and defined(bl808WifiNimFw) and defined(bl808WifiRealLwip):
-  {.compile: "src/bl808/kernel/lwip_wifi_smoke/dhcp_seeded.c".}
+  compileWifiLtoC("src/bl808/kernel/lwip_wifi_smoke/dhcp_seeded.c")
 else:
-  {.compile: LwipRoot & "/src/core/ipv4/dhcp.c".}
+  compileWifiLtoC(LwipRoot & "/src/core/ipv4/dhcp.c")
 
 # Netif
-{.compile: LwipRoot & "/src/netif/ethernet.c".}
+compileWifiLtoC(LwipRoot & "/src/netif/ethernet.c")
 
 # Arch
 {.compile: "src/bl808/kernel/sys_arch.c".}

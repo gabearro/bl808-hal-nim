@@ -25,13 +25,13 @@ proc ke_msg_free_payload(p: pointer) =
 proc rxFrameBufferChainAt(p: pointer): ptr MgtFixtureBuffer = cast[ptr MgtFixtureBuffer](p)
 ''', 1)
         code = code.replace(procedure(code, "rxFrameAtRef"), r'''
-proc rxFrameAtRef(p: pointer): ptr Frame =
+proc rxFrameAtRef(p: pointer): ptr Frame {.raises: [].} =
   let chain = rxFrameBufferChainAt(p)
   if chain == nil: nil else: cast[ptr Frame](chain.frameData)
 ''', 1)
         # The chain type and accessor must precede the frame accessor above.
         declaration = procedure(code, "rxFrameAtRef")
-        code = code.replace(declaration, "proc rxFrameAtRef(p: pointer): ptr Frame\n", 1)
+        code = code.replace(declaration, "proc rxFrameAtRef(p: pointer): ptr Frame {.raises: [].}\n", 1)
         code += declaration
     return "var copyFrees: int\n" + code + r'''
 proc prepareCopy(fc: uint16; kind: uint8; security, payload: int) =

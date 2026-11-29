@@ -6,7 +6,7 @@ proc cmdMgrQueue(cmdMgr, cmd: pointer): cint {.cdecl.} =
     return -error
   when defined(bl808WifiCmdTrace):
     c_printf("[WIFI-CMD] queue cmd=%p id=0x%x req=0x%x flags=0x%x\r\n",
-             cmd, loadU16(cmd, CmdReqidOff - 2).cuint,
+             cmd, loadU16(cmd, CmdIdOff).cuint,
              loadU16(cmd, CmdReqidOff).cuint, loadU16(cmd, CmdFlagsOff).cuint)
   let nonblock = (loadU16(cmd, CmdFlagsOff) and RwnxCmdFlagNonblock) != 0
   let event = if nonblock: nil else: osEventCreate()
@@ -45,7 +45,12 @@ proc cmdMgrQueue(cmdMgr, cmd: pointer): cint {.cdecl.} =
   cmdMgrUnlock(cmdMgr)
   if nonblock: return status
 
-  discard osEventWait(event, 1)
+  let waitTicks =
+    when defined(bl808MbedTlsProtectedDma):
+      if loadU16(cmd, CmdIdOff) == APM_START_REQ: ProtectedApStartWaitTicks
+      else: WifiCmdWaitTicks
+    else: WifiCmdWaitTicks
+  discard osEventWait(event, 1, waitTicks)
   cmdMgrLock(cmdMgr)
   if (loadU16(cmd, CmdFlagsOff) and RwnxCmdFlagDone) == 0:
     cmdMgrAbort(cmdMgr, cmd, Etimedout)

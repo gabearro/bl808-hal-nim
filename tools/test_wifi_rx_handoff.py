@@ -187,7 +187,12 @@ elif TestCase == "copy_reset":
     prepareHandoff()
     onAllocate = proc() = retire(kind)
     doAssert runInput() == -1, "accepted a retired RX delivery"
-    doAssert received.len == 0 and wrongInput == 0 and outstanding == 0
+    doAssert received.len == 0 and wrongInput == 0 and outstanding == 0 and takes == 0
+elif TestCase == "deliver_reset":
+  prepareHandoff()
+  onTake = proc() = retire(6)
+  doAssert runInput() == -1 and takes == 1
+  doAssert received.len == 0 and wrongInput == 0 and outstanding == 0
 elif TestCase == "aggregate_normal":
   for state in [false, true]:
     prepareAggregate(state)
@@ -290,7 +295,7 @@ elif TestCase == "monitor_unbound":
 MUTANTS = {
     "generation": "copy_reset", "identity": "copy_reset", "scope": "scope_end",
     "claim": "duplicate", "duplicate": "duplicate", "host_vif": "copy_reset",
-    "netif": "copy_reset", "callback": "copy_reset", "deliver": "copy_reset",
+    "netif": "copy_reset", "callback": "copy_reset", "deliver": "deliver_reset",
     "amsdu": "aggregate_reset", "monitor": "monitor_reset",
     "ancestor": "ancestor",
 }
@@ -337,7 +342,9 @@ proc rxHostForward(desc: pointer; generation, status: uint32; header: pointer;
     delivery = UTILS / "rx_delivery.nim"
     body = delivery.read_text().replace("firmware.", "") if delivery.exists() else ""
     body += (UTILS / "monitor_input.nim").read_text().replace("firmware.", "")
-    body += (UTILS / "tcpip_pbuf_alloc_parts/amsdu_input.nim").read_text()
+    body += (UTILS / "tcpip_pbuf_alloc_parts/amsdu_input.nim").read_text().replace(
+        "cast[pointer](cast[uint](fragment.data) + skip.uint), count.int)",
+        "resolve(ptrAt(fragment.data, skip.uint), count.uint), count.int)")
     body += (UTILS / "tcpip_input.nim").read_text().replace("firmware.", "")
     existing = set(re.findall(r"\bnimFwDbg\w+", source))
     names = set(re.findall(r"\bnimFwDbg\w+", body)) - existing
@@ -373,7 +380,8 @@ proc rxHostForward(desc: pointer; generation, status: uint32; header: pointer;
         elif mutation == "deliver":
             new = old.replace("if not current:", "if false:")
         elif mutation == "amsdu":
-            new = old.replace("if not rxDeliveryCurrent(delivery):", "if false:")
+            new = old.replace("not rxDeliveryCurrent(delivery) or", "false or").replace(
+                "rxDeliveryCurrent(delivery) and", "true and")
         elif mutation == "monitor":
             new = old.replace("if lease != nil and not rxHostLeaseCurrent(lease[]):", "if false:")
         elif mutation == "ancestor":
@@ -386,7 +394,7 @@ proc rxHostForward(desc: pointer; generation, status: uint32; header: pointer;
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
-@pytest.mark.parametrize("case", ["normal", "copy_reset", "aggregate_normal", "aggregate_reset", "input_failure",
+@pytest.mark.parametrize("case", ["normal", "copy_reset", "deliver_reset", "aggregate_normal", "aggregate_reset", "input_failure",
                                   "scope_end", "duplicate", "nested", "nested_reuse", "unregistered",
                                   "entry_reset", "no_input", "monitor", "monitor_reset", "monitor_unbound",
                                   "ancestor"])

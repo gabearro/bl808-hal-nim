@@ -12,7 +12,7 @@
  *     MCU WRAM region. The D0 linkers (bl808_d0.ld / bl808_d0_ram.ld) PROVIDE
  *     __d0_sdh_adma_desc at ORIGIN(D0_SDH_DMA); the ASSERT below pins them
  *     together so M0's WiFi allocator never reclaims D0's live DMA target.
- *   - WRAM 0x2204ec00..0x2204efff: all-core Wi-Fi SHA DMA scratch.
+ *   - WRAM 0x2204ec00..0x2204efff: private Wi-Fi SEC_ENG DMA scratch.
  *   - WRAM 0x2204f000..0x2204ffff: ramfunc.
  *   - OCRAM low 56 KB: secure M-mode runtime and stack.
  *   - OCRAM top 8 KB: enclave U-mode and shared service buffers.
@@ -217,6 +217,7 @@ PROVIDE(__enclave_flash_start = ORIGIN(FLASH));
 PROVIDE(__enclave_flash_len   = LENGTH(FLASH));
 
 ASSERT(_eheap >= _sheap, "M0 all-core HTTP secure WRAM overflow: no space left for heap")
+ASSERT(_eheap - _sheap <= 64K, "M0 all-core HTTP heap exceeds the TLSF size classes")
 /* Heap and psram bss now live ABOVE the WASM stage with a 64K guard hole
  * between psrambss and heap; keep all three regions disjoint. */
 ASSERT(ORIGIN(WASM_STAGE) + LENGTH(WASM_STAGE) <= ORIGIN(PSRAM_BSS),

@@ -12,7 +12,7 @@ proc td_init*() {.exportc, cdecl.} =
   ##   tail-call td_reset(1)  ; resets VIF 1 (and clears the full env)
   ## Previous Nim emitted a separate memset(td_env, 0, 88) that is not in
   ## blob's call graph — td_reset itself writes the fields it cares about.
-  let printFn = cast[proc(format: cstring) {.cdecl, varargs.}](blOpsFunc(4))
+  let printFn = cast[proc(format: cstring) {.cdecl, varargs, raises: [].}](blOpsFunc(4))
   if printFn != nil:
     printFn("td_init\r\n")
   td_reset(0)
@@ -29,7 +29,7 @@ proc td_start*(vifIdx: uint8) {.exportc, cdecl.} =
   if td.active != 0:
     return  # already started
   let macTime = regRead(MACHW_TIMLO_REG)
-  let printFn = cast[proc(format: cstring) {.cdecl, varargs.}](blOpsFunc(4))
+  let printFn = cast[proc(format: cstring) {.cdecl, varargs, raises: [].}](blOpsFunc(4))
   if printFn != nil:
     printFn("td_start idx=%d\r\n", vifIdx.cint)
   td.active = 1
@@ -46,7 +46,7 @@ proc td_reset*(vifIdx: uint8) {.exportc, cdecl.} =
   ## td[8]=self pointer (env), td[40]=vifIdx.
   if vifIdx >= MAX_VIFS.uint8: return
   let td = tdEntryForVif(vifIdx)
-  let printFn = cast[proc(format: cstring) {.cdecl, varargs.}](blOpsFunc(4))
+  let printFn = cast[proc(format: cstring) {.cdecl, varargs, raises: [].}](blOpsFunc(4))
   if printFn != nil:
     printFn("td_reset idx=%d\r\n", vifIdx.cint)
   # If timer is active, clear it

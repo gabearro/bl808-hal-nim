@@ -14,47 +14,48 @@ proc rxDebugMsduLength(machdrLen: uint8; frameLen: uint16): uint32 {.inline.} =
 proc nimFwDbgRxuIpv4Preupload(frame: ptr MacDataFrameHeaderView;
                               machdrLen, tid: uint8;
                               frameLen: uint16) {.noinline.} =
-  let msduLen = rxDebugMsduLength(machdrLen, frameLen)
-  if msduLen < sizeof(LlcSnapHeaderView).uint32 + 20'u32:
-    return
-  let msduView = rxMsduView(frame, machdrLen)
-  let msdu = addr msduView.snap
-  if not rxSnapIsRfc1042(msdu) or msdu.ethertype != 0x0008'u16:
-    return
-  let ipPayload = cast[ptr UncheckedArray[uint8]](rxMsduPayload(msduView))
-  let version = ipPayload[0] shr 4
-  let ihl = (ipPayload[0].uint32 and 0x0F'u32) shl 2
-  if version != 4'u8 or ihl < 20'u32 or
-      msduLen < sizeof(LlcSnapHeaderView).uint32 + ihl:
-    return
-  let proto = ipPayload[9].uint32
-  nimFwDbgRxuAssocLastIpProto = proto or
-    (frameLen.uint32 shl 8) or (machdrLen.uint32 shl 24)
-  if proto == 17'u32:
-    inc nimFwDbgRxuAssocUdp
-  elif proto == 6'u32 and
-      msduLen >= sizeof(LlcSnapHeaderView).uint32 + ihl + 20'u32:
-    inc nimFwDbgRxuAssocTcp
-    let tcp = cast[ptr UncheckedArray[uint8]](
-      cast[pointer](cast[uint](ipPayload) + ihl.uint))
-    let srcPort = (tcp[0].uint32 shl 8) or tcp[1].uint32
-    let dstPort = (tcp[2].uint32 shl 8) or tcp[3].uint32
-    let flags = tcp[13].uint32
-    nimFwDbgRxuAssocLastTcpPorts = (srcPort shl 16) or dstPort
-    nimFwDbgRxuAssocLastTcpFlags = flags
-    if srcPort == 80'u32 or dstPort == 80'u32:
-      inc nimFwDbgRxuAssocTcp80
-      nimFwDbgRxuAssocTcpMeta = frameLen.uint32 or
-        (machdrLen.uint32 shl 16) or (tid.uint32 shl 24)
-      let copyLen =
-        if msduLen - sizeof(LlcSnapHeaderView).uint32 < 64'u32:
-          msduLen - sizeof(LlcSnapHeaderView).uint32
-        else:
-          64'u32
-      for tcpRawClearByteIndex in 0 ..< 64:
-        nimFwDbgRxuAssocTcpRaw[tcpRawClearByteIndex] = 0
-      for tcpRawCopyByteIndex in 0'u32 ..< copyLen:
-        nimFwDbgRxuAssocTcpRaw[tcpRawCopyByteIndex.int] = ipPayload[tcpRawCopyByteIndex]
+  when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+    let msduLen = rxDebugMsduLength(machdrLen, frameLen)
+    if msduLen < sizeof(LlcSnapHeaderView).uint32 + 20'u32:
+      return
+    let msduView = rxMsduView(frame, machdrLen)
+    let msdu = addr msduView.snap
+    if not rxSnapIsRfc1042(msdu) or msdu.ethertype != 0x0008'u16:
+      return
+    let ipPayload = cast[ptr UncheckedArray[uint8]](rxMsduPayload(msduView))
+    let version = ipPayload[0] shr 4
+    let ihl = (ipPayload[0].uint32 and 0x0F'u32) shl 2
+    if version != 4'u8 or ihl < 20'u32 or
+        msduLen < sizeof(LlcSnapHeaderView).uint32 + ihl:
+      return
+    let proto = ipPayload[9].uint32
+    nimFwDbgRxuAssocLastIpProto = proto or
+      (frameLen.uint32 shl 8) or (machdrLen.uint32 shl 24)
+    if proto == 17'u32:
+      inc nimFwDbgRxuAssocUdp
+    elif proto == 6'u32 and
+        msduLen >= sizeof(LlcSnapHeaderView).uint32 + ihl + 20'u32:
+      inc nimFwDbgRxuAssocTcp
+      let tcp = cast[ptr UncheckedArray[uint8]](
+        cast[pointer](cast[uint](ipPayload) + ihl.uint))
+      let srcPort = (tcp[0].uint32 shl 8) or tcp[1].uint32
+      let dstPort = (tcp[2].uint32 shl 8) or tcp[3].uint32
+      let flags = tcp[13].uint32
+      nimFwDbgRxuAssocLastTcpPorts = (srcPort shl 16) or dstPort
+      nimFwDbgRxuAssocLastTcpFlags = flags
+      if srcPort == 80'u32 or dstPort == 80'u32:
+        inc nimFwDbgRxuAssocTcp80
+        nimFwDbgRxuAssocTcpMeta = frameLen.uint32 or
+          (machdrLen.uint32 shl 16) or (tid.uint32 shl 24)
+        let copyLen =
+          if msduLen - sizeof(LlcSnapHeaderView).uint32 < 64'u32:
+            msduLen - sizeof(LlcSnapHeaderView).uint32
+          else:
+            64'u32
+        for tcpRawClearByteIndex in 0 ..< 64:
+          nimFwDbgRxuAssocTcpRaw[tcpRawClearByteIndex] = 0
+        for tcpRawCopyByteIndex in 0'u32 ..< copyLen:
+          nimFwDbgRxuAssocTcpRaw[tcpRawCopyByteIndex.int] = ipPayload[tcpRawCopyByteIndex]
 
 proc nimFwDbgRxuDhcpMsg(frame: ptr MacDataFrameHeaderView; machdrLen: uint8;
                         frameLen: uint16): uint32 {.noinline.} =

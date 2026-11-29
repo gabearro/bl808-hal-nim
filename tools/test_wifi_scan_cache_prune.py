@@ -69,11 +69,10 @@ proc c_memcmp(a, b: pointer; size: csize_t): cint =
   inc comparisons
   rawMemcmp(a, b, size)
 proc lengthPrefixedSsidView(p: pointer): ptr Ssid = cast[ptr Ssid](p)
-proc scanuClearCachedSsid(entry: ptr ScanuResultEntry) =
+proc scanuClearEntryCaches(index: int) =
   doAssert not interruptsEnabled
+  let entry = addr scanu_env.entries[index]
   entry.ssid = 0
-proc scanuClearCachedChannel(entry: ptr ScanuResultEntry) =
-  doAssert not interruptsEnabled
   entry.channel = 0
 proc logHook(level: uint32; tag, file: cstring; line: cint;
              format: cstring) {.cdecl, varargs.} =
@@ -347,7 +346,8 @@ proc scanu_prune_scanresult_raw_frames() =
     count = int(re.search(r"(?m)^const SCANU_MAX_RESULT_ENTRIES\* = (\d+)$", layout).group(1))
     platform = PLATFORM.replace("SCANU_MAX_RESULT_ENTRIES = 6", f"SCANU_MAX_RESULT_ENTRIES = {count}")
     mac = procedure((FW / "mac_config_debug.nim").read_text(), "mac_ie_find")
-    cache = procedure(scan, "scanuCachedSsidFor") + procedure(scan, "scanuCachedSsidMatches")
+    cache = "".join(procedure(scan, name) for name in (
+        "scanuResultSlotIndex", "scanuCachedSsidFor", "scanuCachedSsidMatches"))
     program = tmp_path / "prune.nim"
     program.write_text(platform + mac + cache + "\n".join(bodies.values()) + CHECKS)
     flags = {"checked": [], "release": ["-d:release", "--assertions:on"],

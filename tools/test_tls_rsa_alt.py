@@ -53,9 +53,6 @@ proc mbedtls_mpi_exp_mod(x, a, e, n, rr: ptr Mpi): cint
 # Declared in the library's private bignum_internal.h.
 proc mbedtls_mpi_exp_mod_unsafe(x, a, e, n, rr: ptr Mpi): cint {.importc, cdecl.}
 
-proc softwareExpMod(n, a: ptr uint8; e: uint32; x: ptr uint8; length: csize_t): cint
-  {.importc: "bl808_software_rsa_exp_mod", cdecl.}
-
 # ---- What the includer provides: the PKA driver's names (src/bl808/pka.nim) ----
 
 const
@@ -75,7 +72,6 @@ type BflbDevice = object
 var
   pkaDevice: BflbDevice
   rsaPka = addr pkaDevice
-  pkaClaimed: bool
   irqsEnabled = true
   pkaFree = true
   pkaOpen: bool
@@ -90,7 +86,29 @@ proc secIrqSave(): uint32 =
   result = if irqsEnabled: 8'u32 else: 0'u32
   irqsEnabled = false
 proc secIrqRestore(saved: uint32) = irqsEnabled = (saved and 8) != 0
-proc pkaAvailable(): bool = pkaFree
+const secBlkPka = 3
+var groupAlreadyOwned: bool
+var groupClaims, groupReleases, releaseAfterPolls: int
+var ticks, pkaCloseAt: uint32
+proc pkaLeaseTick(): uint32 =
+  ticks += 100
+  if ticks == pkaCloseAt:
+    doAssert irqsEnabled
+    pkaOpen = false
+  ticks
+proc pkaIsEnabled(): bool = pkaOpen
+proc secClaimGroup0(blockId: int; release: var bool): bool =
+  doAssert blockId == secBlkPka and not irqsEnabled
+  if releaseAfterPolls > 0:
+    dec releaseAfterPolls
+    if releaseAfterPolls == 0: pkaFree = true
+  release = pkaFree and not groupAlreadyOwned
+  if release: inc groupClaims
+  pkaFree
+proc secReleaseGroup0(blockId: int; release: bool) =
+  doAssert blockId == secBlkPka and not irqsEnabled
+  if release: inc groupReleases
+include "PORT/pka_lease.nim"
 proc pkaTimeoutCount(): uint32 = pkaTimeouts
 
 proc span(index, size: uint8): (int, int) =
@@ -223,6 +241,8 @@ proc reset() =
   pkaFree = true
   pkaOpen = false
   pkaClaimed = false
+  groupAlreadyOwned = false
+  groupClaims = 0; groupReleases = 0; releaseAfterPolls = 0
   programs = 0
   wrongAt = 0; tooBigAt = 0; timeoutAt = 0
   rsaBackend = default(typeof(rsaBackend))
@@ -273,6 +293,10 @@ def power(n: int, a: int, e: int, bits: int, extra: str = "") -> str:
             f'"{h(pow(a, e, n), bits)}"\n')
 
 
+def failed_power(n: int, a: int, bits: int) -> str:
+    return f'discard power("{h(n, bits)}", "{h(a, bits)}", "{h(65537, 64)}", status = -0x0070)\n'
+
+
 def run(tmp_path: Path, checks: str) -> None:
     nim = shutil.which("nim")
     if not nim or not (LIBRARY / "bignum.c").is_file():
@@ -289,23 +313,18 @@ def run(tmp_path: Path, checks: str) -> None:
 def test_rsa_public_powers_through_the_pka_match_pow(tmp_path: Path) -> None:
     rng = random.Random(4096)
     checks = ""
-    hardware = software = 0
-    # One modulus per PKA register size, and sizes that do not fill theirs.
-    seen = set()
+    hardware = 0
+    # Test every register size, including moduli that do not fill theirs.
     for bits in [512, 768, 1024, 1536, 2048, 2047, 1000, 300]:
         n = modulus(rng, bits)
-        register = min(size for size in (64, 96, 128, 192, 256) if size * 8 >= bits)
         for e in [65537, 3, 17, (1 << 23) - 1]:
             for a in [rng.randrange(2, n), 0, 1, n - 1]:
                 checks += power(n, a, e, bits)
-                # The first use of a register size is computed both ways and
-                # answered by software.
-                software += register not in seen
-                hardware += register in seen
-                seen.add(register)
+                hardware += 1
     checks += f"""
-doAssert rsaBackend == [2'u32, {hardware}'u32, {software}'u32, 0'u32]
-doAssert programs == {hardware + software}
+doAssert rsaBackend == [2'u32, {hardware}'u32, 0'u32, 0'u32]
+doAssert programs == {hardware} + 5
+doAssert groupClaims == {hardware} and groupReleases == groupClaims
 """
     run(tmp_path, checks)
 
@@ -336,50 +355,72 @@ doAssert programs == 0
 def test_rsa_hardware_that_cannot_be_trusted_is_retired(tmp_path: Path) -> None:
     rng = random.Random(12288)
     n, m = modulus(rng, 2048), modulus(rng, 1024)
-    good = power(n, rng.randrange(2, n), 65537, 2048)
+    a = rng.randrange(2, n)
+    good = power(n, a, 65537, 2048)
+    failed = failed_power(n, a, 2048)
     other = power(m, rng.randrange(2, m), 65537, 1024)
     run(tmp_path, f"""
 reset()
 wrongAt = 1                          # the first use sees a wrong residue
-{good}{good}doAssert rsaBackend == [3'u32, 0'u32, 2'u32, 0'u32] and programs == 1
+{failed}{failed}doAssert rsaBackend == [3'u32, 0'u32, 0'u32, 1'u32] and programs == 1
 # Each register size is judged by itself.
-{other}{other}doAssert rsaBackend == [2'u32, 1'u32, 3'u32, 0'u32] and programs == 3
-{good}doAssert rsaBackend == [3'u32, 1'u32, 4'u32, 0'u32] and programs == 3
+{other}{other}doAssert rsaBackend == [2'u32, 2'u32, 0'u32, 1'u32] and programs == 4
+{failed}doAssert rsaBackend == [3'u32, 2'u32, 0'u32, 1'u32] and programs == 4
 
 reset()
 tooBigAt = 3                         # later, something that is not a residue comes back
-{good}{good}{good}{good}doAssert rsaBackend == [3'u32, 1'u32, 3'u32, 1'u32] and programs == 3
+{good}{failed}{failed}doAssert rsaBackend == [3'u32, 1'u32, 0'u32, 1'u32] and programs == 3
 
 reset()
 tooBigAt = 1                         # ... or already at the first use
-{good}{good}doAssert rsaBackend == [3'u32, 0'u32, 2'u32, 1'u32] and programs == 1
+{failed}{failed}doAssert rsaBackend == [3'u32, 0'u32, 0'u32, 1'u32] and programs == 1
 
 reset()
 timeoutAt = 3                        # a command the PKA does not finish in time
-{good}{good}{good}{good}doAssert rsaBackend == [3'u32, 1'u32, 3'u32, 1'u32] and programs == 3
+{good}{failed}{failed}doAssert rsaBackend == [3'u32, 1'u32, 0'u32, 1'u32] and programs == 3
 
 reset()
 timeoutAt = 1                        # ... or already at the first use
-{good}{good}doAssert rsaBackend == [3'u32, 0'u32, 2'u32, 1'u32] and programs == 1
+{failed}{failed}doAssert rsaBackend == [3'u32, 0'u32, 0'u32, 1'u32] and programs == 1
 # Timeouts counted before a program started are not held against it.
-{other}{other}doAssert rsaBackend == [2'u32, 1'u32, 3'u32, 1'u32] and programs == 3
+{other}{other}doAssert rsaBackend == [2'u32, 2'u32, 0'u32, 1'u32] and programs == 4
 """)
 
 
 def test_rsa_defers_while_the_pka_is_owned_or_in_use(tmp_path: Path) -> None:
     rng = random.Random(16384)
     n = modulus(rng, 2048)
-    good = power(n, rng.randrange(2, n), 65537, 2048)
+    a = rng.randrange(2, n)
+    good = power(n, a, 65537, 2048)
+    failed = failed_power(n, a, 2048)
     run(tmp_path, f"""
 reset()
 pkaFree = false                      # another CPU group, or the P-256 provider, has it
-{good}doAssert rsaBackend == [0'u32, 0'u32, 0'u32, 0'u32] and programs == 0
+{failed}doAssert rsaBackend == [0'u32, 0'u32, 0'u32, 0'u32] and programs == 0
 pkaFree = true
-{good}{good}doAssert rsaBackend == [2'u32, 1'u32, 1'u32, 0'u32] and programs == 2
+{good}{good}doAssert rsaBackend == [2'u32, 2'u32, 0'u32, 0'u32] and programs == 3
 pkaFree = false
-{good}doAssert rsaBackend == [2'u32, 1'u32, 2'u32, 0'u32] and programs == 2
+{failed}doAssert rsaBackend == [2'u32, 2'u32, 0'u32, 0'u32] and programs == 3
 pkaFree = true
 pkaClaimed = true                    # a program of this provider is already running
-doAssert provider(nil, nil, 65537, nil, 256) == 1 and programs == 2
+doAssert provider(nil, nil, 65537, nil, 256) == -0x0070 and programs == 3
 pkaClaimed = false
+pkaFree = false
+releaseAfterPolls = 3                 # foreign group releases while waiting
+groupAlreadyOwned = true
+{good}doAssert programs == 4 and groupClaims == 2 and groupReleases == 2
+doAssert releaseAfterPolls == 0 and pkaFree
+
+pkaOpen = true                       # a direct HAL client already enabled it
+doAssert provider(nil, nil, 65537, nil, 256) == -0x0070
+doAssert pkaOpen and not pkaClaimed and groupReleases == 2 and programs == 4
+pkaCloseAt = ticks + 300
+{good}doAssert not pkaOpen and not pkaClaimed and groupReleases == 2 and programs == 5
+doAssert ticks == pkaCloseAt
+
+pkaFree = false
+releaseAfterPolls = 3
+irqsEnabled = false
+doAssert provider(nil, nil, 65537, nil, 256) == -0x0070
+doAssert not irqsEnabled and releaseAfterPolls == 2 and programs == 5
 """)

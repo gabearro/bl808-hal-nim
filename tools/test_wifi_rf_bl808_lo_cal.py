@@ -13,6 +13,8 @@ from test_wifi_rf_power_replay import RF, object_type
 def native_lo_source() -> str:
     rf = RF.read_text()
     code = "var nativeDelayCalls: seq[uint32]\nproc rfBankUsesBl808LoCal(): bool = true\n" + packed_lo_source()
+    code = code.replace("type RfPriCalState = object\n  unused: uint32",
+                        "type RfPriCalState = array[27, uint32]")
     delay_stub = """proc waitBl808RfCalUs(us: uint32) =
   nativeDelayCalls.add(us)
   waitRfUs(us)
@@ -21,6 +23,8 @@ def native_lo_source() -> str:
     snapshot = object_type(rf, "RfDfeInitBlock") + (
         "var fixtureDfe: RfDfeInitBlock\n"
         "proc rfDfeInitRegs(): ptr RfDfeInitBlock = addr fixtureDfe\n"
+        "proc saveLegacyRfCalibration(state: var RfPriCalState) =\n"
+        "  doAssert false, \"native LO calibration selected the legacy snapshot\"\n"
     ) + RF.with_name("rf_bl808_calibration_snapshot.nim").read_text()
     start = rf.index("  type RfLoCalState = object")
     end = rf.index("proc waitRfFcalReady", start)

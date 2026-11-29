@@ -15,7 +15,7 @@ struct Profile {
     const uint8_t *payload;
 };
 #include "vectors.h"
-unsigned char error_flag __asm__(ERROR_FLAG);
+unsigned char error_flag __asm__(ERROR_FLAG) __attribute__((weak));
 uint8_t g_bl_ops_funcs[256];
 extern uint8_t rxu_cntrl_env[96], sta_info_tab[2576], vif_info_tab[3024];
 extern uint8_t apm_env[176];
@@ -90,8 +90,23 @@ void *mpdu_header(void *v) __asm__(MPDU_HEADER);
 void *mpdu_header(void *v) { return v == mpdu && get32(mpdu+4) == (uintptr_t)sw ? sw : 0; }
 uint32_t upload_generation(void *v) __asm__(UPLOAD_GENERATION);
 uint32_t upload_generation(void *v) { if (v != mpdu) ++callback_error; return 123; }
+#ifdef CURRENT_MPDU
+void *current_mpdu(void *v, uint32_t generation) __asm__(CURRENT_MPDU);
+void *current_mpdu(void *v, uint32_t generation) {
+    return generation == 123 && station_current(v) ? mpdu_header(v) : 0;
+}
+#else
 uint8_t upload_current(void *v, uint32_t generation) __asm__(UPLOAD_CURRENT);
 uint8_t upload_current(void *v, uint32_t generation) { return v == mpdu && generation == 123; }
+#endif
+#ifdef STA_ACTIVATION_READY
+uint8_t sta_activation_ready(uint8_t vif, uint8_t station) __asm__(STA_ACTIVATION_READY);
+uint8_t sta_activation_ready(uint8_t vif, uint8_t station) {
+    (void)vif;
+    (void)station;
+    return 1;
+}
+#endif
 uint8_t key_current(void *v, void *selected) __asm__(KEY_CURRENT);
 uint8_t key_current(void *v, void *selected) {
     if (v != mpdu || selected != key || !key[155]) { ++callback_error; return 0; }

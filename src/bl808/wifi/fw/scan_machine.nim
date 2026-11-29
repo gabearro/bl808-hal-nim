@@ -197,7 +197,7 @@ proc scanuGo(state: uint16): uint32 {.discardable.} =
   result = opGo(scanuOwn.op)
   ke_state_set(TASK_SCANU, state)
 
-proc scanuRequestCurrent(request: pointer; stamp: uint32): bool {.inline.} =
+proc scanuRequestCurrent(request: pointer; stamp: uint32): bool {.inline, raises: [].} =
   ## `request` is SCANU's live request, admitted under operation `stamp`.
   request != nil and scanu_env.paramPtr == request and opCurrent(scanuOwn.op, stamp)
 

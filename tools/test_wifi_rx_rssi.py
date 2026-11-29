@@ -72,6 +72,9 @@ for format in 0'u32 .. 1:
         doAssert decode(format, rate, (highByte shl 8) or lowByte.uint16,
                         3, 63) == expected.int8,
           "legacy RSSI must scale the signed RSSI byte, not the rate index"
+for raw in 0'u16 .. 255:
+  let vendor = ((-cast[int8](raw.uint8).int32).float64 * 0.7).int8
+  doAssert decode(1, 3, raw) == vendor, "CCK rounding differs from binary64"
 ''',
 }
 

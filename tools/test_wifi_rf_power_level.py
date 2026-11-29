@@ -18,6 +18,9 @@ const RfPriTxPowerRowPowerThresholdTenthsIndex = 8
 var
   bl808RfTxPowerTable: array[18, RfPriTxPowerTableRow]
   bl808RfTxGainComp: int16
+template RfPriTxPowerTableDefault: untyped = bl808RfTxPowerTable
+proc rfPriTxPowerThreshold(row: int): int16 =
+  bl808RfTxPowerTable[row][RfPriTxPowerRowPowerThresholdTenthsIndex]
 '''
     source += rf_procedure(rf, "rfPriGetTxGainIndex")
     source += rf_procedure(rf, "rfc_get_power_level")
@@ -55,6 +58,10 @@ const RfPriTxPowerRowTxGainTenthsIndex = 6
 var
   bl808RfTxPowerTable: array[18, RfPriTxPowerTableRow]
   bl808RfTxPowerTableIndex: array[13, int16]
+template RfPriTxPowerTableDefault: untyped = bl808RfTxPowerTable
+template rfPriDefaultWlanPowerField(row: int; field: static int): int16 =
+  bl808RfTxPowerTable[row][field]
+proc rfPriTxPowerIndex(slot: int): int16 = bl808RfTxPowerTableIndex[slot]
 '''
     for name in (
         "rfPriDivTowardZeroBy10",

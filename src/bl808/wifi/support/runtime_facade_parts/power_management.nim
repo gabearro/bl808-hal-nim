@@ -4,11 +4,11 @@ type
   PmRunState = enum
     pmInited, pmStop, pmStart, pmStopped, pmRunning
   PmNode = object
-    event: cint
     code, capBit: uint32
-    priority: uint16
     ops: PmCb
     arg: pointer
+    priority: uint16
+    event: uint8
     enabled: bool
 
 var
@@ -83,15 +83,15 @@ proc bl_pm_event_register*(event: PmEvent; code, capBit: uint32; priority: uint1
     return -1
   var insertAt = 0
   while insertAt < pmNodeCount and
-      (pmNodes[insertAt].event < eventId or
-       (pmNodes[insertAt].event == eventId and
+      (pmNodes[insertAt].event.int < eventId or
+       (pmNodes[insertAt].event.int == eventId and
         pmNodes[insertAt].priority <= priority)):
     inc insertAt
   var moveAt = pmNodeCount
   while moveAt > insertAt:
     pmNodes[moveAt] = pmNodes[moveAt - 1]
     dec moveAt
-  pmNodes[insertAt] = PmNode(event: eventId.cint, code: code, capBit: capBit,
+  pmNodes[insertAt] = PmNode(event: eventId.uint8, code: code, capBit: capBit,
     priority: priority, ops: ops, arg: arg, enabled: cast[cint](enable) != 0)
   inc pmNodeCount
   0
@@ -104,7 +104,7 @@ proc bl_pm_event_switch*(event: PmEvent; code: uint32; enable: PmEventAble): cin
   var found = false
   for nodeIndex in 0 ..< pmNodeCount:
     let node = addr pmNodes[nodeIndex]
-    if node.event == eventId and node.code == code:
+    if node.event.int == eventId and node.code == code:
       node.enabled = cast[cint](enable) != 0
       found = true
   if found: 0 else: -1
@@ -123,7 +123,7 @@ proc pm_post_event*(event: PmEvent; code: uint32; retval: ptr uint32): cint
   let capacity = if completingSleep: pmSleepingCapacity else: pmWlanCapacity
   for nodeIndex in 0 ..< pmNodeCount:
     let node = pmNodes[nodeIndex]
-    if node.event != eventId or node.code != code or not node.enabled or
+    if node.event.int != eventId or node.code != code or not node.enabled or
         (capacity and node.capBit) == 0 or
         (0xFFFF'u32 and node.capBit) == 0:
       continue

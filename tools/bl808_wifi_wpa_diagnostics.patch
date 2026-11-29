@@ -1,0 +1,419 @@
+diff --git a/components/security/wpa_supplicant/src/rsn_supp/wpa.c b/components/security/wpa_supplicant/src/rsn_supp/wpa.c
+--- a/components/security/wpa_supplicant/src/rsn_supp/wpa.c
++++ b/components/security/wpa_supplicant/src/rsn_supp/wpa.c
+@@ -29,6 +29,7 @@
+ #include "crypto/aes_wrap.h"
+ #include "crypto/ccmp.h"
+ 
++
+ /**
+  * eapol_sm_notify_eap_success - Notification of external EAP success trigger
+  * @sm: Pointer to EAPOL state machine allocated with eapol_sm_init()
+@@ -193,10 +194,14 @@
+  * @len: Frame payload length
+  * Returns: >=0 on success, <0 on failure
+  */
++extern volatile uint32_t nimfw_dbg_wpa_tx_state;
++extern volatile uint32_t nimfw_dbg_m4_tx_state;
++extern volatile uint32_t nimfw_dbg_m4_cb_ptr;
+ int wpa_sm_ether_send(const u8 *own_addr, const u8 *dest, u16 proto,
+         const u8 *data, size_t data_len)
+ {
+     struct wpa_sm *sm = &gWpaSm;
++    nimfw_dbg_wpa_tx_state = WPA_SM_STATE(sm);
+     void *buffer = (void *)(data - sizeof(struct l2_ethhdr));
+     struct l2_ethhdr *eth = (struct l2_ethhdr *)buffer;
+     struct bl_custom_tx_cfm cfm = { wpa_tx_cb_, NULL };
+@@ -205,6 +210,11 @@
+     // Skip TX CFM for M2
+     if (WPA_SM_STATE(sm) == WPA_FIRST_HALF_4WAY_HANDSHAKE) {
+         cfm.cb = NULL;
++    }
++    /* For LAST_HALF (M4), record the cb pointer we're about to pass down. */
++    if (WPA_SM_STATE(sm) == WPA_LAST_HALF_4WAY_HANDSHAKE) {
++        nimfw_dbg_m4_tx_state = WPA_SM_STATE(sm);
++        nimfw_dbg_m4_cb_ptr = (uint32_t)(uintptr_t)cfm.cb;
+     }
+     memcpy(eth->h_dest, dest, ETH_ALEN);
+     memcpy(eth->h_source, own_addr, ETH_ALEN);
+@@ -596,16 +606,54 @@
+     return 0;
+ }
+ 
++#ifdef BL808_WIFI_WPA_SNAPSHOTS
++extern volatile uint32_t nimfw_dbg_crypto_captured;
++extern volatile uint32_t nimfw_dbg_crypto_pmk_len;
++extern volatile uint32_t nimfw_dbg_crypto_ptk_len;
++extern volatile uint8_t nimfw_dbg_crypto_pmk[32];
++extern volatile uint8_t nimfw_dbg_crypto_own[6];
++extern volatile uint8_t nimfw_dbg_crypto_bssid[6];
++extern volatile uint8_t nimfw_dbg_crypto_snonce[32];
++extern volatile uint8_t nimfw_dbg_crypto_anonce[32];
++extern volatile uint8_t nimfw_dbg_crypto_kck[16];
++extern volatile uint32_t nimfw_dbg_crypto_sha256;
++extern volatile uint32_t nimfw_dbg_crypto_keymgmt;
++extern volatile uint32_t nimfw_dbg_crypto_pairwise;
++#endif
++
+ int wpa_derive_ptk(struct wpa_sm *sm, const unsigned char *src_addr,
+               const struct wpa_eapol_key *key,
+               struct wpa_ptk *ptk)
+ {
+     size_t ptk_len = sm->pairwise_cipher == WPA_CIPHER_CCMP ? 48 : 64;
++#ifdef BL808_WIFI_WPA_SNAPSHOTS
++    nimfw_dbg_crypto_sha256 = (uint32_t)wpa_key_mgmt_sha256(sm->key_mgmt);
++    nimfw_dbg_crypto_keymgmt = (uint32_t)sm->key_mgmt;
++    nimfw_dbg_crypto_pairwise = (uint32_t)sm->pairwise_cipher;
++
++    /* Snapshot crypto inputs BEFORE derivation. */
++    nimfw_dbg_crypto_pmk_len = (uint32_t)sm->pmk_len;
++    nimfw_dbg_crypto_ptk_len = (uint32_t)ptk_len;
++    {
++        size_t cp = sm->pmk_len > 32 ? 32 : sm->pmk_len;
++        for (size_t i = 0; i < cp; i++) nimfw_dbg_crypto_pmk[i] = sm->pmk[i];
++    }
++    for (int i = 0; i < 6; i++) nimfw_dbg_crypto_own[i] = sm->own_addr[i];
++    for (int i = 0; i < 6; i++) nimfw_dbg_crypto_bssid[i] = sm->bssid[i];
++    for (int i = 0; i < 32; i++) nimfw_dbg_crypto_snonce[i] = sm->snonce[i];
++    for (int i = 0; i < 32; i++) nimfw_dbg_crypto_anonce[i] = key->key_nonce[i];
++#endif
+ 
+     wpa_pmk_to_ptk(sm->pmk, sm->pmk_len, "Pairwise key expansion",
+                sm->own_addr, sm->bssid, sm->snonce, key->key_nonce,
+                (u8 *) ptk, ptk_len,
+                wpa_key_mgmt_sha256(sm->key_mgmt));
++
++#ifdef BL808_WIFI_WPA_SNAPSHOTS
++    /* Snapshot KCK (first 16 bytes of PTK). */
++    for (int i = 0; i < 16; i++) nimfw_dbg_crypto_kck[i] = ((u8 *)ptk)[i];
++    nimfw_dbg_crypto_captured++;
++#endif
+     return 0;
+ }
+ 
+@@ -826,6 +874,10 @@
+ #endif
+     wpa_sm_cancel_auth_timeout(sm);
+     wpa_sm_set_state(WPA_COMPLETED);
++    {
++        extern volatile uint32_t nimfw_dbg_wpa_ptk_installed;
++        nimfw_dbg_wpa_ptk_installed++;
++    }
+ 
+     wpa_neg_complete(sm->sta_idx);
+ 
+@@ -1168,6 +1220,10 @@
+     if (rbuf == NULL)
+         return -1;
+ 
++    {
++        extern volatile uint32_t nimfw_dbg_send_4of4_tx;
++        nimfw_dbg_send_4of4_tx++;
++    }
+     sm->txcb_flags |= WPA_4_4_HANDSHAKE_BIT;
+     wpa_printf(MSG_DEBUG, "tx 4/4 txcb_flags=%d\n", sm->txcb_flags);
+ 
+@@ -1318,9 +1374,17 @@
+ 
+ int wpa_supplicant_send_4_of_4_txcallback(struct wpa_sm *sm)
+ {
++    {
++        extern volatile uint32_t nimfw_dbg_send_4of4_cb;
++        nimfw_dbg_send_4of4_cb++;
++    }
+     u16 key_info = sm->key_info;
+ 
+     if (sm->key_install && key_info & WPA_KEY_INFO_INSTALL) {
++        {
++            extern volatile uint32_t nimfw_dbg_install_ptk;
++            nimfw_dbg_install_ptk++;
++        }
+         if (wpa_supplicant_install_ptk(sm))
+             goto failed;
+     }
+@@ -1796,8 +1860,15 @@
+  * successful key handshake.
+  * buf begin from version, so remove mac header ,snap header and ether_type
+  */
++extern volatile uint32_t nimfw_dbg_supp_rx_eapol;
++extern volatile uint32_t nimfw_dbg_eapol_tx_cb;
++extern volatile uint32_t nimfw_dbg_wpa_state;
++extern volatile uint32_t nimfw_dbg_wpa_rx_state;
+ int wpa_sm_rx_eapol(u8 *src_addr, u8 *buf, u32 len)
+ {
++    nimfw_dbg_supp_rx_eapol++;
++    nimfw_dbg_wpa_rx_state = WPA_SM_STATE(&gWpaSm);
++    nimfw_dbg_wpa_state = WPA_SM_STATE(&gWpaSm);
+     struct wpa_sm *sm = &gWpaSm;
+     u32 plen, data_len, extra_len, frame_id;
+     struct ieee802_1x_hdr *hdr;
+@@ -1806,12 +1877,27 @@
+     u8 *tmp;
+     int ret = -1;
+ 
++#ifdef BL808_WIFI_VERBOSE_CONNECT
++    printf("[WPA] eapol_rx entry state=%d len=%lu src=%02X:%02X:%02X:%02X:%02X:%02X\r\n",
++                 WPA_SM_STATE(sm), (unsigned long)len,
++                 src_addr ? src_addr[0] : 0, src_addr ? src_addr[1] : 0,
++                 src_addr ? src_addr[2] : 0, src_addr ? src_addr[3] : 0,
++                 src_addr ? src_addr[4] : 0, src_addr ? src_addr[5] : 0);
++#endif
+     if (WPA_SM_STATE(sm) == WPA_DISCONNECTED) {
+         // Not in correct state, drop the packet
++#ifdef BL808_WIFI_VERBOSE_CONNECT
++        printf("[WPA] eapol_rx drop disconnected\r\n");
++#endif
+         return -1;
+     }
+ 
+     if (len < sizeof(*hdr) + sizeof(*key)) {
++#ifdef BL808_WIFI_VERBOSE_CONNECT
++        printf("[WPA] eapol_rx short len=%lu need=%lu\r\n",
++                     (unsigned long)len,
++                     (unsigned long)(sizeof(*hdr) + sizeof(*key)));
++#endif
+ #ifdef DEBUG_PRINT
+         wpa_printf(MSG_DEBUG, "WPA: EAPOL frame too short to be a WPA "
+                "EAPOL-Key (len %lu, expecting at least %lu)",
+@@ -1827,6 +1913,10 @@
+     key = (struct wpa_eapol_key *) (hdr + 1);
+     plen = be_to_host16(hdr->length);
+     data_len = plen + sizeof(*hdr);
++#ifdef BL808_WIFI_VERBOSE_CONNECT
++    printf("[WPA] eapol_rx hdr ver=%u type=%u plen=%lu key_type=%u\r\n",
++                 hdr->version, hdr->type, (unsigned long)plen, key->type);
++#endif
+ 
+ #ifdef DEBUG_PRINT
+     wpa_printf(MSG_DEBUG, "IEEE 802.1X RX: version=%d type=%d length=%ld\n",
+@@ -1876,6 +1966,10 @@
+     }
+     key_info = WPA_GET_BE16(key->key_info);
+     ver = key_info & WPA_KEY_INFO_TYPE_MASK;
++#ifdef BL808_WIFI_VERBOSE_CONNECT
++    printf("[WPA] eapol_rx key_info=0x%04X ver=%u data_len=%lu\r\n",
++                 key_info, ver, (unsigned long)data_len);
++#endif
+ 
+     if (ver != WPA_KEY_INFO_TYPE_HMAC_MD5_RC4 &&
+ #ifdef CONFIG_IEEE80211W
+@@ -2416,6 +2510,7 @@
+ */
+ void eapol_txcb(void *eb)
+ {
++    nimfw_dbg_eapol_tx_cb++;
+     struct wpa_sm *sm = &gWpaSm;
+     u8 isdeauth = 0;  //no_zero value is the reason for deauth
+ 
+diff --git a/components/security/wpa_supplicant/src/bl_supplicant/bl_wpa_main.c b/components/security/wpa_supplicant/src/bl_supplicant/bl_wpa_main.c
+--- a/components/security/wpa_supplicant/src/bl_supplicant/bl_wpa_main.c
++++ b/components/security/wpa_supplicant/src/bl_supplicant/bl_wpa_main.c
+@@ -33,6 +33,7 @@
+ 
+ #include "bl_wpa3_i.h"
+ 
++
+ int wpa_install_key(uint8_t vif_idx, uint8_t sta_idx, enum wpa_alg alg, int key_idx, int set_tx,
+                      u8 *seq, size_t seq_len, u8 *key, size_t key_len, bool pairwise)
+ {
+@@ -61,25 +62,72 @@
+ /* fix buf for tx for now */
+ #define WPA_TX_MSG_BUFF_MAXLEN 200
+ 
++extern volatile uint32_t nimfw_dbg_supp_tx_eapol;
++extern volatile uint32_t nimfw_dbg_wpa_deauth;
++extern volatile uint32_t nimfw_dbg_pbuf_alloc_fail;
++extern volatile uint32_t nimfw_dbg_pbuf_take_fail;
++extern volatile uint32_t nimfw_dbg_supp_tx_len;
++#ifdef BL808_WIFI_WPA_SNAPSHOTS
++extern volatile uint32_t nimfw_dbg_m2_len;
++extern volatile unsigned char nimfw_dbg_m2_buf[160];
++#endif
+ void wpa_sendto_wrapper(bool is_sta, void *buffer, u16 len, struct bl_custom_tx_cfm *tx_cfm)
+ {
++    nimfw_dbg_supp_tx_eapol++;
++    nimfw_dbg_supp_tx_len = (uint32_t)len;
++#ifdef BL808_WIFI_WPA_SNAPSHOTS
++    /* Snapshot first 160 bytes of EAPOL frame (eth header + EAPOL key body). */
++    nimfw_dbg_m2_len = (uint32_t)len;
++    {
++        const unsigned char *src = (const unsigned char *)buffer;
++        size_t n = len < 160 ? len : 160;
++        for (size_t k = 0; k < n; k++) nimfw_dbg_m2_buf[k] = src[k];
++    }
++#endif
+     struct pbuf *p;
++    err_t ret;
++#ifdef BL808_WIFI_VERBOSE_CONNECT
++    const u8 *eth = (const u8 *)buffer;
++
++    if (buffer && len >= 14) {
++        printf("[WPA] eapol_tx len=%u sta=%u dst=%02X:%02X:%02X:%02X:%02X:%02X proto=%02X%02X\r\n",
++                     len, is_sta ? 1 : 0,
++                     eth[0], eth[1], eth[2], eth[3], eth[4], eth[5],
++                     eth[12], eth[13]);
++    } else {
++        printf("[WPA] eapol_tx len=%u sta=%u\r\n", len, is_sta ? 1 : 0);
++    }
++#endif
+ 
+     p = pbuf_alloc(PBUF_RAW_TX, len, PBUF_RAM);
+     if (!p) {
++        nimfw_dbg_pbuf_alloc_fail++;
++#ifdef BL808_WIFI_VERBOSE_CONNECT
++        printf("[WPA] eapol_tx pbuf_alloc failed\r\n");
++#endif
+         return;
+     }
+ 
+     if (ERR_OK != pbuf_take(p, buffer, len)) {
++        nimfw_dbg_pbuf_take_fail++;
++#ifdef BL808_WIFI_VERBOSE_CONNECT
++        printf("[WPA] eapol_tx pbuf_take failed\r\n");
++#endif
+         pbuf_free(p);
+         return;
+     }
+-    bl_wifi_eth_tx(p, is_sta, tx_cfm);
++    ret = bl_wifi_eth_tx(p, is_sta, tx_cfm);
++#ifdef BL808_WIFI_VERBOSE_CONNECT
++    printf("[WPA] eapol_tx bl_wifi_eth_tx ret=%d\r\n", ret);
++#else
++    (void)ret;
++#endif
+     pbuf_free(p);
+ }
+ 
+ void wpa_deauthenticate(uint8_t sta_idx, u8 reason_code)
+ {
++    nimfw_dbg_wpa_deauth++;
+     wpa_clear_4way_handshake_timer();
+     bl_wifi_auth_done_internal(sta_idx, reason_code);
+ }
+@@ -196,8 +244,19 @@
+     dump_connect_parm(parm);
+ #endif
+     int ret = 0;
++#ifdef BL808_WIFI_VERBOSE_CONNECT
++    printf("[WPA] sta_config vif=%u sta=%u proto=%u key_mgmt=0x%X pair=%u group=%u pmfr=%u mgmt=%u pass_len=%u bssid=%02X:%02X:%02X:%02X:%02X:%02X\r\n",
++                 parm->vif_idx, parm->sta_idx, parm->proto, parm->key_mgmt,
++                 parm->pairwise_cipher, parm->group_cipher, parm->pmf_required ? 1 : 0,
++                 parm->mgmt_group_cipher, (unsigned int)strlen(parm->passphrase),
++                 parm->bssid[0], parm->bssid[1], parm->bssid[2],
++                 parm->bssid[3], parm->bssid[4], parm->bssid[5]);
++#endif
+     wpa_config_profile(parm);
+     ret = wpa_config_bss(parm);
++#ifdef BL808_WIFI_VERBOSE_CONNECT
++    printf("[WPA] sta_config ret=%d\r\n", ret);
++#endif
+     WPA_ASSERT(ret == 0);
+ }
+ 
+@@ -206,9 +265,17 @@
+ #ifdef DEBUG_PRINT
+     dump_connect_parm(parm);
+ #endif
++#ifdef BL808_WIFI_VERBOSE_CONNECT
++    printf("[WPA] sta_connect vif=%u sta=%u quick=%u pass_len=%u\r\n",
++                 parm->vif_idx, parm->sta_idx, parm->quick_conn,
++                 (unsigned int)strlen(parm->passphrase));
++#endif
+     wpa_sm_set_state(WPA_AUTHENTICATING);
+ 
+     wpa_set_parm_at_connect(parm);
++#ifdef BL808_WIFI_VERBOSE_CONNECT
++    printf("[WPA] sta_connect timer start\r\n");
++#endif
+     wpa_set_4way_handshake_timer(parm->quick_conn);
+ }
+ 
+diff --git a/components/security/wpa_supplicant/src/common/wpa_common.c b/components/security/wpa_supplicant/src/common/wpa_common.c
+--- a/components/security/wpa_supplicant/src/common/wpa_common.c
++++ b/components/security/wpa_supplicant/src/common/wpa_common.c
+@@ -524,6 +524,17 @@
+ {
+ 	u8 hash[SHA1_MAC_LEN];
+ 
++#ifdef BL808_WIFI_WPA_SNAPSHOTS
++	{
++		extern volatile unsigned char nimfw_dbg_mic_kck[16];
++		extern volatile unsigned char nimfw_dbg_mic_computed[16];
++		extern volatile unsigned int nimfw_dbg_mic_frame_len;
++		extern volatile unsigned int nimfw_dbg_mic_ver;
++		for (int k = 0; k < 16; k++) nimfw_dbg_mic_kck[k] = key[k];
++		nimfw_dbg_mic_frame_len = (unsigned int)len;
++		nimfw_dbg_mic_ver = (unsigned int)ver;
++	}
++#endif
+ 	switch (ver) {
+ 	case WPA_KEY_INFO_TYPE_HMAC_MD5_RC4:
+ 		    return hmac_md5(key, 16, buf, len, mic);
+@@ -531,6 +542,12 @@
+ 		if (hmac_sha1(key, 16, buf, len, hash))
+ 			return -1;
+ 		memcpy(mic, hash, MD5_MAC_LEN);
++#ifdef BL808_WIFI_WPA_SNAPSHOTS
++		{
++			extern volatile unsigned char nimfw_dbg_mic_computed[16];
++			for (int k = 0; k < 16; k++) nimfw_dbg_mic_computed[k] = mic[k];
++		}
++#endif
+ 		break;
+ #ifdef CONFIG_IEEE80211W
+ #ifdef CONFIG_WPA3_SAE
+@@ -656,6 +673,31 @@
+ 			  WPA_NONCE_LEN);
+ 	}
+ 
++#ifdef BL808_WIFI_WPA_SNAPSHOTS
++	{
++		extern volatile unsigned char nimfw_dbg_crypto_prf_data[76];
++		for (size_t k = 0; k < sizeof(data) && k < 76; k++) {
++			nimfw_dbg_crypto_prf_data[k] = data[k];
++		}
++	}
++	{
++		/* Sanity test: HMAC-SHA1("Jefe", "what do ya want for nothing?")
++		 * Expected = effcdf6ae5eb2fa2d27416d5f184df9c259a7c79  (RFC 2202)
++		 * If our hmac_sha1 produces something different, the primitive is broken.
++		 */
++		extern volatile unsigned char nimfw_dbg_selftest_hmac[20];
++		extern volatile unsigned int  nimfw_dbg_selftest_ran;
++		extern int hmac_sha1(const unsigned char *key, size_t key_len,
++		                     const unsigned char *data, size_t data_len,
++		                     unsigned char *mac);
++		unsigned char st_out[20];
++		hmac_sha1((const unsigned char *)"Jefe", 4,
++		          (const unsigned char *)"what do ya want for nothing?", 28,
++		          st_out);
++		for (int k = 0; k < 20; k++) nimfw_dbg_selftest_hmac[k] = st_out[k];
++		nimfw_dbg_selftest_ran++;
++	}
++#endif
+ 	if (use_sha256) {
+ 		sha256_prf(pmk, pmk_len, label, data, sizeof(data),
+ 			ptk, ptk_len);
+diff --git a/components/security/wpa_supplicant/src/bl_supplicant/bl_wpa3.c b/components/security/wpa_supplicant/src/bl_supplicant/bl_wpa3.c
+--- a/components/security/wpa_supplicant/src/bl_supplicant/bl_wpa3.c
++++ b/components/security/wpa_supplicant/src/bl_supplicant/bl_wpa3.c
+@@ -127,8 +127,11 @@
+     sae_clear_data(&g_sae_data);
+ }
+ 
++extern volatile uint32_t nimfw_dbg_sae_build;
++extern volatile uint32_t nimfw_dbg_sae_parse;
+ u8 *wpa3_build_sae_msg(u8 *bssid, u8 *mac, u8 *passphrase, u32 sae_msg_type, size_t *sae_msg_len)
+ {
++    nimfw_dbg_sae_build++;
+     u8 *buf = NULL;
+ 
+     switch (sae_msg_type) {
+@@ -208,6 +211,7 @@
+ 
+ int wpa3_parse_sae_msg(u8 *buf, size_t len, u32 sae_msg_type, u16 status)
+ {
++    nimfw_dbg_sae_parse++;
+     int ret = BL_OK;
+ 
+     switch (sae_msg_type) {

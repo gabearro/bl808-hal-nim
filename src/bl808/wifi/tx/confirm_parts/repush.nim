@@ -17,4 +17,6 @@ proc repushTxConfirmIfNeeded(txHeaderPtr, station: pointer; stationState: ptr Bl
 
   setTxHdrRepush(txHeaderPtr, txHdrRepush(txHeaderPtr) + 1'u8)
   listPushBack(cast[pointer](addr stationState.pendingList), txHeaderPtr)
+  when defined(bl808WifiSplitTxSlots) and defined(radioProfiler):
+    hostIpc.ipcHostTxTrackRetry(txHdrView(txHeaderPtr).pbuf, true)
   true

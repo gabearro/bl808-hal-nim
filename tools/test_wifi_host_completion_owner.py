@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from test_wifi_disconnect_tx import FW, ROOT, procedure
+from test_wifi_disconnect_tx import FW, ROOT, procedure, tx_completion_event_source
 from test_wifi_tx_completion import PLATFORM as COMPLETION_PLATFORM
 
 
@@ -200,18 +200,21 @@ def program(mutation: str | None) -> str:
         "utils_list_push_back", "utils_list_pop_front"])
     functions += procedure(ipc, "ipc_emb_txcfm")
     functions += procedure(me, "me_tx_cfm_singleton")
-    functions += procedure(tx, "txlCfmPending") + procedure(tx, "txl_cfm_evt")
+    functions += tx_completion_event_source(tx)
     functions += procedure((FW / "tx_upper.nim").read_text(), "txu_cntrl_cfm")
     if mutation == "dequeue":
         target = "      let node = cast[ptr CoListHdr](co_list_pop_front(acList))\n"
         assert functions.count(target) == 1
         functions = functions.replace(target, target + "      irqRestore(irqState)\n")
     elif mutation == "accounting":
-        target = "          txCtrl.packetCounter = txCtrl.packetCounter - 1\n"
+        target = ("  if mode != txHostUnqueued:\n"
+                  "    let txCtrl = txControlEnv()\n"
+                  "    txCtrl.packetCounter = txCtrl.packetCounter - 1\n")
         marker = "    if trace.enabled:\n"
         assert functions.count(target) == 1 and functions.count(marker) == 1
         functions = functions.replace(target, "").replace(
-            marker, "    txCtrl.packetCounter = txCtrl.packetCounter - 1\n" + marker)
+            marker, "    let txCtrl = txControlEnv()\n"
+                    "    txCtrl.packetCounter = txCtrl.packetCounter - 1\n" + marker)
     elif mutation == "publication":
         begin = functions.index("proc ipc_emb_txcfm")
         end = functions.index("proc me_tx_cfm_singleton", begin)

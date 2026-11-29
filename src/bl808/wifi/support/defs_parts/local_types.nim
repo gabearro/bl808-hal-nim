@@ -2,9 +2,8 @@
 
 type
   ScanDiagItem = object
-    used: uint8
     ssidLen: uint8
-    ssid: array[33, uint8]
+    ssid: array[32, uint8]
     bssid: array[6, uint8]
     channel: uint8
     rssi: int8

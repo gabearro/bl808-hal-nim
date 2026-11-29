@@ -1,5 +1,7 @@
 ## Nim replacement for the BL808 WiFi host message request builders.
 
+include size_options
+
 when defined(bl808m0) and defined(bl808WifiNimFw):
   import sdk_headers
   from host_table_layout import WifiHostModParamsOffset, WifiHostHtCapOffset

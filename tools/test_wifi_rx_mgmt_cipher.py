@@ -55,7 +55,7 @@ proc rxMgtReplayCounter(p: pointer): ptr KeyReplayCounterView = addr managementC
 '''
     if "proc mfp_is_robust_frame" not in code:
         extras += procedure((FW / "kernel_mac_channel.nim").read_text(), "mfp_is_robust_frame")
-    handler = procedure(code, "rxu_cntrl_frame_handle")
+    handler = procedure(code, "rxuDispatchMpdu")
     code = code.replace(handler, extras + replay + handler, 1)
     return code + r'''
 proc prepare(fc: uint16; cipher: uint32; associated, pmf, groupKey, groupDa, enabled: bool;
@@ -177,3 +177,10 @@ for fc in [0x40A0'u16, 0x40C0, 0x40D0, 0xC0D0]:
 @pytest.mark.parametrize("case", CASES)
 def test_management_protection(case: str, mode: str, tmp_path: Path) -> None:
     run_program(tmp_path, mode, source() + CASES[case])
+
+
+def test_management_replay_in_m0_release(tmp_path: Path) -> None:
+    # Exercise the production RX branch, where diagnostic callbacks are absent
+    # and replay commit keeps one key-lifetime check under the IRQ guard.
+    run_program(tmp_path, "firmware", source() + CASES["valid-protection"],
+                defines=("bl808m0",))

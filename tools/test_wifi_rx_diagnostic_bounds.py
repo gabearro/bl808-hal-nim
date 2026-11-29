@@ -8,6 +8,7 @@ import pytest
 from test_wifi_auth_frames import layouts
 from test_wifi_disconnect_tx import FW, procedure
 from test_wifi_message_allocation import run_program
+from test_wifi_rx_decapsulation import snap_source
 
 
 def source() -> str:
@@ -23,6 +24,10 @@ def source() -> str:
         elif name == "nimFwDbgRxuAssocTcpRaw":
             kind = "array[64, uint8]"
         debug += f"  {name}: {kind}\n"
+    helpers = "".join(procedure(layout, name) for name in ["debugLoadLe32", "rxMsduView"])
+    helpers += procedure(layout, "rxMsduPayload").split("\ntype RxSnapKind", 1)[0]
+    helpers += snap_source(layout) + "".join(
+        procedure(layout, name) for name in ["rxSnapTraceLo", "rxSnapTraceHi"])
     return layouts("MacDataFrameHeaderView", "LlcSnapHeaderView",
                    "RxMsduSnapView", "RxPayloadBufferView") + r'''
 const RxuDupTraceEntries = 8
@@ -50,9 +55,7 @@ proc setDhcp(bytes: ptr UncheckedArray[uint8]; header: int) =
   bytes[header + 17] = 17
   bytes[header + 29] = 67
   bytes[header + 31] = 68
-''' + debug + "".join(procedure(layout, name) for name in [
-        "debugLoadLe32", "rxMsduView", "rxMsduPayload", "rxSnapPrefixIs",
-        "rxSnapIsRfc1042", "rxSnapTraceLo", "rxSnapTraceHi"]) + body + r'''
+''' + debug + helpers + body + r'''
 proc capture(bytes: ptr UncheckedArray[uint8]; header, length: uint16) =
   let frame = cast[ptr MacDataFrameHeaderView](bytes)
   nimFwDbgRxuIpv4Preupload(frame, header.uint8, 0, length)

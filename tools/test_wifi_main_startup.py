@@ -231,6 +231,7 @@ proc regWrite32(address, value: uint32) = regWrite(address.uint, value)
 proc osEnterCritical(): uint32 = irqSave()
 proc osExitCritical(saved: uint32) = irqRestore(saved)
 proc bl808WifiBackendTrace(message: cstring) = discard
+proc bl808WifiBackendReport(message: cstring) = discard
 proc setupBlOps() = note("setup-ops")
 proc setupHosal() = note("setup-hosal")
 proc bl_pm_init(): cint =

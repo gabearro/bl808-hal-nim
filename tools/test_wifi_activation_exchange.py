@@ -392,6 +392,7 @@ def source(trace: bool = False) -> str:
     code += station_sm_source("smGo", "smSendReserved", "smAwaits", "smStaleRequest",
                               "smTakeReply", "smTakeAnswer", "smAbandon", "smStaVifRetired")
     scan = (FW / "scan_station_ap_me.nim").read_text()
+    code += (FW / "control_requests.nim").read_text()
     code += (FW / "station_activation.nim").read_text()
     task = (FW / "task_handlers.nim").read_text()
     code += "\nwhen not declared(ke_reschedule_saved_messages):\n  proc ke_reschedule_saved_messages(task: uint8): bool {.discardable.} = false\n"
@@ -823,12 +824,11 @@ proc ke_msg_free(p: pointer) =
   if freed == 1: co_list_push_back(addr keMsgQueueSaved, cast[ptr CoListHdr](p))
 '''
     kernel = (FW / "kernel_mac_channel.nim").read_text()
-    handlers = (FW / "task_handlers.nim").read_text()
     code = platform + procedure(kernel, "co_list_push_back") + procedure(kernel, "ke_queue_extract")
-    code += procedure(handlers, "meControlMessageMatches") + procedure(handlers, "meCancelQueuedPayload")
+    code += procedure(kernel, "keQueuedPayloadMatches") + procedure(kernel, "keCancelQueuedPayload")
     code += r'''
 co_list_push_back(addr keMsgQueueSent, addr node)
-meCancelQueuedPayload(addr node)
+keCancelQueuedPayload(addr node)
 doAssert freed == 1 and keMsgQueueSaved.first == addr node,
   "queue cancellation consumed a replacement allocation"
 '''

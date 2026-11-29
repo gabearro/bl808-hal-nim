@@ -23,7 +23,7 @@ proc boundary(name: string) =
     replacements = {
         "rxCaptureFrameHeader": '''
 proc rxCaptureFrameHeader(header, vifEntry, staEntry: pointer): RxFrameIdentity =
-  RxFrameIdentity(descriptor: header, generation: ownerGeneration)
+  RxFrameIdentity(descriptor: header, header: header, generation: ownerGeneration)
 ''',
         "rxFrameCurrent": '''
 proc rxFrameCurrent(identity: RxFrameIdentity): bool =
@@ -33,9 +33,6 @@ proc rxFrameCurrent(identity: RxFrameIdentity): bool =
 proc txl_frame_send_null_frame(station: uint8; callback: pointer; arg: uint32): uint8 =
   boundary("probe")
   1
-''',
-        "mm_send_connection_loss_ind": '''
-proc mm_send_connection_loss_ind(p: pointer; reason: uint16) = boundary("loss")
 ''',
         "mm_check_rssi": '''
 proc mm_check_rssi(p: pointer; rssi: int8) = boundary("rssi")
@@ -89,7 +86,7 @@ proc recycle() =
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 def test_beacon_stops_at_each_callout(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, source() + r'''
-let order = @["probe", "loss", "rssi", "log", "full-duration",
+let order = @["probe", "rssi", "log", "full-duration",
               "header-duration", "timer-set", "timer-clear"]
 for index, phase in order:
   prepare()
@@ -109,6 +106,6 @@ def test_current_beacon_runs_all_callouts(tmp_path: Path, mode: str) -> None:
 prepare()
 doAssert mm_check_beacon(addr rx, addr vif, addr sta, addr timOut) == 1
 doAssert timOut == pointerAddrU32(addr frameStorage[36])
-doAssert steps == @["probe", "loss", "rssi", "log", "full-duration",
+doAssert steps == @["probe", "rssi", "log", "full-duration",
                     "header-duration", "timer-set", "timer-clear"]
 ''')

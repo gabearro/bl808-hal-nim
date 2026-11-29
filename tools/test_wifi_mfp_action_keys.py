@@ -19,27 +19,24 @@ def replace_once(code: str, old: str, new: str) -> str:
 
 def tx_source() -> str:
     code = program_source()
-    code = replace_once(code, "    rateTemplate: HostTxRateTemplateView\n",
-                        "    rateTemplate: HostTxRateTemplateView\n    macHeader: array[512, uint8]\n")
-    code = replace_once(code, "    policy, bufDesc: pointer\n",
-                        "    policy, bufDesc, hwDesc, callback, callbackArg: pointer\n")
+    code = replace_once(code, "    macHeader: array[26, uint8]\n",
+                        "    macHeader: array[512, uint8]\n")
+    code = replace_once(code, "    policy, bufDesc, hwDesc, queueFirst: pointer\n",
+                        "    policy, bufDesc, hwDesc, queueFirst, callback, callbackArg: pointer\n")
     code = replace_once(code, "    keyMat, keyHolder: pointer\n",
                         "    keyMat, keyHolder: pointer\n    macAddr: array[6, uint8]\n"
                         "    capabilityFlags: uint32\n    valid, instNbr: uint8\n")
     code = replace_once(code, "    flags: uint32\n    groupKeyPtr: pointer\n",
                         "    flags: uint32\n    groupKeyPtr: pointer\n"
                         "    vifType: uint8\n    macAddr: array[6, uint8]\n")
-    code += layouts("TxSessionIdentity", "MacDataFrameHeaderView", "AddBaRspActionBodyView")
+    code += layouts("TxSessionIdentity", "AddBaRspActionBodyView")
     code += r'''
 const
   VIF_TYPE_AP = 2'u8
   TxlFramePayloadSize = 512'u32
-type Hw = object
-  payloadStart, payloadEnd, frameLen: uint32
 var
-  hw: Hw
+  hw: HostTxHwDescView
   pushes, releases, allocations: int
-proc hostTxHwDescAt(p: pointer): ptr Hw = cast[ptr Hw](p)
 proc hostTxDataHeader(d: ptr HostTxDescView): ptr MacDataFrameHeaderView =
   cast[ptr MacDataFrameHeaderView](addr hostTxLinkDescAt(d.bufDesc).macHeader[0])
 proc addBaRspActionBodyAt(p: pointer): ptr AddBaRspActionBodyView =
@@ -59,7 +56,7 @@ proc txl_frame_get(size: uint32): pointer =
   doAssert size == 512
   inc allocations
   desc.hwDesc = addr hw
-  hw = Hw(payloadStart: 0x62004000)
+  hw = HostTxHwDescView(payloadStart: 0x62004000)
   addr desc
 proc txl_frame_release(p: pointer; callback: bool) =
   doAssert p == addr desc

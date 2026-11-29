@@ -63,7 +63,7 @@ proc onRelease(argument: pointer; status: uint32) {.cdecl.} =
     inc stationEpochs[0]
     var batch = txActiveFlush
     while batch != nil:
-      if txlQueueReferencesStation(addr batch.postponed, 0):
+      if txlQueueReferencesPeer(addr batch.postponed, 0, forVif = false):
         txlDrainRetiredPostponed(addr batch.postponed)
       batch = batch.previous
     doAssert callbackCount == 3 and frameEnv.postponedCount == 0
@@ -181,7 +181,7 @@ def test_postponed_batch(tmp_path: Path, mode: str, mutation: str | None) -> Non
         "txlFrameEndLease", "txlFrameLeaseToken", "txlFrameLeaseMatches",
         "txlFrameIdentityCurrent", "txlFrameSessionCurrent", "txlCaptureFrameCallback",
         "txlFrameCallbackCurrent", "txlInvokeFrameCallback", "txl_frame_free_list_pop",
-        "txl_frame_get", "txl_frame_release", "txlQueueReferencesStation", "txlDrainRetiredPostponed",
+        "txl_frame_get", "txl_frame_release", "txlQueueReferencesPeer", "txlDrainRetiredPostponed",
     ])
     functions += "".join(procedure(sta, name) for name in [
         "staPostponedOwner", "staPostponedOwnerCurrent", "staPostponedListValid",

@@ -123,9 +123,9 @@ def source(tx: str | None = None, security: str | None = None) -> str:
     for name in ["co_list_init", "co_list_push_back", "co_list_extract"]:
         code += procedure(lists, name)
     for name in [
-        "txlDetachAc", "txl_cntrl_flush_ac", "txlQueueReferencesStation",
-        "txlQueueReferencesVif", "txlHaltVifQueues", "txlHaltStationQueues",
-        "txl_retire_vif", "txl_retire_station",
+        "txlDetachAc", "txl_cntrl_flush_ac", "txlQueueReferencesPeer", "txlHaltPeerQueues",
+        "txlHaltVifQueues", "txlHaltStationQueues",
+        "txlRetirePeer", "txl_retire_vif", "txl_retire_station",
     ]:
         code += procedure(tx, name)
     code += security

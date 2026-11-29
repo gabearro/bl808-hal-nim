@@ -96,7 +96,7 @@ def bip_frame(length: int, slot: int, pn: int, changed: bool = False) -> bytes:
     if changed:
         key[0] ^= 0x80
     mac = cmac.CMAC(algorithms.AES(bytes(key)))
-    mac.update(data[:2] + data[4:22] + data[24:])
+    mac.update(bytes(data[:2] + data[4:22] + data[24:]))
     data[-8:] = mac.finalize()[:8]
     return bytes(data)
 

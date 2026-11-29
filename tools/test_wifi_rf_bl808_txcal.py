@@ -7,7 +7,7 @@ import pytest
 from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
 from test_wifi_rf_power_replay import RF, object_type
-from test_wifi_rf_txcal import SAMPLER, txcal_source
+from test_wifi_rf_txcal import SAMPLER, txcal_row_steps, txcal_search_core, txcal_source
 
 
 def bl808_txcal_source() -> str:
@@ -17,6 +17,7 @@ def bl808_txcal_source() -> str:
         *SAMPLER, "sampleRfTxcalAdcMean",
         "programRfPriModeRegisters", "startRfPriTxDfeForCal",
     ))
+    code += txcal_search_core(rf) + txcal_row_steps(rf)
     start = rf.rindex("\nproc sampleRfTxcalAverage(")
     code += procedure(rf[start + 1:], "sampleRfTxcalAverage")
     code += object_type(rf, "RfDfeInitBlock")

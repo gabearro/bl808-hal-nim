@@ -287,11 +287,15 @@ def main() -> int:
             keep.add("apm_handle_eapol_input")
         assert keep <= defined
         prefixes = ["rxMacHeaderLen__", "rxuPnFresh__", "rxuCopyFrameBytes__", "rxuPortAllows__",
-                    "rxuAmsduValid__", "rxCopyAddr__", "rxSnapIsRfc1042__", "rxSnapPrefixIs__",
+                    "rxuAmsduValid__", "rxCopyAddr__", "rxSnapKind__", "rxSnapIsRfc1042__", "rxSnapPrefixIs__",
                     "rxSnapTraceLo__", "rxSnapTraceHi__", "rxSnapIsBridgeTunnel__",
                     "rxuTraceProtectedSlot__", "rxuProtectedKey__", "pointerAddrU32__",
                     "lmacGateHalfword__", "contains__"]
         keep |= {name for name in defined if any(name.startswith(prefix) for prefix in prefixes)}
+        dispatch = [name for name in defined if name.startswith("rxuDispatchMpdu__")]
+        assert len(dispatch) <= 1
+        dispatch_sections = {".text." + name for name in ("rxu_cntrl_frame_handle", *dispatch)}
+        keep.update(dispatch)
         names = work / "global-functions.txt"
         names.write_text("\n".join(sorted(defined)) + "\n")
         globalized = work / "globalized.o"
@@ -332,7 +336,7 @@ def main() -> int:
         owners = set(actual) | set(report["retained_data_sections"])
         relocations = elf_relocations(obj, owners)
         assert relocations == elf_relocations(extracted, owners)
-        assert len(relocations[".text.rxu_cntrl_frame_handle"]) > 800
+        assert sum(len(relocations[section]) for section in dispatch_sections) > 800
         report["relocations_unchanged"] = {name: len(entries) for name, entries in relocations.items()}
         report["relocations_sha256"] = hashlib.sha256(json.dumps(relocations, sort_keys=True).encode()).hexdigest()
         _, _, symbols = elf32(extracted)
@@ -340,9 +344,16 @@ def main() -> int:
         _, _, sys_symbols = elf32(system)
         system_defined = {name for name, _, s in sys_symbols if s[3] & 15 == 2 and s[5] != 0}
         patterns = {"STATION_CURRENT": "rxStationCurrent__", "MPDU_HEADER": "rxMpduHeader__",
-                    "UPLOAD_GENERATION": "rxUploadGeneration__", "UPLOAD_CURRENT": "rxUploadCurrent__",
+                    "UPLOAD_GENERATION": "rxUploadGeneration__",
                     "KEY_CURRENT": "rxKeyCurrent__", "TRANSFER": "rxTransferFrame__",
                     "ERROR_FLAG": "nimInErrorMode__"}
+        if dispatch:
+            patterns["CURRENT_MPDU"] = "rxCurrentMpdu__"
+        else:
+            patterns["UPLOAD_CURRENT"] = "rxUploadCurrent__"
+        if any(name.startswith("smActivationEapolReady__") for name in undefined):
+            patterns["STA_ACTIVATION_READY"] = "smActivationEapolReady__"
+            report["models"].append("published STA peer during EAPOL delivery")
         bindings = {}
         for macro, prefix_name in patterns.items():
             matches = [name for name in undefined if name.startswith(prefix_name)]

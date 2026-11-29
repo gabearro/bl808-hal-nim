@@ -10,6 +10,8 @@ when defined(bl808WifiConnectTrace):
   {.passC: "-DBL808_WIFI_CONNECT_TRACE".}
 when defined(bl808WifiConnectTraceRawRx):
   {.passC: "-DBL808_WIFI_CONNECT_TRACE_RAW_RX".}
+when defined(bl808WifiPacketSnapshots):
+  {.passC: "-DBL808_WIFI_WPA_SNAPSHOTS".}
 when defined(bl808WifiConnectCacheHint):
   {.passC: "-DBL808_WIFI_CONNECT_CACHE_HINT".}
 when defined(bl808WifiVerboseConnect):
@@ -56,4 +58,13 @@ when defined(bl808WifiForceRespTxPwr70):
   {.passC: "-DBL808_WIFI_FORCE_RESP_TX_POWER=0x70".}
 when defined(bl808WifiForceRespTxPwr70All):
   {.passC: "-DBL808_WIFI_FORCE_RESP_TX_POWER=0x70 -DBL808_WIFI_FORCE_RESP_TX_POWER_ALL".}
-{.passC: "-fcommon -fshort-enums -Wno-incompatible-pointer-types -Wno-int-conversion -Wno-implicit-function-declaration".}
+from std/strutils import contains
+from std/os import parentDir, `/`
+
+static:
+  let lmacHeader = currentSourcePath().parentDir /
+    "../../../../../build/bl_iot_sdk_b773b3f/components/network/wifi_manager/bl60x_wifi_driver/lmac_msg.h"
+  doAssert not staticRead(lmacHeader).contains("} cfg_start_req_u_tlv_t;"),
+    "Apply tools/bl808_wifi_lmac_tlv_type.patch to the pinned BL808 SDK"
+
+{.passC: "-fno-common -fshort-enums -Wno-incompatible-pointer-types -Wno-int-conversion -Wno-implicit-function-declaration".}

@@ -43,7 +43,7 @@ proc wifiRxServicePending(): bool =
     RxUploadEvent = 1'u32 shl 23
   (ke_evt_field_get() and (RxControlEvent or RxUploadEvent)) != 0
 
-proc wifiServiceWake() {.cdecl.} =
+proc wifiServiceWake() {.cdecl, raises: [].} =
   ## The scheduler can take posted RX work at a callback boundary. Both queues
   ## report admission, so the coalescing flag only tracks work actually posted.
   withInterruptsDisabled:

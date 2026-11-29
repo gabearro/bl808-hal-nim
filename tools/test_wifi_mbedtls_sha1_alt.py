@@ -1,7 +1,9 @@
 """Exercise the SHA-1 lease on mock MMIO and the alternate Mbed TLS ABI."""
 
+import ctypes
 import hashlib
 from pathlib import Path
+import random
 import shutil
 import subprocess
 
@@ -460,3 +462,33 @@ for (faultAt, busyFirst, busyLast, backend, hw, sw) in [
         capture_output=True, text=True, timeout=60, cwd=ROOT,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_compact_sha1_matches_reference(tmp_path: Path) -> None:
+    cc = shutil.which("cc")
+    if cc is None:
+        pytest.skip("C compiler required")
+    library = ROOT / "vendor/mbedtls/library"
+    wifi = ROOT / "src/bl808/wifi"
+    shared = tmp_path / "sha1.so"
+    sources = [library / name for name in ("sha1.c", "platform.c", "platform_util.c")]
+    sources.append(wifi / "mbedtls_sha1_block.c")
+    result = subprocess.run(
+        [cc, "-shared", "-fPIC", "-Os", "-I", str(library.parent / "include"),
+         "-I", str(ROOT / "src/bl808/mbedtls"),
+         '-DMBEDTLS_CONFIG_FILE="bl808_mbedtls_config.h"', "-DMBEDTLS_SHA1_PROCESS_ALT",
+         *map(str, sources), "-o", str(shared)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+    digest = ctypes.CDLL(str(shared)).mbedtls_sha1
+    digest.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+    digest.restype = ctypes.c_int
+    rng = random.Random(808)
+    for length in (*range(260), 511, 512, 513, 1024, 4096, 8193, 65536, 1_000_000):
+        data = rng.randbytes(length)
+        unaligned = ctypes.create_string_buffer(b"\0" + data)
+        output = ctypes.create_string_buffer(20)
+        assert digest(ctypes.byref(unaligned, 1), length, output) == 0
+        assert output.raw == hashlib.sha1(data).digest(), length

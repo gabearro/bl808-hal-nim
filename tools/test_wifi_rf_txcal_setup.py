@@ -6,8 +6,8 @@ import pytest
 
 from test_wifi_disconnect_tx import procedure
 from test_wifi_message_allocation import run_program
-from test_wifi_rf_power_replay import RF, array_constant
-from test_wifi_rf_txcal import txcal_source
+from test_wifi_rf_power_replay import RF
+from test_wifi_rf_txcal import txcal_gain_codec, txcal_gain_tables, txcal_row_search, txcal_source
 
 
 def setup_source(names: tuple[str, ...]) -> str:
@@ -39,6 +39,7 @@ var
             if name == "sampleRfTxcalAverage":
                 code += rf[rf.rindex("\nproc sampleRfTxcalAverage(") + 1:].split("\nproc ", 1)[0] + "\n"
             elif name == "configureRfPriTxcalGain":
+                code += txcal_gain_codec(rf)
                 code += rf[rf.index("\nproc configureRfPriTxcalGain(") + 1:].split("\nproc ", 1)[0] + "\n"
             else:
                 code += procedure(rf, name)
@@ -48,14 +49,13 @@ var
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
 def test_table_amplitudes_decode_vendor_little_endian_words(tmp_path: Path, mode: str) -> None:
     rf = RF.read_text()
-    code = setup_source(())
-    code += array_constant(rf, "RfPriTxcalParams") + array_constant(rf, "RfPriBzTxcalParams")
+    code = setup_source(()) + txcal_gain_tables(rf)
     run_program(tmp_path, mode, code + r'''
 let wlan = [0x100'u32, 0x100, 0x110, 0x170, 0x1B0, 0x190, 0x200, 0x100, 0x110,
             0x170, 0x180, 0x160, 0x1C0, 0x1D0, 0x1D0, 0x1D0, 0x1D0, 0x1D0]
 let bz = [0x100'u32, 0x150, 0x190, 0x1A0, 0x200, 0x150, 0x180, 0x1A0, 0x1B0]
-for row in 0 ..< wlan.len: doAssert RfPriTxcalParams[row][4] == wlan[row]
-for row in 0 ..< bz.len: doAssert RfPriBzTxcalParams[row][4] == bz[row]
+for row in 0 ..< wlan.len: doAssert RfPriWlanTxcalGains[row].targetAmplitude.uint32 == wlan[row]
+for row in 0 ..< bz.len: doAssert RfPriBzTxcalGains[row].targetAmplitude.uint32 == bz[row]
 doAssert RfTxcalInitialAmp == 256
 ''')
 
@@ -198,6 +198,7 @@ for vector in 0 ..< 2000:
   var params: array[7, uint32]
   var power: array[9, uint16]
   for value in params.mitems: value = randomWord()
+  params[4] = params[4] and 65535
   for value in power.mitems: value = (randomWord() and 65535).uint16
   rfTxcalOsdacCode = randomWord()
   var expected = registerStorage
@@ -211,35 +212,34 @@ for vector in 0 ..< 2000:
   put(0x48, 0xCE08FFFF'u32, ((power[0].uint32 shl 28) and 0x30000000'u32) or
       ((power[3].uint32 shl 20) and 0x1F00000) or ((params[5] shl 16) and 0x70000))
   put(0x68, 0x1DFFFFFF'u32, params[6] shl 29)
-  when compiles(configureRfPriTxcalGain(power, params)):
-    configureRfPriTxcalGain(power, params)
-  else: configureRfPriTxcalGain(cast[RfPriTxPowerTableRow](power), params)
+  configureRfPriTxcalGain(cast[RfPriTxPowerTableRow](power), rfPriTxcalGain(params))
   doAssert registerStorage == expected and events == trace, "TXCAL row gain field ownership differs"
 ''')
 
 
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
-def test_wlan_gain_wrapper_uses_live_power_rows(tmp_path: Path, mode: str) -> None:
+def test_wlan_gain_wrapper_selects_power_row(tmp_path: Path, mode: str) -> None:
     rf = RF.read_text()
-    code = setup_source(())
-    if "  RfPriTxcalPowerSetup:" in rf:
-        code += array_constant(rf, "RfPriTxcalPowerSetup")
+    code = setup_source(()) + txcal_gain_codec(rf)
     code += r'''
 var observed: tuple[a, b: uint16]
-proc configureRfPriTxcalGain(power: array[9, uint16]; params: array[7, uint32]) =
-  observed = (power[0], power[3])
-proc configureRfPriTxcalGain(power: RfPriTxPowerTableRow; params: array[7, uint32]) =
+proc configureRfPriTxcalGain(power: RfPriTxPowerTableRow; gain: RfPriTxcalGain) =
   observed = (cast[uint16](power[0]), cast[uint16](power[3]))
 '''
-    code += rf[rf.index("\nproc configureRfPriTxcalGain(txcalPowerSetupIndex:") + 1:].split("\nproc ", 1)[0] + "\n"
+    wrapper = rf[rf.index("\nproc configureRfPriTxcalGain(txcalPowerSetupIndex:") + 1:]
+    wrapper = wrapper.replace(
+        "rfPriDefaultWlanPowerRow(txcalPowerSetupIndex)",
+        "fixturePowerRows[txcalPowerSetupIndex]",
+    )
+    code += wrapper.split("\ninclude ", 1)[0] + "\n"
     run_program(tmp_path, mode, code + r'''
 for row in 0 ..< 18:
   for vector in 0 ..< 100:
     rxcalSetup()
-    for value in bl808RfTxPowerTable[row].mitems: value = cast[int16]((randomWord() and 65535).uint16)
-    configureRfPriTxcalGain(row, default(array[7, uint32]))
-    doAssert observed == (cast[uint16](bl808RfTxPowerTable[row][0]), cast[uint16](bl808RfTxPowerTable[row][3])),
-      "TXCAL gain setup must use the live WLAN power table"
+    for value in fixturePowerRows[row].mitems: value = cast[int16]((randomWord() and 65535).uint16)
+    configureRfPriTxcalGain(row, default(RfPriTxcalGain))
+    doAssert observed == (cast[uint16](fixturePowerRows[row][0]), cast[uint16](fixturePowerRows[row][3])),
+      "TXCAL gain setup must use the selected WLAN power row"
 ''')
 
 
@@ -343,9 +343,7 @@ for delay in [0, 1, 10001, 20017]:
 def test_coordinators_use_row_targets_skip_failed_rows_and_prime_successes(tmp_path: Path, mode: str, bz: bool) -> None:
     rf = RF.read_text()
     code = setup_source(()).replace("doAssert tag in [0xB1'u32, 0xB2, 0xB5]", "discard tag")
-    for name in ("RfPriTxcalParams", "RfPriBzTxcalParams", "RfPriBzTxcalPowerSetup"):
-        if "  " + name + ":" in rf:
-            code += array_constant(rf, name)
+    code += txcal_gain_tables(rf)
     code += r'''
 var
   expectedTargets: seq[uint32]
@@ -368,10 +366,9 @@ proc chooseRfTxcalMixerCs(): uint32 =
 proc chooseRfTxcalOsdacCode(): uint32 =
   phases.add(5)
   10
-proc configureRfPriTxcalGain(index: int; params: array[7, uint32]) =
+proc configureRfPriTxcalGain(index: int; gain: RfPriTxcalGain) =
   doAssert index == row
-proc configureRfPriTxcalGain(power: array[9, uint16]; params: array[7, uint32]) = discard
-proc configureRfPriTxcalGain(power: RfPriTxPowerTableRow; params: array[7, uint32]) = discard
+proc configureRfPriTxcalGain(power: RfPriTxPowerTableRow; gain: RfPriTxcalGain) = discard
 proc tuneRfTxcalSingenPower(amp: uint32; hi, lo: int32): uint32 =
   inc legacyTunes
   amp
@@ -403,7 +400,7 @@ proc storeRfPriBzTxcalRecord(index: int; p0, p1, p2, p3: int32) =
   record(p0, p1, p2, p3)
 '''
     name = "runRfPriBzTxcal" if bz else "runRfPriTxcal"
-    code += procedure(rf, name)
+    code += txcal_row_search(rf) + procedure(rf, name)
     code += f"\nconst Bz = {'true' if bz else 'false'}\nconst Rows = {9 if bz else 18}\n"
     targets = ([256, 336, 400, 416, 512, 336, 384, 416, 432] if bz else
                [256, 256, 272, 368, 432, 400, 512, 256, 272, 368, 384, 352, 448, 464, 464, 464, 464, 464])

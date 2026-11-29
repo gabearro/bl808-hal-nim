@@ -5,13 +5,13 @@ from pathlib import Path
 import pytest
 
 from test_wifi_disconnect_tx import FW, procedure
-from test_wifi_message_allocation import run_program
+from test_wifi_message_allocation import WIFI_WORD_LAYOUT, run_program
 
 
 def source() -> str:
     layout = (FW / "layout_types.nim").read_text()
     tasks = (FW / "task_handlers.nim").read_text()
-    types = "type\n"
+    types = WIFI_WORD_LAYOUT + "type\n"
     for name in ["MeTrafficIndReqPayload", "MmTimUpdatePayload"]:
         types += "  " + name + layout.split("  " + name, 1)[1].split("\n\n", 1)[0] + "\n"
     return types + r'''

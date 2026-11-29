@@ -138,8 +138,8 @@ for wlan in [true, false]:
     bl808RfBzTargetPowerRecords[3] = 9
     rfPriApplyLowPowerRuntimeDelta(9)
   else:
-    bl808RfTxPowerTableIndex[0] = -1
-    bl808RfTxPowerTableIndex[12] = 18
+    setFixturePowerIndex(0, -1)
+    setFixturePowerIndex(12, 18)
     rf_pri_input_bz_target_power(5)
   let power = expectedPower(initial, wlan, not wlan)
   let final = expectedReplay(initial, wlan, not wlan)
@@ -176,27 +176,39 @@ def test_publication_preserves_current_not_snapshotted_unowned_bits(tmp_path: Pa
 for wlan in [true, false]:
   for phase in [rfPowerFields, rfPowerCalibration]:
     for vector in 0 ..< 100:
+      setup()
       seedHardware()
-      var packed: array[43, uint32]
-      for word in packed.mitems: word = randomWord()
-      var expected = hardware.txPowerCompWords700
+      fillCalibration()
+      let scope = if wlan: rfPowerWlan else: rfPowerBz
+      let adjust = rfPriTxPowerAdjustment
+      var selection: RfPriPowerSelection
+      doAssert rfPriCapturePowerSelection(scope, adjust, selection)
+      mmioReads.setLen(0)
+      readRfPriPowerRegisters(scope)
+      let wantedReads = if wlan: 0 .. 28 else: 34 .. 42
+      doAssert mmioReads.len == wantedReads.len
+      for i in wantedReads:
+        doAssert mmioReads[i - wantedReads.a] == cast[uint](addr hardware.txPowerCompWords700[i])
+
+      # A change between the pre-reads and publication must survive in all
+      # unowned fields, including the entirely untouched domain.
+      seedHardware()
+      let initial = hardware.txPowerCompWords700
+      var expected = initial
       if phase == rfPowerFields:
-        if wlan:
-          for i in 0 ..< 3:
-            field(expected[i], 0, if i == 2: 30 else: 24, cast[int32](packed[i]))
-        else:
-          field(expected[34], 0, 24, cast[int32](packed[34]))
-      for slot in 0 ..< (if wlan: 13 else: 4):
-        let a = (if wlan: 3 else: 35) + slot * 2
-        if phase == rfPowerFields:
-          field(expected[a], 11, if wlan: 21 else: 19, cast[int32](packed[a] shr 11))
-          field(expected[a + 1], 24, 4, cast[int32](packed[a + 1] shr 24))
-        else:
-          field(expected[a], 0, 11, cast[int32](packed[a]))
-          field(expected[a + 1], 2, 22, cast[int32](packed[a + 1] shr 2))
-      rfPriPublishTxPowerTable(packed, if wlan: rfPowerWlan else: rfPowerBz, phase)
+        expected = expectedPower(initial, wlan, not wlan)
+        if wlan: rfPriPublishPowerFields(selection.wlan, true, adjust)
+        else: rfPriPublishPowerFields(selection.bluetooth, false, adjust)
+      elif wlan:
+        for slot, index in selection.wlan:
+          applyExpectedCal(expected, 3 + slot * 2, 0x68 + index.int * 8)
+        rfPriPublishCalibrations(selection.wlan, true, rfCalibDataGlobal)
+      else:
+        for slot, index in selection.bluetooth:
+          applyExpectedCal(expected, 35 + slot * 2, 0xF8 + index.int * 8)
+        rfPriPublishCalibrations(selection.bluetooth, false, rfCalibDataGlobal)
       doAssert hardware.txPowerCompWords700 == expected,
-        "publisher copied stale unowned bits instead of preserving live bits"
+        "publisher did not preserve the live unowned bits"
 ''')
 
 
@@ -209,7 +221,7 @@ for wlan in [true, false]:
     seedHardware()
     fillCalibration()
     let initial = hardware.txPowerCompWords700
-    if wlan: bl808RfTxPowerTableIndex[12] = invalid.int16
+    if wlan: setFixturePowerIndex(12, invalid.int16)
     else: bl808RfBzTargetPowerRecords[3] = invalid
     rfPriWriteTxPowerTable(if wlan: rfPowerWlan else: rfPowerBz)
     doAssert hardware.txPowerCompWords700 == initial

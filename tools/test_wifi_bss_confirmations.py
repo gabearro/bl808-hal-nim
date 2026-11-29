@@ -203,6 +203,8 @@ def source() -> str:
     code = layouts(*names)
     code += "const\n" + "".join(f"  {name}Size = sizeof({name}).uint32\n" for name in names)
     code += platform + EXTRA
+    code += (FW / "control_requests.nim").read_text()
+    code += (FW / "bss_requests.nim").read_text()
     code += (FW / "station_bss.nim").read_text()
     code += station_sm_source("smAbandon", "smStaVifRetired", record=False)
     kernel = (FW / "kernel_mac_channel.nim").read_text()

@@ -15,9 +15,7 @@ def cache_helpers() -> str:
     code = ""
     if "proc scanuResetCachedSsid(" in scan:
         code += procedure(scan, "scanuResetCachedSsid")
-    for name in ["scanuClearCachedSsid", "scanuCacheSsid"]:
-        code += procedure(scan, name)
-    return code
+    return code + procedure(scan, "scanuCacheSsid")
 
 
 def source() -> str:
@@ -44,7 +42,15 @@ proc macAddrAt(p: pointer): ptr MacAddress = cast[ptr MacAddress](p)
 var scanuCachedChannels: array[SCANU_MAX_RESULT_ENTRIES, ScanChannelEntry]
 '''
     code += cache_helpers()
-    code += procedure((FW / "scan_station_ap_me.nim").read_text(), "scanu_find_result")
+    scan = (FW / "scan_station_ap_me.nim").read_text()
+    code += procedure(scan, "scanuClearEntryCaches")
+    code += r'''
+proc clearEntryForTest(index: int) =
+  let saved = irqSave()
+  scanuClearEntryCaches(index)
+  irqRestore(saved)
+'''
+    code += procedure(scan, "scanu_find_result")
     return code
 
 
@@ -55,7 +61,7 @@ for clearFirst in [false, true]:
   setup()
   let entry = addr scanu_env.entries[0]
   let snapshot = scanuCaptureResult(entry)
-  if clearFirst: scanuClearCachedSsid(entry)
+  if clearFirst: clearEntryForTest(0)
   scanuCacheSsid(entry, addr query)
   doAssert not scanuResultCurrent(snapshot), "same-valued republication reused identity"
   doAssert scanuResultCurrent(scanuCaptureResult(entry))
@@ -139,7 +145,7 @@ for incoming in [false, true]:
   scanuCachedSsids[0].generation = high(uint32)
   let old = scanuCaptureResult(entry)
   let other = scanuCaptureResult(addr scanu_env.entries[1])
-  scanuClearCachedSsid(entry)
+  clearEntryForTest(0)
   doAssert scanuCachedSsids[0].generation == 0
   doAssert scanuCachedSsids[0].valid == 0 and scanuCachedSsids[0].length == 0
   for value in scanuCachedSsids[0].ssidBytes: doAssert value == 0
@@ -149,7 +155,6 @@ for incoming in [false, true]:
   doAssert scanuResultCurrent(scanuCaptureResult(entry))
   doAssert scanuResultCurrent(other)
   doAssert interruptsEnabled == incoming
-  scanuClearCachedSsid(nil)
   var external = ScanuResultEntry(valid: 1)
   scanuCacheSsid(addr external, addr query)
   doAssert scanuCachedSsids[0].generation == 1
@@ -209,7 +214,7 @@ def test_generation_stays_outside_vendor_entry_layout() -> None:
     vendor_entry = layout.split("ScanuResultEntry* = object", 1)[1].split("ScanuCachedSsid*", 1)[0]
     assert "generation" not in vendor_entry
     assert "generation: uint32" in layout.split("ScanuCachedSsid* = object", 1)[1].split("ScanuEnvObj*", 1)[0]
-    assert "scanuResetCachedSsid" in procedure(scan, "scanu_find_result")
-    assert "scanuResetCachedSsid" in procedure(scan, "scanuClearCachedSsid")
+    assert "scanuClearEntryCaches" in procedure(scan, "scanu_find_result")
+    assert "scanuResetCachedSsid" in procedure(scan, "scanuClearEntryCaches")
     assert "scanuResetCachedSsid" in procedure(scan, "scanuCacheSsid")
     assert "scanuResetCachedSsid" not in procedure(scan, "scanuDetachRawScanFrames")

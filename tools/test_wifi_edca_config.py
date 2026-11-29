@@ -34,7 +34,7 @@ var
 proc irqSave(): uint32 = 0
 proc irqRestore(saved: uint32) = discard
 proc mmEdcaRefreshCurrent(): bool = false
-proc mmProgramEdca(vif: ptr Vif) = doAssert false
+proc mmProgramEdca(vif: ptr Vif; vifType: uint8) = doAssert false
 proc mmEdcaOwner(): ptr Vif =
   if vifs[ownerIndex].state != 0: addr vifs[ownerIndex] else: nil
 proc vifEntryAddr(index: uint8): uint =
@@ -111,7 +111,7 @@ proc applyEdca(param: pointer): cint =
   let hdr = addr header
   if hdr.paramLen < MmSetEdcaReqPayloadSize: return 0
   let edcaRefresh = false
-  var cfmBasicId: uint16
+  var sendBasicCfm: bool
 '''
     run_program(tmp_path, mode, layouts("MmSetEdcaReqPayload") + PLATFORM + wrapper + body
-                + "\n  cfmBasicId.cint\n" + CHECKS)
+                + "\n  (if sendBasicCfm: 23 else: 0).cint\n" + CHECKS)

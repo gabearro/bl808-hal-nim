@@ -8,7 +8,8 @@ from test_wifi_auth_frames import layouts
 from test_wifi_disconnect_tx import FW, procedure, scanu_request_current
 from test_wifi_message_allocation import run_program
 from test_wifi_scan_result_updates import source as result_source
-from test_wifi_scan_rx_admission import PLATFORM
+from test_wifi_scan_rx_admission import (PLATFORM, scan_frame_ies_type, scanu_admission_support,
+                                         scanu_prepare_frame, scanu_receive_prefix)
 
 
 def source() -> str:
@@ -21,24 +22,33 @@ var
   errors: int
   extractedRates: array[13, uint8]
 proc rateSetAt(p: pointer): ptr RateSetView = cast[ptr RateSetView](p)
+proc c_memcpy(dst, src: pointer; count: csize_t): pointer {.importc: "memcpy", header: "<string.h>".}
 proc assert_err(a, b: cstring; line: cint) =
   doAssert line == 897
   inc errors
 '''
-    code += procedure(mac, "mac_ie_find")
-    for name in ["readLegacyRateIe", "scanuRxFrameValid", "scanuFrameMatchesBssid",
+    code += scan_frame_ies_type(scan) + procedure(mac, "mac_ie_find")
+    for name in ["readLegacyRateIe", "scanuReadFrameIes", "scanuFrameMatchesBssid",
                  "me_extract_rate_set"]:
         code += procedure(scan, name)
     code += scanu_request_current()
+    code += scanu_admission_support(scan)
     code += "\nwhen not declared(scanEarlyEndRequest):\n  proc scanEarlyEndRequest() = ke_msg_send_basic(0x4C, 1, 2)\n"
     code += "\nwhen not declared(scanStopAfterDwell):\n  proc scanStopAfterDwell() =\n    when declared(scan_env): scan_env.abortFlag = 1\n"
-    code += procedure(scan, "scanu_frame_handler").split("  # Security info\n", 1)[0]
+    code += scanu_prepare_frame(scan, prefix_only=True) + scanu_receive_prefix(scan)
+    directed = procedure(scan, "scanuConfigureDirected")
+    publish = directed.index("    let rates = rateSetAt(basicRatesOut)")
+    owner_check = directed.index("    requireFrameOwner()", publish)
     code += r'''
   if bfOn != 0:
-    me_extract_rate_set(ieStart, ieLen, addr extractedRates[0])
+    let basicRatesOut = addr extractedRates[0]
+    var reference = extractedRates
+    me_extract_rate_set(ieStart, ieLen, addr reference[0])
+''' + directed[publish:owner_check] + r'''
+    doAssert extractedRates == reference
   ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
 '''
-    code += procedure(tasks, "rxu_mgt_ind_handler_scanu")
+    code += procedure(scan, "scanu_frame_handler") + procedure(tasks, "rxu_mgt_ind_handler_scanu")
     return code + r'''
 proc rateIe(id: uint8; count: int): seq[uint8] =
   if count < 0: return
@@ -49,7 +59,7 @@ proc prepare(ies: openArray[uint8]; join = true) =
   scanu_env.bssidFilterEnabled = join.uint8
   request.flags = 0x100
   errors = 0
-  extractedRates = default(typeof(extractedRates))
+  for value in extractedRates.mitems: value = 0xDD
 proc finish() =
   dealloc(allocation)
   allocation = nil
@@ -86,8 +96,8 @@ for fc in [0x50'u16, 0x80'u16]:
 def test_discovery_publishes_channel_nine_result(tmp_path: Path, mode: str) -> None:
     scan = (FW / "scan_station_ap_me.nim").read_text()
     code = result_source()
-    code = code.replace(procedure(code, "scanuRxFrameValid"), "")
-    prefix, entry, body = code.partition("proc scanu_frame_handler*")
+    code = code.replace(procedure(code, "scanuReadFrameIes"), "")
+    prefix, entry, body = code.partition("proc scanuReceiveFrame")
     assert entry
     validator = layouts("RxuMgtIndMsgView") + r'''
 const IE_ID_HT_CAP = 45'u8
@@ -96,7 +106,7 @@ const WPA_OUI = [0'u8, 0x50, 0xF2, 1]
 '''
     for name in ["macIePayload", "rxuMgtIndMsgAt"]:
         validator += procedure(PLATFORM, name)
-    for name in ["readLegacyRateIe", "scanuRxFrameValid"]:
+    for name in ["readLegacyRateIe", "scanuReadFrameIes"]:
         validator += procedure(scan, name)
     run_program(tmp_path, mode, prefix + validator + entry + body + r'''
 for fc in [0x50'u8, 0x80'u8]:
@@ -150,7 +160,7 @@ for reverse in [false, true]:
   let extended = rateIe(50, 5)
   prepare(if reverse: extended & supported else: supported & extended)
   doAssert rxu_mgt_ind_handler_scanu(allocation) == KeMsgConsumed
-  doAssert errors == 0 and parses == 0 and lookups == 0
+  doAssert errors == 0 and lookups == 0
   doAssert notifications == 0 and forwards == 0
   finish()
 ''')
@@ -170,7 +180,7 @@ for supportedCount in [-1, 0, 8, 12, 13]:
       let status = rxu_mgt_ind_handler_scanu(allocation)
       doAssert status == (if accepted: KeMsgNoFree else: KeMsgConsumed)
       doAssert errors == 0
-      doAssert parses == accepted.int and lookups == accepted.int
+      doAssert lookups == accepted.int
       doAssert notifications == accepted.int and forwards == accepted.int
       if accepted:
         doAssert extractedRates[0].int == (if supportedCount < 0: 0 else: total)
@@ -195,7 +205,7 @@ for ies in [extraSupported & supported & extended,
             supported & extraExtended & extended]:
   prepare(ies)
   doAssert rxu_mgt_ind_handler_scanu(allocation) == KeMsgConsumed
-  doAssert errors == 0 and parses == 0 and lookups == 0
+  doAssert errors == 0 and lookups == 0
   finish()
 ''')
 
@@ -205,7 +215,7 @@ def test_direct_scan_handler_also_rejects_rate_overflow(tmp_path: Path, mode: st
     run_program(tmp_path, mode, source() + r'''
 prepare(rateIe(1, 8) & rateIe(50, 5))
 scanu_frame_handler(allocation, allocated)
-doAssert errors == 0 and parses == 0 and lookups == 0
+doAssert errors == 0 and lookups == 0
 doAssert notifications == 0 and forwards == 0
 finish()
 ''')

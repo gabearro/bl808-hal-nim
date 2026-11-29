@@ -1,11 +1,10 @@
 """Execute security-table deletion and address search with modeled MMIO."""
 
 from pathlib import Path
-import re
 
 import pytest
 
-from test_wifi_station_keys import FW, harness, proc_body, run_nim
+from test_wifi_station_keys import FW, harness, key_transaction_source, proc_body, run_nim
 
 
 PLATFORM = r"""
@@ -260,8 +259,9 @@ def test_security_transactions(tmp_path: Path, mode: str, mutation: str | None) 
     names = ["mmDeleteSecurityKey", "mm_sec_machwkey_del", "mmDeleteSecurityAddress",
              "mm_sec_machwaddr_del", "hal_machw_search_addr"]
     parts = {name: proc_body(source, name) for name in names}
-    before = dict(parts)
     key, address, search = names[0], names[2], names[4]
+    parts[key] = key_transaction_source(source, key)
+    before = dict(parts)
     if mutation == "irq":
         for name in [key, address, search]:
             parts[name] = parts[name].replace("  let saved = irqSave()\n  defer: irqRestore(saved)\n", "")
@@ -287,9 +287,9 @@ def test_security_transactions(tmp_path: Path, mode: str, mutation: str | None) 
     elif mutation == "port_gate":
         parts[key] = parts[key].replace("station.controlPortState = 1", "discard")
     elif mutation == "epoch":
-        parts[key] = parts[key].replace("rxVifEpochs[vifIdx] == vifEpoch", "true")
+        parts[key] = parts[key].replace("rxVifEpochs[vifIdx] != vifEpoch", "false")
     elif mutation == "mac":
-        parts[key] = parts[key].replace("staMacWords(staInfoForIdx(staIdx)) == mac", "true")
+        parts[key] = parts[key].replace("live.lo == mac.lo and live.hi == mac.hi", "true")
     elif mutation == "snapshot":
         capture = "  let macLow = addrView.lowLe\n  let macHigh = addrView.highLe\n"
         parts[search] = parts[search].replace(capture, "")
@@ -300,8 +300,5 @@ def test_security_transactions(tmp_path: Path, mode: str, mutation: str | None) 
     layout = (FW / "layout_types.nim").read_text()
     mac_helpers = proc_body(layout, "lowLe") + proc_body(layout, "highLe")
     sta = proc_body((FW / "sta_management.nim").read_text(), "sta_mgmt_del_key")
-    # proc_body also includes intervening type blocks; the wrappers' readback
-    # type is harmless, but do not bring in unrelated layout templates.
-    mac_helpers = re.sub(r"\ntemplate tdEntryAt.*", "", mac_helpers, flags=re.S)
     run_nim(tmp_path, harness(PLATFORM, mac_helpers, sta, *parts.values()) + CHECKS,
             mode, mutation)

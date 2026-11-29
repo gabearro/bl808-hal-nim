@@ -55,7 +55,7 @@ proc rxuProtectedKey(env: ptr RxuCntrlEnvView; index: uint8;
     generic = re.search(r"^proc rxSecurityHeaderAt\[T\].*?(?=^proc )", layout, re.M | re.S)
     assert generic is not None
     helpers += generic[0] + real
-    handler = procedure(code, "rxu_cntrl_frame_handle")
+    handler = procedure(code, "rxuDispatchMpdu")
     assert code.count(handler) == 1
     return code.replace(handler, helpers + handler, 1) + procedure(CHECKS, "setup")
 
@@ -160,8 +160,8 @@ proc checkHistory(fc: uint16; tid, keyId: uint8; material: array[8, uint8];
           for i in 0 ..< eapolBytes.len: doAssert eapolBytes[i] == msdu[8 + i].uint8
         else:
           doAssert result == 1 and transferred == 1 and prepared == 1 and eapolCalls == 0
-          let snap = cast[ptr LlcSnapHeaderView](addr beforeBytes[rxMacHeaderLen(fc).int + 8])
-          let ethernetII = rxSnapIsRfc1042(snap) or rxSnapIsBridgeTunnel(snap)
+          let ethernetII = msdu.len >= 8 and msdu[0..4] == "\xAA\xAA\x03\x00\x00" and
+            msdu[5] in ['\x00', '\xF8']
           let headerLen = rxMacHeaderLen(fc).int + 8
           let strip = headerLen - (if ethernetII: 6 else: 14)
           doAssert sw.bufferOffset == strip.uint32

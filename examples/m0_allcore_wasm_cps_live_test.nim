@@ -1,5 +1,8 @@
 ## Live all-core WASM+CPS concurrency smoke.
 
+when defined(bl808AllcoreWasmHttp):
+  {.define: bl808WifiPacketSnapshots.}
+
 import bl808/startup
 import bl808/core, bl808/mmio
 import bl808/glb, bl808/gpio, bl808/uart

@@ -131,6 +131,7 @@ type
     activeList, freeList: CoList
     staCount, apCount: uint8
   VifMgmtEnvView = Env
+  VifChannelView = Vif
 const VIF_ENTRY_SIZE = sizeof(Vif)
 var
   vifs: array[2, Vif]
@@ -260,7 +261,8 @@ proc mm_timer_clear(p: pointer) =
   inc clearedTimers
   co_list_extract(addr timerQueue, cast[ptr CoListHdr](p))
 '''
-    for name in ["vif_mgmt_entry_init", "vif_mgmt_init", "vif_mgmt_register", "vif_mgmt_unregister"]:
+    for name in ["vif_mgmt_entry_init", "vifReturnFree", "vif_mgmt_init",
+                 "vifDetachedCurrent", "vif_mgmt_register", "vif_mgmt_unregister"]:
         code += procedure(vif, name)
     code += r'''
 for removed in 0'u8 .. 1:

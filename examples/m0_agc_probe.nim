@@ -1,5 +1,7 @@
 ## RAM-loaded AGC bringup probe. It leaves the AGC program unmodified.
 
+{.define: bl808WifiMutableAgc.}
+
 import bl808/startup, bl808/core
 import bl808/glb, bl808/gpio, bl808/uart
 import bl808/mmio

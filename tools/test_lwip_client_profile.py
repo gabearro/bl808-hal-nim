@@ -426,9 +426,11 @@ def test_m0_client_image_links(tmp_path: Path) -> None:
     client = link("client", "-d:bl808WifiRealLwipDns", "--passC:-DTCP_WND=16384",
                   "--passC:-DTCP_SND_BUF=5840")
     assert client.startswith("linked"), client
-    for symbol in ("dns_gethostbyname", "dns_setserver", "dns_tmr", "tcp_connect",
+    for symbol in ("dns_gethostbyname", "dns_setserver", "tcp_connect",
                    "bl808_lwip_client_probe"):
         assert re.search(rf" T {symbol}$", client, re.MULTILINE), symbol
+    # The timer table still takes its address when LTO makes it local.
+    assert re.search(r" [tT] dns_tmr$", client, re.MULTILINE)
 
     # Without the define the resolver is not in the image, and asking for it
     # is a Nim error at the call, not a link failure.

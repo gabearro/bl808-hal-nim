@@ -40,6 +40,7 @@ def source() -> str:
 const
   KeMsgTailSlack = 4'u32
   TASK_ME = 3'u8
+  TASK_APM = 5'u8
   SmSettingBssState = 4'u16
   ME_SET_PS_DISABLE_REQ = 0xC0F'u16
   ME_SET_ACTIVE_REQ = 0xC0D'u16
@@ -69,6 +70,7 @@ type CoListHdr = KeMsgHdr
 '''
     station = (FW / "station_sm.nim").read_text()
     code += procedure(station, "smSendReserved") + procedure(station, "smTakeReply")
+    code += (FW / "control_requests.nim").read_text() + (FW / "bss_requests.nim").read_text()
     code += "{.pragma: wifiCtrl.}\n" + (FW / "station_bss.nim").read_text()
     scan = (FW / "scan_station_ap_me.nim").read_text()
     code += procedure(scan, "sm_send_next_bss_param") + procedure(scan, "sm_set_bss_param")

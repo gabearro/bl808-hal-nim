@@ -75,6 +75,7 @@ proc mfpIgnoreRxMgmtFrame(desc, param, frameBodyPtr: pointer,
     let nextIpn = receivedIpn + 1'u64
     let replay = addr bipKey.replayCounters[0]
     var keyRevision, keyClock: uint64
+    var keySnapshot: array[16, uint8]
     block:
       let saved = irqSave()
       defer: irqRestore(saved)
@@ -88,13 +89,11 @@ proc mfpIgnoreRxMgmtFrame(desc, param, frameBodyPtr: pointer,
       let storedNext = replay.pnLow.uint64 or (replay.pnHigh.uint64 shl 32)
       if nextIpn <= storedNext:
         reject()
+      keySnapshot = bipKey.keyMaterial
     let expectedMic = mmie.mic
     var actualMic: uint64
-    if rx == nil:
-      actualMic = mfp_compute_bip(cast[pointer](bipKey), frameBodyPtr,
-                                  frameTotalLen.uint32, bodyOff.uint32)
-    elif not mfpComputeRxBip(cast[pointer](bipKey), frameBodyPtr,
-        frameTotalLen.uint32, bodyOff.uint32, rx, actualMic):
+    if not mfpComputeBip(addr keySnapshot[0], frameBodyPtr,
+        frameTotalLen.uint32, bodyOff.uint32, actualMic, rx):
       reject()
     var difference = 0'u8
     for i in 0 ..< 8:
@@ -173,7 +172,7 @@ proc mfp_add_mgmt_mic*(frameDesc: pointer, frame: pointer, frameLen: uint32): ui
   let staIdx = desc.staInfoIdx
   let mmie = mmieAt(ieCursorAfter(frame, frameLen.uint))
   var secCtx: pointer
-  var keySnapshot: VifKeySlotView
+  var keySnapshot: array[16, uint8]
   var keyId: uint16
   var keyIndex = -1
   var keyRevision, keyClock: uint64
@@ -212,7 +211,7 @@ proc mfp_add_mgmt_mic*(frameDesc: pointer, frame: pointer, frameLen: uint32): ui
     nextPn = currentPn + 1'u64
     sec.pnLow = (nextPn and 0xFFFFFFFF'u64).uint32
     sec.pnHigh = (nextPn shr 32).uint32
-    keySnapshot.keyMaterial = sec.keyMaterial
+    keySnapshot = sec.keyMaterial
     keyRevision = rxKeyLastChanged[keyIndex]
     keyClock = rxKeyRevision
     mmie.ie.id = 76
@@ -221,7 +220,9 @@ proc mfp_add_mgmt_mic*(frameDesc: pointer, frame: pointer, frameLen: uint32): ui
     for ipnByteIndex in 0 ..< 6:
       mmie.ipn[ipnByteIndex] = ((nextPn shr (ipnByteIndex * 8)) and 255).uint8
     mmie.mic = default(typeof(mmie.mic))
-  let mic = mfp_compute_bip(addr keySnapshot, frame, frameLen + 18, 24)
+  var mic: uint64
+  if not mfpComputeBip(addr keySnapshot[0], frame, frameLen + 18, 24, mic):
+    return 0
   block:
     let saved = irqSave()
     {.emit: "__asm__ volatile(\"\" ::: \"memory\");".}
@@ -345,104 +346,113 @@ proc aes128_expand_key*(key: pointer; roundKeys: pointer) {.exportc, cdecl.} =
         rk[previousRoundKeyWordByteOffset.int + wordByteIndex] xor
           scheduleWord[wordByteIndex]
 
-type AesCmacContext = object
-  roundKeys: array[176, uint8]
-  subkey, state, pending: array[16, uint8]
-  pendingLen: int
+when MbedTlsDmaAes:
+  type AesCmacContext = WifiCmacContext
+else:
+  type AesCmacContext = object
+    roundKeys: array[176, uint8]
+    subkey, state, pending: array[16, uint8]
+    pendingLen: int
 
-proc aesCmacInit(ctx: var AesCmacContext; key: pointer) =
-  ctx = default(AesCmacContext)
-  aes128_expand_key(key, addr ctx.roundKeys[0])
-  aes_encrypt_block(addr ctx.roundKeys[0], addr ctx.subkey[0])
-  aes_cmac_shift_sub_key(addr ctx.subkey[0])
-
-proc aesCmacUpdate(ctx: var AesCmacContext; data: pointer; length: uint32) =
-  let bytes = cast[ptr UncheckedArray[uint8]](data)
-  var offset = 0'u32
-  while offset < length:
-    # A full pending block may be the final block, so encrypt it only when
-    # another input byte arrives, even across separate update calls.
-    if ctx.pendingLen == 16:
-      for i in 0 ..< 16:
-        ctx.state[i] = ctx.state[i] xor ctx.pending[i]
-      aes_encrypt_block(addr ctx.roundKeys[0], addr ctx.state[0])
-      ctx.pendingLen = 0
-    let count = min((16 - ctx.pendingLen).uint32, length - offset).int
-    for i in 0 ..< count:
-      ctx.pending[ctx.pendingLen + i] = bytes[offset + i.uint32]
-    ctx.pendingLen += count
-    offset += count.uint32
-
-proc aesCmacFinish(ctx: var AesCmacContext; mac: pointer) =
-  if ctx.pendingLen != 16:
+proc aesCmacInit(ctx: var AesCmacContext; key: pointer): bool =
+  when MbedTlsDmaAes:
+    wifiCmacStart(ctx, key, 128) == 0
+  else:
+    ctx = default(AesCmacContext)
+    aes128_expand_key(key, addr ctx.roundKeys[0])
+    aes_encrypt_block(addr ctx.roundKeys[0], addr ctx.subkey[0])
     aes_cmac_shift_sub_key(addr ctx.subkey[0])
-  for i in 0 ..< 16:
-    let finalByte =
-      if i < ctx.pendingLen: ctx.pending[i]
-      elif i == ctx.pendingLen: 0x80'u8
-      else: 0'u8
-    ctx.state[i] = ctx.state[i] xor finalByte xor ctx.subkey[i]
-  aes_encrypt_block(addr ctx.roundKeys[0], addr ctx.state[0])
-  discard c_memcpy(mac, addr ctx.state[0], 16.csize_t)
+    true
 
-proc mfp_compute_bip*(key: pointer, frame: pointer, frameLen: uint32,
-    headerLen: uint32): uint64 {.exportc, cdecl.} =
+proc aesCmacUpdate(ctx: var AesCmacContext; data: pointer; length: uint32): bool =
+  when MbedTlsDmaAes:
+    wifiCmacUpdate(ctx, data, length.csize_t) == 0
+  else:
+    let bytes = cast[ptr UncheckedArray[uint8]](data)
+    var offset = 0'u32
+    while offset < length:
+      if ctx.pendingLen == 16:
+        for i in 0 ..< 16:
+          ctx.state[i] = ctx.state[i] xor ctx.pending[i]
+        aes_encrypt_block(addr ctx.roundKeys[0], addr ctx.state[0])
+        ctx.pendingLen = 0
+      let count = min((16 - ctx.pendingLen).uint32, length - offset).int
+      for i in 0 ..< count:
+        ctx.pending[ctx.pendingLen + i] = bytes[offset + i.uint32]
+      ctx.pendingLen += count
+      offset += count.uint32
+    true
+
+proc aesCmacFinish(ctx: var AesCmacContext; mac: pointer): bool =
+  when MbedTlsDmaAes:
+    wifiCmacFinish(ctx, mac) == 0
+  else:
+    if ctx.pendingLen != 16:
+      aes_cmac_shift_sub_key(addr ctx.subkey[0])
+    for i in 0 ..< 16:
+      let finalByte =
+        if i < ctx.pendingLen: ctx.pending[i]
+        elif i == ctx.pendingLen: 0x80'u8
+        else: 0'u8
+      ctx.state[i] = ctx.state[i] xor finalByte xor ctx.subkey[i]
+    aes_encrypt_block(addr ctx.roundKeys[0], addr ctx.state[0])
+    discard c_memcpy(mac, addr ctx.state[0], 16.csize_t)
+    true
+
+proc aesCmacFree(ctx: var AesCmacContext) =
+  when MbedTlsDmaAes:
+    wifiCmacFree(ctx)
+
+proc mfpComputeBip(key, frame: pointer; frameLen, headerLen: uint32;
+    mic: var uint64; rx: ptr RxSwDescView = nil): bool =
   ## BIP-CMAC-128: masked FC || A1 || A2 || A3 || body, with MIC zeroed.
   if key == nil or frame == nil or headerLen < 24 or headerLen > frameLen or
       frameLen - headerLen < 18:
-    return 0
-  let bytes = cast[ptr UncheckedArray[uint8]](frame)
-  let slot = cast[ptr VifKeySlotView](key)
-  var aad: array[20, uint8]
-  aad[0] = bytes[0]
-  aad[1] = bytes[1] and 0xC7'u8
-  for i in 0 ..< 18:
-    aad[i + 2] = bytes[i + 4]
-  var ctx: AesCmacContext
-  aesCmacInit(ctx, addr slot.keyMaterial[0])
-  aesCmacUpdate(ctx, addr aad[0], aad.len.uint32)
-  aesCmacUpdate(ctx, addr bytes[headerLen], frameLen - headerLen - 8)
-  var zeroMic: array[8, uint8]
-  aesCmacUpdate(ctx, addr zeroMic[0], zeroMic.len.uint32)
-  var mac: array[16, uint8]
-  aesCmacFinish(ctx, addr mac[0])
-  for i in 0 ..< 8:
-    result = result or (mac[i].uint64 shl (8 * i))
-
-proc mfpComputeRxBip(key, frame: pointer; frameLen, headerLen: uint32;
-    rx: ptr RxSwDescView; mic: var uint64): bool =
-  if key == nil or frame == nil or rx == nil or headerLen < 24 or headerLen > frameLen or
-      frameLen - headerLen < 18:
     return false
-  var header: array[22, uint8]
-  if not rxuCopyFrameBytes(rx, 0, header.len.uint32, addr header[0]):
-    return false
-  var aad: array[20, uint8]
-  aad[0] = header[0]
-  aad[1] = header[1] and 0xC7'u8
-  for i in 0 ..< 18:
-    aad[i + 2] = header[i + 4]
-  var ctx: AesCmacContext
-  aesCmacInit(ctx, addr cast[ptr VifKeySlotView](key).keyMaterial[0])
-  aesCmacUpdate(ctx, addr aad[0], aad.len.uint32)
+  const BipAadLen = 20
   var chunk: array[64, uint8]
-  var offset = headerLen
-  let bodyEnd = frameLen - 8
-  while offset < bodyEnd:
-    let count = min(chunk.len.uint32, bodyEnd - offset)
-    if not rxuCopyFrameBytes(rx, offset, count, addr chunk[0]):
+  var bytes = cast[ptr UncheckedArray[uint8]](frame)
+  if rx != nil:
+    if not rxuCopyFrameBytes(rx, 0, (BipAadLen + 2).uint32, addr chunk[0]):
       return false
-    aesCmacUpdate(ctx, addr chunk[0], count)
-    offset += count
-  # Mask the MIC in local state; never write into the received frame.
+    bytes = cast[ptr UncheckedArray[uint8]](addr chunk[0])
+  chunk[0] = bytes[0]
+  chunk[1] = bytes[1] and 0xC7'u8
+  # The source starts two bytes above the destination, so ascending writes
+  # also work when the fragmented RX header was copied into this same buffer.
+  for i in 0 ..< BipAadLen - 2:
+    chunk[i + 2] = bytes[i + 4]
+  var ctx: AesCmacContext
+  defer: aesCmacFree(ctx)
+  if not aesCmacInit(ctx, key) or not aesCmacUpdate(ctx, addr chunk[0], BipAadLen.uint32):
+    return false
+  let bodyEnd = frameLen - 8
+  if rx == nil:
+    let body = ieCursorAfter(frame, headerLen.uint)
+    if not aesCmacUpdate(ctx, body, bodyEnd - headerLen): return false
+  else:
+    var offset = headerLen
+    while offset < bodyEnd:
+      let count = min(chunk.len.uint32, bodyEnd - offset)
+      if not rxuCopyFrameBytes(rx, offset, count, addr chunk[0]) or
+          not aesCmacUpdate(ctx, addr chunk[0], count):
+        return false
+      offset += count
   var zeroMic: array[8, uint8]
-  aesCmacUpdate(ctx, addr zeroMic[0], zeroMic.len.uint32)
   var mac: array[16, uint8]
-  aesCmacFinish(ctx, addr mac[0])
+  if not aesCmacUpdate(ctx, addr zeroMic[0], zeroMic.len.uint32) or
+      not aesCmacFinish(ctx, addr mac[0]):
+    return false
   mic = 0
   for i in 0 ..< 8:
     mic = mic or (mac[i].uint64 shl (8 * i))
   true
+
+proc mfp_compute_bip*(key: pointer, frame: pointer, frameLen: uint32,
+    headerLen: uint32): uint64 {.exportc, cdecl.} =
+  if key != nil:
+    let slot = cast[ptr VifKeySlotView](key)
+    discard mfpComputeBip(addr slot.keyMaterial[0], frame, frameLen, headerLen, result)
 
 proc aes128_encrypt_copy(roundKeys: pointer; input: ptr array[16, uint8];
                          output: ptr array[16, uint8]) {.inline.} =
@@ -626,11 +636,13 @@ proc hsu_init*() {.exportc, cdecl.} =
   discard c_memset(addr hsuMichaelCtx[0], 0, hsuMichaelCtx.len.csize_t)
 
 proc hsu_aes_cmac*(key: pointer, msg: pointer, msgLen: uint32, mac: pointer) {.exportc, cdecl.} =
-  ## One-shot wrapper over the same streaming core used by BIP.
+  ## Compatibility entry point. BIP uses the checked streaming interface.
+  if key == nil or mac == nil or (msg == nil and msgLen != 0): return
   var ctx: AesCmacContext
-  aesCmacInit(ctx, key)
-  aesCmacUpdate(ctx, msg, msgLen)
-  aesCmacFinish(ctx, mac)
+  defer: aesCmacFree(ctx)
+  if not aesCmacInit(ctx, key) or not aesCmacUpdate(ctx, msg, msgLen):
+    return
+  discard aesCmacFinish(ctx, mac)
 
 proc hsu_michael_init*(key: pointer) {.exportc, cdecl.} =
   ## Initialize the HSU Michael MIC streaming context with an 8-byte key.

@@ -20,6 +20,7 @@ const
   WramSize = 160 * 1024
   TzcSecWramR0 = 0x20005188'u
   TzcSecWramAddrMask = 0x20005184'u
+  TzcSecWramCtrl = 0x20005180'u
   SecOwnerGroup0 = 1'u32
   SecOwnerGroup1 = 2'u32
   SecOwnerFree = 3'u32
@@ -36,6 +37,12 @@ proc dmaStart(): uint = dmaPage
 proc dmaEnd(): uint = dmaPage + 1024
 proc regRead(address: uint): uint32 =
   if address == TzcSecWramAddrMask: addrMask
+  elif address == TzcSecWramCtrl:
+    var control: uint32
+    for index in 0 .. 2:
+      control = control or (groups[index] shl (4 * index))
+      if enables[index]: control = control or (1'u32 shl (16 + index))
+    control
   else: regs[((address - TzcSecWramR0) div 4).int]
 proc tzcWindowRegionEnabled(window: TzcWindow; index: int): bool = enables[index]
 proc tzcWindowRegionGroupField(window: TzcWindow; index: int): uint32 = groups[index]

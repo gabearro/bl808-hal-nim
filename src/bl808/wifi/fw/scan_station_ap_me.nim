@@ -171,10 +171,9 @@ proc scan_probe_req_tx*(): uint8 {.exportc, cdecl.} =
   let bssid = scanReq.bssid
   let localMac = scanReq.localMac
   let ieBytes = scan_probe_req_ie.ieData
-  # Pool recovery inside txl_frame_get completes queued frames and runs
-  # their callbacks. None of them ends or aborts the dwell (they run no
-  # TASK_SCAN code), so the dwell is not re-checked; the frame is built from
-  # the copies above.
+  # Pool recovery inside txl_frame_get can run queued-frame callbacks.
+  # Build from these captured bytes so a reentrant callback cannot change
+  # this probe's contents between allocation and frame construction.
   let frame = txl_frame_get(totalLen)
   if frame == nil:
     return 1
@@ -450,7 +449,7 @@ proc finishAdvancedScanuScanBand*(): bool {.inline.} =
       let logFunc = getLogFunc(204)
       if logFunc != nil:
         cast[proc(level: uint32; tag, file: cstring; line: cint;
-                  format: cstring) {.cdecl, varargs.}](logFunc)(
+                  format: cstring) {.cdecl, varargs, raises: [].}](logFunc)(
           2, nil, "scanu.c", 1163, "rescan:%s %d \r\n", "scanu_scan_next", 1163.cint)
       scanu_env.resultState = 1
       scanu_env.scanBand = 0
@@ -599,6 +598,12 @@ proc scanuResetCachedSsid(cached: ptr ScanuCachedSsid) {.inline.} =
   let nextGeneration = cached.generation + 1'u32
   cached[] = ScanuCachedSsid(generation: nextGeneration)
 
+proc scanuClearEntryCaches(index: int) {.noinline.} =
+  # Callers hold the IRQ guard and already know the scan slot index.
+  scanuResetCachedSsid(addr scanuCachedSsids[index])
+  discard c_memset(addr scanuCachedChannels[index], 0,
+                   sizeof(ScanChannelEntry).csize_t)
+
 proc scanu_find_result*(bssid: pointer, allocIfMissing: uint8 = 0): pointer {.exportc, cdecl.} =
   ## Find scan result by BSSID (112b in blob). Unrolled 6-byte MAC compare.
   ## Scan existing entries before reserving a free slot so one BSSID does not
@@ -627,26 +632,23 @@ proc scanu_find_result*(bssid: pointer, allocIfMissing: uint8 = 0): pointer {.ex
         return scanResultEntry
   if allocIfMissing != 0 and firstFree != nil:
     discard c_memset(firstFree, 0, sizeof(ScanuResultEntry).csize_t)
-    scanuResetCachedSsid(addr scanuCachedSsids[firstFreeIndex])
-    discard c_memset(addr scanuCachedChannels[firstFreeIndex], 0,
-                     sizeof(ScanChannelEntry).csize_t)
+    scanuClearEntryCaches(firstFreeIndex)
     firstFree.rssi = -128'i8
     return firstFree
   return nil
 
+proc scanuResultSlotIndex(entry: ptr ScanuResultEntry): uint32 {.noinline.} =
+  const stride = sizeof(ScanuResultEntry).uint
+  let offset = cast[uint](entry) - cast[uint](addr scanu_env.entries[0])
+  if offset >= sizeof(scanu_env.entries).uint or offset mod stride != 0:
+    return high(uint32)
+  (offset div stride).uint32
+
 proc scanuCachedSsidFor(scanResultEntry: ptr ScanuResultEntry):
     ptr ScanuCachedSsid {.inline.} =
-  for ssidCacheSlotIndex in 0 ..< SCANU_MAX_RESULT_ENTRIES:
-    if (addr scanu_env.entries[ssidCacheSlotIndex]) == scanResultEntry:
-      return addr scanuCachedSsids[ssidCacheSlotIndex]
-  return nil
-
-proc scanuClearCachedSsid(scanResultEntry: ptr ScanuResultEntry) {.inline.} =
-  let saved = irqSave()
-  defer: irqRestore(saved)
-  let cached = scanuCachedSsidFor(scanResultEntry)
-  if cached != nil:
-    scanuResetCachedSsid(cached)
+  let index = scanuResultSlotIndex(scanResultEntry)
+  if index < SCANU_MAX_RESULT_ENTRIES.uint32:
+    return addr scanuCachedSsids[index]
 
 proc scanuCacheSsid(scanResultEntry: ptr ScanuResultEntry;
                     ssid: ptr ScanSsidSlotView) {.inline.} =
@@ -658,8 +660,7 @@ proc scanuCacheSsid(scanResultEntry: ptr ScanuResultEntry;
   scanuResetCachedSsid(cached)
   cached.valid = 1
   cached.length = ssid.length
-  for ssidByteIndex in 0 ..< cached.length.int:
-    cached.ssidBytes[ssidByteIndex] = ssid.ssidBytes[ssidByteIndex]
+  discard c_memcpy(addr cached.ssidBytes[0], addr ssid.ssidBytes[0], cached.length.csize_t)
 
 proc scanuCachedSsidMatches(scanResultEntry: ptr ScanuResultEntry;
                             searchData: pointer;
@@ -682,36 +683,31 @@ proc scanuCachedSsidMeta(scanResultEntry: ptr ScanuResultEntry): uint32 {.inline
 
 proc scanuCachedChannelFor(scanResultEntry: ptr ScanuResultEntry):
     ptr ScanChannelEntry {.inline.} =
-  for channelCacheSlotIndex in 0 ..< SCANU_MAX_RESULT_ENTRIES:
-    if (addr scanu_env.entries[channelCacheSlotIndex]) == scanResultEntry:
-      return addr scanuCachedChannels[channelCacheSlotIndex]
-  return nil
-
-proc scanuClearCachedChannel(scanResultEntry: ptr ScanuResultEntry) {.inline.} =
-  let cached = scanuCachedChannelFor(scanResultEntry)
-  if cached != nil:
-    discard c_memset(cached, 0, sizeof(ScanChannelEntry).csize_t)
+  let index = scanuResultSlotIndex(scanResultEntry)
+  if index < SCANU_MAX_RESULT_ENTRIES.uint32:
+    return addr scanuCachedChannels[index]
 
 proc configuredScanChannelEntryForFreq(freq: uint16):
-    ptr ScanChannelEntry {.inline.} =
-  let channelConfig = scanuChannelConfig()
+    ptr ScanChannelEntry {.noinline.} =
+  static:
+    doAssert sizeof(ScanChannelEntry) == sizeof(MeChannelConfigEntry)
+    doAssert offsetof(ScanChannelEntry, prim20Freq) == offsetof(MeChannelConfigEntry, freq)
+    doAssert offsetof(ScanChannelEntry, band) == offsetof(MeChannelConfigEntry, band)
+    doAssert offsetof(ScanChannelEntry, flags) == offsetof(MeChannelConfigEntry, flags)
+    doAssert offsetof(ScanChannelEntry, txPower) == offsetof(MeChannelConfigEntry, txPower)
+  let channelConfig = meChannelConfigView()
   if channelConfig.count.int > channelConfig.entries.len:
     return nil
   for channelConfigIndex in 0 ..< channelConfig.count.int:
     let channelConfigEntry = addr channelConfig.entries[channelConfigIndex]
-    if channelConfigEntry.prim20Freq == freq:
-      return channelConfigEntry
+    if channelConfigEntry.freq == freq:
+      return cast[ptr ScanChannelEntry](channelConfigEntry)
   nil
 
 proc scanuCacheChannel(scanResultEntry: ptr ScanuResultEntry;
-                       band: uint8;
-                       freq: uint16): pointer {.inline.} =
+                       configured: ptr ScanChannelEntry): pointer {.inline.} =
   let cached = scanuCachedChannelFor(scanResultEntry)
   if cached == nil:
-    return nil
-  let configured = configuredScanChannelEntryForFreq(freq)
-  if configured == nil or configured.band != band:
-    discard c_memset(cached, 0, sizeof(ScanChannelEntry).csize_t)
     return nil
   cached[] = configured[]
   cast[pointer](cached)
@@ -727,23 +723,10 @@ proc scanuPublishVifChannel(vif: ptr VifChannelView; entry: ptr ScanuResultEntry
   vif.channelFreqPair = freq or (freq shl 16)
   true
 
-proc configuredChannelPtrForFreq(freq: uint16): pointer {.inline.} =
-  let channelConfig = meChannelConfigView()
-  if channelConfig.count.int > channelConfig.entries.len:
-    return nil
-  for channelConfigIndex in 0 ..< channelConfig.count.int:
-    let channelConfigEntry = addr channelConfig.entries[channelConfigIndex]
-    if channelConfigEntry.freq == freq:
-      return cast[pointer](channelConfigEntry)
-  nil
-
 proc rxuMgtChannelPtr(rx: ptr RxuMgtIndView; freq: uint16): pointer {.inline.} =
-  if rx.band == 0:
-    result = me_freq_to_chan_ptr(rx.band, freq)
-  if result == nil:
-    result = configuredChannelPtrForFreq(freq)
-  if result != nil and cast[ptr MeChannelConfigEntry](result).band != rx.band:
-    result = nil
+  let channel = configuredScanChannelEntryForFreq(freq)
+  if channel != nil and channel.band == rx.band:
+    result = cast[pointer](channel)
 
 proc scanResultChannelPtr(scanResultEntry: ptr ScanuResultEntry): pointer =
   if scanResultEntry == nil:
@@ -799,12 +782,7 @@ proc macPtrIsSpecific(mac: pointer): bool {.inline.} =
 proc macPtrEquals(a, b: pointer): bool {.inline.} =
   if a == nil or b == nil:
     return false
-  let aa = cast[ptr UncheckedArray[uint8]](a)
-  let bb = cast[ptr UncheckedArray[uint8]](b)
-  for macByteIndex in 0 ..< 6:
-    if aa[macByteIndex] != bb[macByteIndex]:
-      return false
-  true
+  equalMem(a, b, 6)
 
 const DefaultStaMacAddr = [0x02'u8, 0xB8'u8, 0x08'u8, 0x00'u8, 0x00'u8, 0x01'u8]
 
@@ -1007,7 +985,13 @@ proc updateStaWmmFromBeacon(vif: ptr VifChannelView; sta: ptr StaInfoView;
       vifApEdcaWord(config, queue)[] = word
   true
 
-proc scanuRxFrameValid(frame: pointer; payloadLength: uint32): bool =
+type ScanFrameIes = object
+  ssid, dsParam, rsn, wpa: ptr MacIeView
+  rateCount: uint8
+  rates: array[12, uint8]
+
+proc scanuReadFrameIes(frame: pointer; payloadLength: uint32;
+                      ies: var ScanFrameIes): bool =
   const
     headerLength = offsetof(RxuMgtIndMsgView, body).uint32
     fixedFrameLength = 36'u32
@@ -1021,10 +1005,7 @@ proc scanuRxFrameValid(frame: pointer; payloadLength: uint32): bool =
   if (frameControl and 0x00FF'u16) notin [0x50'u16, 0x80'u16]:
     return false
   var supportedRates, extendedRates: ptr MacIeView
-  var seenSsid = false
-  var seenDsParam = false
-  var seenRsn = false
-  var seenWpa = false
+  ies = default(ScanFrameIes)
   var cursor = cast[uint](rxuMgtIndIeStart(frame))
   var remaining = frameLength - fixedFrameLength
   while remaining != 0:
@@ -1036,36 +1017,33 @@ proc scanuRxFrameValid(frame: pointer; payloadLength: uint32): bool =
       return false
     case ie.id
     of IE_ID_SSID:
-      if seenSsid or ie.len > 32: return false
-      seenSsid = true
+      if ies.ssid != nil or ie.len > 32: return false
+      ies.ssid = ie
     of 1:
       if supportedRates == nil: supportedRates = ie
     of 50:
       if extendedRates == nil: extendedRates = ie
     of IE_ID_DS_PARAM:
-      if seenDsParam or ie.len != 1: return false
-      seenDsParam = true
+      if ies.dsParam != nil or ie.len != 1: return false
+      ies.dsParam = ie
     of 32, 42:
       if ie.len != 1: return false
     of IE_ID_RSN:
-      if seenRsn: return false
-      seenRsn = true
+      if ies.rsn != nil: return false
+      ies.rsn = ie
     of IE_ID_HT_CAP:
       if ie.len < 26: return false
     of 221:
       let body = ie.macIePayload
-      if ie.len >= 4 and body[0] == WPA_OUI[0] and
-          body[1] == WPA_OUI[1] and body[2] == WPA_OUI[2] and
-          body[3] == WPA_OUI[3]:
-        if seenWpa: return false
-        seenWpa = true
-      # WMM parameter parsing reads four complete AC records.
-      if ie.len >= 5:
-        if body[0] == 0 and body[1] == 0x50 and body[2] == 0xF2 and
-            body[3] == 2 and body[4] == 1 and ie.len < 24:
-          return false
-        if body[0] == 0 and body[1] == 0x50 and body[2] == 0xF2 and
-            body[3] == 2 and body[4] == 1:
+      # WPA and WMM share the same three-byte OUI.
+      if ie.len >= 4 and body[0] == WPA_OUI[0] and body[1] == WPA_OUI[1] and
+          body[2] == WPA_OUI[2]:
+        if body[3] == WPA_OUI[3]:
+          if ies.wpa != nil: return false
+          ies.wpa = ie
+        elif body[3] == 2 and ie.len >= 5 and body[4] == 1:
+          # WMM parameter parsing reads four complete AC records.
+          if ie.len < 24: return false
           var seenAccessCategories = 0'u8
           for recordIndex in 0 ..< 4:
             let aci = (body[8 + recordIndex * 4] shr 5) and 3'u8
@@ -1079,17 +1057,17 @@ proc scanuRxFrameValid(frame: pointer; payloadLength: uint32): bool =
     remaining -= size
   # Discovery forwards the original IEs. Only a join fills the fixed VIF rate set.
   if scanu_env.bssidFilterEnabled == 0 or supportedRates == nil: return true
-  var rates: array[12, uint8]
-  let count = readLegacyRateIe(supportedRates, 0, rates)
-  count >= 0 and readLegacyRateIe(extendedRates, count, rates) >= 0
+  let supported = readLegacyRateIe(supportedRates, 0, ies.rates)
+  if supported < 0: return false
+  let count = readLegacyRateIe(extendedRates, supported, ies.rates)
+  if count < 0: return false
+  ies.rateCount = count.uint8
+  true
 
 proc scanuFrameMatchesBssid(rx: ptr RxuMgtIndView): bool {.inline.} =
   if (scanu_env.filterBssid[0] and 1) != 0:
     return true
-  for filterBssidByteIndex in 0 ..< 6:
-    if rx.bssid[filterBssidByteIndex] != scanu_env.filterBssid[filterBssidByteIndex]:
-      return false
-  true
+  equalMem(addr rx.bssid[0], addr scanu_env.filterBssid[0], 6)
 
 proc scanuConnectionKeyLength(param: pointer; payloadLength: uint32): int =
   const keyOffset = offsetof(ConnectInfoCredentialOverlay, keyString).uint32
@@ -1136,26 +1114,67 @@ proc scanuApplyLegacyCredentialPolicy(param: pointer; payloadLength: uint32;
     return false
   true
 
+proc scanuForwardFrame(frame: pointer) {.noinline.} =
+  ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
+
+type ScanuFrameOwner = object
+  request: pointer
+  cached: ptr ScanuCachedSsid
+  epoch, generation, smStamp: uint32
+  checkSm: bool
+
+proc scanuFrameOwnerCurrent(owner {.byref.}: ScanuFrameOwner): bool {.noinline.} =
+  scanuRequestCurrent(owner.request, owner.epoch) and owner.cached != nil and
+    owner.cached.generation == owner.generation and
+    (not owner.checkSm or opCurrent(smOwn.op, owner.smStamp))
+
+proc scanuParseSecurityIe(ie: pointer; output: var WpaParsedInfoBuffer;
+                          discovery: bool): bool {.noinline.} =
+  # Discovery clears the parsed fields. Association also clears the padding.
+  let clearLength = if discovery: sizeof(WpaParsedInfoView) else: sizeof(WpaParsedInfoBuffer)
+  discard c_memset(addr output, 0, clearLength.csize_t)
+  if ie == nil or wpa_cbs == nil:
+    return discovery
+  let callback = wpaCallbacks().parseSecurityIe
+  if callback == nil:
+    return discovery
+  let size = cast[ptr MacIeView](ie).totalLen
+  let parse = cast[proc(ie: pointer; size: uint8; output: pointer): pointer {.cdecl.}](callback)
+  size <= high(uint8).uint and parse(ie, size.uint8, addr output.view) == nil
+
+proc scanuSameResult(entry, previous: ptr ScanuResultEntry;
+                     allowRawRelease = false): bool {.noinline.} =
+  if entry.cachedRxuMgtInd != previous.cachedRxuMgtInd and
+      (not allowRawRelease or entry.cachedRxuMgtInd != nil):
+    return false
+  when sizeof(pointer) == 4:
+    # The fields cover every byte of the RV32 result entry before its frame pointer.
+    static:
+      doAssert sizeof(ScanuResultEntry) == 28
+      doAssert offsetof(ScanuResultEntry, chanPtr) == 8
+      doAssert offsetof(ScanuResultEntry, valid) == 16
+      doAssert offsetof(ScanuResultEntry, securityAuthPointerPadding) == 23
+      doAssert offsetof(ScanuResultEntry, cachedRxuMgtInd) == 24
+    c_memcmp(entry, previous, offsetof(ScanuResultEntry, cachedRxuMgtInd).csize_t) == 0
+  else:
+    var normalized = entry[]
+    normalized.cachedRxuMgtInd = previous.cachedRxuMgtInd
+    normalized == previous[]
+
 proc scanuPublishFrameResult(frame: pointer; validatedFrameLen: uint16;
                              payloadLen: uint32;
                              scanResultEntry: ptr ScanuResultEntry;
-                             request: pointer; epoch, generation: uint32;
-                             numSsids, bfOn: uint8;
-                             smStamp = 0'u32) =
-  ## `smStamp`: the SM operation a directed scan belongs to, else 0.
+                             owner {.byref.}: ScanuFrameOwner;
+                             numSsids, bfOn: uint8) =
   if frame == nil:
     return
-  defer: ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
+  defer: scanuForwardFrame(frame)
   if payloadLen < 32 or validatedFrameLen < 36 or
       validatedFrameLen.uint32 > payloadLen - 32:
     return
   let saved = irqSave()
   defer: irqRestore(saved)
-  let cached = scanuCachedSsidFor(scanResultEntry)
-  template ownsSlot(): bool =
-    scanuRequestCurrent(request, epoch) and cached != nil and
-      cached.generation == generation and
-      (smStamp == 0 or opCurrent(smOwn.op, smStamp))
+  template ownsSlot(): bool = scanuFrameOwnerCurrent(owner)
   if not ownsSlot(): return
 
   if scanResultEntry.valid == 0:
@@ -1175,7 +1194,7 @@ proc scanuPublishFrameResult(frame: pointer; validatedFrameLen: uint16;
   let retired = scanResultEntry.cachedRxuMgtInd
   scanResultEntry.cachedRxuMgtInd = nil
   let expected = scanResultEntry[]
-  template current(): bool = ownsSlot() and scanResultEntry[] == expected
+  template current(): bool = ownsSlot() and scanuSameResult(scanResultEntry, unsafeAddr expected)
   ke_msg_free_payload(retired)
   if not current(): return
 
@@ -1190,32 +1209,266 @@ proc scanuPublishFrameResult(frame: pointer; validatedFrameLen: uint16;
   rxuMgtIndAt(msg).frameLen = validatedFrameLen
   scanResultEntry.cachedRxuMgtInd = msg
 
-{.emit: "__attribute__((optimize(\"crossjumping\"))) void scanu_frame_handler(void*,unsigned long);".}
-proc scanu_frame_handler*(frame: pointer, len: uint32) {.exportc, cdecl.} =
-  ## Handle received beacon/probe response during active scan.
-  ## Reverse-engineered from the blob (859 instructions).
-  if not scanuRxFrameValid(frame, len):
-    return
-  let rx = rxuMgtIndAt(frame)
-  inc nimFwDbgScanFrameSeen
-  let totalLen = rx.frameLen
-  let ieStart = rxuMgtIndIeStart(frame)
-  var ieLen = if totalLen > 36: totalLen.uint32 - 36 else: 0'u32
+proc scanuConfigureDirected(owner: var ScanuFrameOwner;
+                            scanResultEntry: ptr ScanuResultEntry;
+                            scanVifIdx: uint8; ieStart: pointer; ieLen: uint32;
+                            ies {.byref.}: ScanFrameIes;
+                            ssidScratch {.byref.}: ScanSsidSlotView): bool {.noinline.} =
+  var parsedSec {.noinit, align: 4.}: WpaParsedInfoBuffer
+  let wpaIePtr = cast[pointer](ies.wpa)
+  let rsnIePtr = cast[pointer](ies.rsn)
+  template requireFrameOwner() =
+    if not scanuFrameOwnerCurrent(owner): return false
+  let directedConnection = smEnvView().connectInfo
+  if directedConnection == nil or
+      connectInfoView(directedConnection).vifIdx != scanVifIdx or
+      vifChannelForIdx(scanVifIdx).vifIdx != scanVifIdx or
+      vifChannelForIdx(scanVifIdx).vifType != VIF_TYPE_STA:
+    return false
+  owner.smStamp = smOwn.op.serial
+  owner.checkSm = true
+  requireFrameOwner()
+  let vif = vif_mgmt_get_vif(scanVifIdx)
+  requireFrameOwner()
+  if vif != nil:
+    let vifView = vifChannelAt(vif)
+    if not scanuPublishVifChannel(vifView, scanResultEntry):
+      return false
+    let htCaps = vifHtCapabilities(vifView)
+    let apConfig = vifApConfig(vifView)
+    let securityState = vifSecurity(vifView)
+    let assocState = vifAssocInfo(cast[pointer](htCaps))
+    let stationManager = smEnvView()
+    let connectInfoPtr = directedConnection
+    let connectInfo = connectInfoView(connectInfoPtr)
+    let savedChannelDurationFlags = connectInfo.channelDuration
+    let bssInfoOut = vifBssInfoBase(vifView)
+    let basicRatesOut = cast[pointer](addr vifView.basicRates[0])
 
-  var wpaIePtr: pointer = nil
-  var rsnIePtr: pointer = nil
-  var ssidScratch {.noinit.}: ScanSsidSlotView
-  var secInfo {.noinit.}: WpaParsedInfoView
+    vifView.scanBand = scanResultEntry.band
+    discard c_memcpy(addr vifView.bssid[0],
+                     addr scanResultEntry.bssid[0], 6)
+    discard c_memcpy(addr vifView.supportedRatesLong[0], addr ssidScratch,
+                     sizeof(ScanSsidSlotView).csize_t)
+    vifView.capabilityInfo = scanResultEntry.capInfo
+    vifView.beaconIntervalTu = scanResultEntry.beaconPeriod
+    apConfig.securityFlags = 0
+    apConfig.noiseFloor1 = scanResultEntry.noiseFloor1
+    apConfig.noiseFloor2 = scanResultEntry.noiseFloor2
+
+    let rates = rateSetAt(basicRatesOut)
+    rates.count = ies.rateCount
+    if ies.rateCount != 0:
+      discard c_memcpy(addr rates.rates[0], unsafeAddr ies.rates[0], ies.rateCount.csize_t)
+    requireFrameOwner()
+
+    if scanResultEntry.chanPtr != nil:
+      let channelBytes =
+        cast[ptr UncheckedArray[uint8]](scanResultEntry.chanPtr)
+      if channelBytes[2] == 0:
+        let basicRateMask = me_legacy_rate_bitfield_build(basicRatesOut, 1)
+        requireFrameOwner()
+        var highestBasicRateBit: uint8 = 1
+        if (basicRateMask and 0x0F) != 0:
+          var basicRateNibble: cuint = (basicRateMask and 0x0F).cuint
+          var leadingZeroCount: cint
+          {.emit: [leadingZeroCount, " = __builtin_clz(", basicRateNibble, ");"].}
+          highestBasicRateBit = (31 - leadingZeroCount).uint8
+        apConfig.highestRateBit = highestBasicRateBit
+
+    let wmmO = unsafeAddr WMM_OUI[0]
+    let wmmIe = mac_vsie_find(ieStart, ieLen, cast[pointer](wmmO), 5)
+    var wmm: StaWmmParameters
+    if decodeStaWmmParameters(cast[ptr MacIeView](wmmIe), wmm):
+      vifView.wmmQosInfo = wmm.qosInfo
+      vifView.capabilityInfo = vifView.capabilityInfo or 0x200'u16
+      for queue, word in wmm.edca:
+        vifApEdcaWord(apConfig, queue)[] = word
+      vifView.wmmAcFlags = wmm.admissionMask
+      apConfig.securityFlags = apConfig.securityFlags or 1
+    else:
+      vifView.wmmQosInfo = 0
+      vifView.wmmAcFlags = 0
+      let defaultEdcaParam = 0x0A43'u32
+      for accessCategory in 0..3:
+        vifApEdcaWord(apConfig, accessCategory)[] = defaultEdcaParam
+
+    if meEnvView().htSupp != 0 and
+        (apConfig.securityFlags and 1) != 0:
+      let hcIe = mac_ie_find(ieStart, ieLen, IE_ID_HT_CAP)
+      if hcIe != nil:
+        let htCapIe = htCapIeAt(hcIe)
+        htCaps.capInfo = htCapIe.capInfo
+        htCaps.ampduParams = htCapIe.ampduParams
+        discard c_memcpy(addr htCaps.mcsSet[0], addr htCapIe.mcsSet[0],
+                         sizeof(htCaps.mcsSet).csize_t)
+        htCaps.extCap = htCapIe.extCap
+        htCaps.txBfCaps = htCapIe.txBfCapsLo.uint32
+        htCaps.aselCap = htCapIe.aselCap
+        apConfig.securityFlags = apConfig.securityFlags or 2
+
+    securityState.connected = connectInfo.authRetryGate
+    var securityAccepted = true
+    if stationManager.state == 2:
+      connectInfo.channelDuration = savedChannelDurationFlags or 9
+    elif cast[int32](apConfig.securityFlags) >= 0:
+      securityAccepted = false
+      connectInfo.channelDuration = 0
+      let wpaIe = wpaIePtr
+      let rsnIe = rsnIePtr
+      securityState.rsnIePtr = 0
+      securityState.rsnIeLen = 0
+      assocState.rsnIePtr = 0
+      assocState.rsnIeLen = 0
+      securityState.cipher = 0
+      securityState.groupCipher = 0
+      securityState.pairwiseCipher = 0
+      securityState.keyMgmtMaskLow = 0
+      securityState.keyMgmt = 0
+      securityState.pmfCapable = 0
+      securityState.pmfRequired = 0
+      let srcSecIe = if rsnIe != nil: rsnIe else: wpaIe
+      let selectedCipher =
+        if rsnIe != nil: 3'u8
+        elif wpaIe != nil: 2'u8
+        else: 0'u8
+      let securityParsed =
+        scanuParseSecurityIe(srcSecIe, parsedSec, discovery = false)
+      requireFrameOwner()
+      securityState.cipher = selectedCipher
+      # Read key_mgmt as a full 16-bit value (struct wifi_wpa_ie_t has it as
+      # int at offset 12, LE). Prior code read only parsedSecurity[12]
+      # (single byte), which
+      # silently lost bit 10 (WPA_KEY_MGMT_SAE = 0x400) since it lives in byte 13.
+      var selectedAuth: uint32 = 2
+      let parsedSecurity = addr parsedSec.view
+      let keyMgmtMask = parsedSecurity.keyMgmtLe
+      let rsnInfo =
+        if rsnIe != nil:
+          wifiRsnAkmInfoFromIe(rsnIe, cast[ptr MacIeView](rsnIe).totalLen.uint32)
+        else:
+          WifiRsnAkmInfo()
+      let eligibleKeyMgmtMask =
+        if parsedSecurity.groupCipher == 4'u8 and
+            parsedSecurity.pairwiseCipher in [4'u8, 5'u8] and
+            rsnInfo.bipCmac128: keyMgmtMask
+        else: keyMgmtMask and not WifiAuthMaskSae
+      nimFwDbgScanKeyMgmt = keyMgmtMask
+      nimFwDbgScanSmF = savedChannelDurationFlags
+      nimFwDbgScanCaps = parsedSecurity.caps.uint32
+      when defined(bl808WifiForcePmfCapable):
+        let effectiveAuthFlags = savedChannelDurationFlags or 0x200'u32
+      else:
+        let effectiveAuthFlags = savedChannelDurationFlags
+      let peerPmfCapable = (parsedSecurity.caps and 0x80) != 0
+      let peerPmfRequired = (parsedSecurity.caps and 0x40) != 0
+      let localPmfCapable = (effectiveAuthFlags and 0x600) != 0
+      let localPmfRequired = (effectiveAuthFlags and 0x400) != 0
+      selectedAuth = wifiPreferredKeyMgmtFromMask(
+        eligibleKeyMgmtMask, localPmfCapable and peerPmfCapable,
+        localPmfRequired)
+      nimFwDbgScanAT = selectedAuth
+      let pmfCompatible =
+        (selectedAuth != WifiKeyMgmtSae or (peerPmfCapable and localPmfCapable)) and
+        (not peerPmfRequired or (peerPmfCapable and localPmfCapable)) and
+        (not localPmfRequired or peerPmfCapable) and
+        (not (peerPmfCapable and localPmfCapable) or rsnInfo.bipCmac128)
+      if securityParsed and selectedAuth != 0 and pmfCompatible:
+        securityAccepted = true
+        securityState.groupCipher = parsedSecurity.groupCipher
+        securityState.pairwiseCipher = parsedSecurity.pairwiseCipher
+        securityState.keyMgmtMaskLow = parsedSecurity.keyMgmtMaskLow
+        securityState.keyMgmt = selectedAuth
+        if peerPmfCapable and localPmfCapable:
+          securityState.pmfCapable = 1
+          if peerPmfRequired or localPmfRequired or selectedAuth == WifiKeyMgmtSae:
+            securityState.pmfRequired = 1
+            securityState.keyMgmtMaskLow = 6
+        if selectedAuth == 1024: securityState.cipher = 4
+        let effectiveCipher = securityState.cipher
+        if effectiveCipher >= 2 and effectiveCipher <= 4:
+          if srcSecIe != nil:
+            let secIe = cast[ptr MacIeView](srcSecIe)
+            let secLenRaw = secIe.totalLen
+            let assocSecurityIeSlot =
+              if vifView.vifIdx.int < MAX_VIFS: vifView.vifIdx.int else: 0
+            if secLenRaw > assocSecIeStore[assocSecurityIeSlot].len.uint:
+              return false
+            let copyLen = secLenRaw
+            discard c_memcpy(addr assocSecIeStore[assocSecurityIeSlot][0], srcSecIe,
+                             copyLen.csize_t)
+            securityState.rsnIePtr =
+              cast[uint32](addr assocSecIeStore[assocSecurityIeSlot][0])
+            securityState.rsnIeLen = copyLen.uint8
+            assocState.rsnIePtr = securityState.rsnIePtr
+            assocState.rsnIeLen = securityState.rsnIeLen
+            var securityIeTraceWord = 0'u32
+            let traceLen = min(copyLen, sizeof(securityIeTraceWord).uint)
+            discard c_memcpy(addr securityIeTraceWord, srcSecIe, traceLen.csize_t)
+            nimFwTrace2U32("[WIFI-NIMFW] scan_sec_ie ",
+                           effectiveCipher.uint32 or (copyLen.uint32 shl 8),
+                           securityIeTraceWord)
+            requireFrameOwner()
+          var notify {.noinit.}: WpaScanSecurityNotifyView
+          discard c_memset(addr notify, 0, sizeof(WpaScanSecurityNotifyView).csize_t)
+          notify.vifIdx = vifView.vifIdx
+          notify.macAddr = vifView.macAddr
+          notify.bssid = vifView.bssid
+          notify.cipher = effectiveCipher
+          notify.keyMgmt = selectedAuth.uint16
+          notify.pairwiseCipher = securityState.pairwiseCipher
+          notify.groupCipher = securityState.groupCipher
+          notify.pmfRequired = securityState.pmfRequired
+          notify.mgmtGroupCipher =
+            if securityState.pmfCapable != 0: 6'u8 else: 0'u8
+          if wpa_cbs != nil:
+            let scanSecurityNotifyCallback = wpaCallbacks().scanSecurityNotify
+            if scanSecurityNotifyCallback != nil:
+              cast[proc(b:pointer){.cdecl.}](scanSecurityNotifyCallback)(addr notify)
+          requireFrameOwner()
+          let securityConnectInfoPtr = directedConnection
+          let securityConnectInfo = connectInfoView(securityConnectInfoPtr)
+          securityConnectInfo.channelDuration = securityConnectInfo.channelDuration or 9
+          if effectiveCipher == 4: securityConnectInfo.authType = 3
+
+      if wpaIe == nil and rsnIe == nil:
+        securityAccepted = scanuApplyLegacyCredentialPolicy(
+          connectInfoPtr, keMsgHdrFromPayload(connectInfoPtr).paramLen,
+          securityState, stationManager, (vifView.capabilityInfo and 0x10) != 0)
+
+    if securityAccepted:
+      me_bw_check(bssInfoOut)
+      requireFrameOwner()
+      me_extract_power_constraint(ieStart, ieLen, bssInfoOut)
+      requireFrameOwner()
+      me_extract_country_reg(ieStart, ieLen, bssInfoOut)
+      requireFrameOwner()
+      apConfig.securityFlags = apConfig.securityFlags or 0x80000000'u32
+      vifView.vifType = VIF_TYPE_STA
+      scanu_env.directedFound = 1
+  true
+
+type ScanuPreparedFrame = object
+  entry: ptr ScanuResultEntry
+  vifIdx, numSsids, bssidFilter: uint8
+
+proc scanuPrepareFrameResult(frame: pointer; ies {.byref.}: ScanFrameIes;
+                             owner: var ScanuFrameOwner;
+                             ssidScratch: var ScanSsidSlotView;
+                             prepared: var ScanuPreparedFrame): bool {.noinline.} =
+  let rx = rxuMgtIndAt(frame)
+  let wpaIePtr = cast[pointer](ies.wpa)
+  let rsnIePtr = cast[pointer](ies.rsn)
+  var parsedSec {.noinit, align: 4.}: WpaParsedInfoBuffer
   discard c_memset(addr ssidScratch, 0, sizeof(ScanSsidSlotView).csize_t)
-  discard c_memset(addr secInfo, 0, sizeof(WpaParsedInfoView).csize_t)
 
   let scanParam = scanu_env.paramPtr
   let scanEpoch = scanuOwn.op.serial
   let scanuState = ke_state_get(TASK_SCANU)
   if scanParam == nil or (scanuState != 1 and scanuState != 2) or
       not scanuRequestCurrent(scanParam, scanEpoch):
-    ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-    return
+    scanuForwardFrame(frame)
+    return false
 
   var scanFlags: uint32
   var scanVifIdx, numSsids: uint8
@@ -1239,46 +1492,26 @@ proc scanu_frame_handler*(frame: pointer, len: uint32) {.exportc, cdecl.} =
   if not requestCaptured or scanVifIdx >= MAX_VIFS.uint8 or numSsids > 1 or
       (numSsids != 0 and filterSsid.length > 32) or
       not scanuFrameMatchesBssid(rx):
-    ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-    return
-  # Validate channel via DS Parameter Set IE
-  block:
-    let dsIe = mac_ie_find(ieStart, ieLen, IE_ID_DS_PARAM)
-    if dsIe != nil:
-      let ds = dsParamSetIeAt(dsIe)
-      if dsParamFreq(rx.band, ds) == 0xFFFF'u16:
-        ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-        return
+    scanuForwardFrame(frame)
+    return false
+  # Validate channel via the admitted DS Parameter Set IE.
+  let ds = dsParamSetIeAt(ies.dsParam)
+  var dsFreq = 0xFFFF'u16
+  if ds != nil:
+    dsFreq = dsParamFreq(rx.band, ds)
+    if dsFreq == 0xFFFF'u16:
+      scanuForwardFrame(frame)
+      return false
 
-  # Find WPA/RSN IEs and parse RSN via wpa_cbs
-  find_wpa_rsn_ie(ieStart, ieLen, addr wpaIePtr, addr rsnIePtr)
-
-  if rsnIePtr != nil:
-    if wpa_cbs != nil:
-      let parseSecurityIeCallback = wpaCallbacks().parseSecurityIe
-      if parseSecurityIeCallback != nil:
-        let rsn = cast[ptr MacIeView](rsnIePtr)
-        let securityIeParser =
-          cast[proc(a:pointer,b:uint8,c:pointer):pointer{.cdecl.}](parseSecurityIeCallback)
-        if rsn.totalLen > high(uint8).uint or
-            securityIeParser(rsnIePtr, rsn.totalLen.uint8, addr secInfo) != nil:
-          ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-          return
-  elif wpaIePtr != nil:
-    if wpa_cbs != nil:
-      let parseSecurityIeCallback = wpaCallbacks().parseSecurityIe
-      if parseSecurityIeCallback != nil:
-        let wpa = cast[ptr MacIeView](wpaIePtr)
-        let securityIeParser =
-          cast[proc(a:pointer,b:uint8,c:pointer):pointer{.cdecl.}](parseSecurityIeCallback)
-        if wpa.totalLen > high(uint8).uint or
-            securityIeParser(wpaIePtr, wpa.totalLen.uint8, addr secInfo) != nil:
-          ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-          return
+  let scanSecurityIe = if rsnIePtr != nil: rsnIePtr else: wpaIePtr
+  if not scanuParseSecurityIe(scanSecurityIe, parsedSec, discovery = true):
+    scanuForwardFrame(frame)
+    return false
+  let secInfo = addr parsedSec.view
 
   if not scanuRequestCurrent(scanParam, scanEpoch):
-    ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-    return
+    scanuForwardFrame(frame)
+    return false
 
   # Security flag filtering for undirected scan
   let bfOn = scanu_env.bssidFilterEnabled
@@ -1287,27 +1520,26 @@ proc scanu_frame_handler*(frame: pointer, len: uint32) {.exportc, cdecl.} =
     let requirePmfCapableRsn = (scanFlags and 0x400) != 0
     if requirePmfCapableRsn:
       if rsnIePtr == nil or (secInfo.caps and 0x80) == 0:
-        ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-        return
+        scanuForwardFrame(frame)
+        return false
     elif not allowUnrestrictedSecurity:
       if rsnIePtr != nil and (secInfo.caps and 0x40) != 0:
-        ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-        return
+        scanuForwardFrame(frame)
+        return false
 
   # Find or allocate scan result entry
   let result = scanu_find_result(addr rx.bssid[0], 1)
   if result == nil or not scanuRequestCurrent(scanParam, scanEpoch):
-    ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-    return
+    scanuForwardFrame(frame)
+    return false
   let scanResultEntry = scanuResultAt(result)
   let cachedSsid = scanuCachedSsidFor(scanResultEntry)
   if cachedSsid == nil:
-    ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-    return
-  var resultGeneration = cachedSsid.generation
-  template ownsResult(): bool =
-    scanuRequestCurrent(scanParam, scanEpoch) and
-      cachedSsid.generation == resultGeneration
+    scanuForwardFrame(frame)
+    return false
+  owner = ScanuFrameOwner(request: scanParam, cached: cachedSsid,
+    epoch: scanEpoch, generation: cachedSsid.generation)
+  template ownsResult(): bool = scanuFrameOwnerCurrent(owner)
 
   # 0x4C ends the current channel dwell, not the whole scan. A wildcard
   # BSSID must first match the requested SSID slot below.
@@ -1315,8 +1547,8 @@ proc scanu_frame_handler*(frame: pointer, len: uint32) {.exportc, cdecl.} =
   template endDwellEarly() =
     scanEarlyEndRequest()
     if not ownsResult():
-      ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-      return
+      scanuForwardFrame(frame)
+      return false
   if directedBssid and earlyEnd:
     endDwellEarly()
 
@@ -1345,17 +1577,17 @@ proc scanu_frame_handler*(frame: pointer, len: uint32) {.exportc, cdecl.} =
   observedResult.band = 2'u16 - (capI and 1).uint16
 
   # SSID IE
-  let ssidIe = mac_ie_find(ieStart, ieLen, IE_ID_SSID)
+  let ssidIe = ies.ssid
   if ssidIe == nil:
     ssidScratch.length = 0
   else:
     let ssid = ssidIeAt(ssidIe)
     if ssid.ie.len > 32:
-      ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-      return
+      scanuForwardFrame(frame)
+      return false
     ssidScratch.length = ssid.ie.len
-    for ssidScratchByteIndex in 0 ..< ssidScratch.length.int:
-      ssidScratch.ssidBytes[ssidScratchByteIndex] = ssid.ssidBytes[ssidScratchByteIndex]
+    discard c_memcpy(addr ssidScratch.ssidBytes[0], addr ssid.ssidBytes[0],
+                     ssidScratch.length.csize_t)
     if ssidScratch.length == 0 and previousResult.valid != 0 and
         previousResult.bssid == rx.bssid:
       block:
@@ -1364,8 +1596,8 @@ proc scanu_frame_handler*(frame: pointer, len: uint32) {.exportc, cdecl.} =
         if ownsResult() and cachedSsid.valid != 0 and
             cachedSsid.length in 1'u8 .. 32'u8:
           ssidScratch.length = cachedSsid.length
-          for i in 0 ..< cachedSsid.length.int:
-            ssidScratch.ssidBytes[i] = cachedSsid.ssidBytes[i]
+          discard c_memcpy(addr ssidScratch.ssidBytes[0], addr cachedSsid.ssidBytes[0],
+                           cachedSsid.length.csize_t)
   nimFwDbgScanSsidLast =
     ssidScratch.length.uint32 or
     (ssidScratch.ssidBytes[0].uint32 shl 8) or
@@ -1379,13 +1611,10 @@ proc scanu_frame_handler*(frame: pointer, len: uint32) {.exportc, cdecl.} =
   # multi-channel scans, so prefer the beacon's DS channel when it is valid.
   var updateChannel = false
   var selectedFreq = rx.freq
-  let dsIe2 = mac_ie_find(ieStart, ieLen, IE_ID_DS_PARAM)
-  if dsIe2 != nil:
-    let ds = dsParamSetIeAt(dsIe2)
-    let dsFreq = dsParamFreq(rx.band, ds)
+  if ds != nil:
     nimFwDbgBssRxFreq = rx.freq.uint32 or (rx.band.uint32 shl 16)
     nimFwDbgBssDsFreq = dsFreq.uint32 or (ds.currentChannel.uint32 shl 16)
-    selectedFreq = if dsFreq != 0xFFFF'u16: dsFreq else: rx.freq
+    selectedFreq = dsFreq
     nimFwDbgBssSelectedFreq = selectedFreq.uint32
     updateChannel = true
   else:
@@ -1402,8 +1631,8 @@ proc scanu_frame_handler*(frame: pointer, len: uint32) {.exportc, cdecl.} =
     if length != 0 and (length != ssidScratch.length or
         c_memcmp(addr filterSsid.ssidBytes[0], addr ssidScratch.ssidBytes[0],
                  length.csize_t) != 0):
-      ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-      return
+      scanuForwardFrame(frame)
+      return false
     if (scanFlags and 0x40) != 0: scanStopAfterDwell()
     if not directedBssid and earlyEnd:
       endDwellEarly()
@@ -1411,312 +1640,93 @@ proc scanu_frame_handler*(frame: pointer, len: uint32) {.exportc, cdecl.} =
   block:
     let saved = irqSave()
     defer: irqRestore(saved)
-    if not ownsResult() or scanResultEntry[] != previousResult:
-      ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-      return
+    if not ownsResult() or not scanuSameResult(scanResultEntry, unsafeAddr previousResult):
+      scanuForwardFrame(frame)
+      return false
     # Do not publish a result that cannot be used for a join. Check after the
     # SSID-filter callbacks, before replacing the cached channel or VIF state.
     if updateChannel:
       let configured = configuredScanChannelEntryForFreq(selectedFreq)
       if configured == nil or configured.band != rx.band:
-        ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-        return
+        scanuForwardFrame(frame)
+        return false
+      observedResult.chanPtr = scanuCacheChannel(scanResultEntry, configured)
     elif observedResult.chanPtr == nil:
-      ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-      return
-    if updateChannel:
-      observedResult.chanPtr =
-        scanuCacheChannel(scanResultEntry, rx.band, selectedFreq)
+      scanuForwardFrame(frame)
+      return false
     scanResultEntry[] = observedResult
     scanuCacheSsid(scanResultEntry, addr ssidScratch)
-    resultGeneration = cachedSsid.generation
+    owner.generation = cachedSsid.generation
+  prepared = ScanuPreparedFrame(entry: scanResultEntry, vifIdx: scanVifIdx,
+                                numSsids: numSsids, bssidFilter: bfOn)
+  true
+
+proc scanuReceiveFrame(frame: pointer; len: uint32): bool {.noinline.} =
+  ## Return true when the frame was admitted and forwarded to the host.
+  ## These IE pointers refer to the message owned by this dispatch. Supplicant
+  ## parsing takes read-only input. Request and result ownership can still change.
+  var ies {.noinit.}: ScanFrameIes
+  if not scanuReadFrameIes(frame, len, ies):
+    return false
+  result = true
+  let rx = rxuMgtIndAt(frame)
+  inc nimFwDbgScanFrameSeen
+  let totalLen = rx.frameLen
+  let ieStart = rxuMgtIndIeStart(frame)
+  let ieLen = totalLen.uint32 - 36
+  let wpaIePtr = cast[pointer](ies.wpa)
+  let rsnIePtr = cast[pointer](ies.rsn)
+
+  var ssidScratch {.noinit.}: ScanSsidSlotView
+  var owner {.noinit.}: ScanuFrameOwner
+  var prepared {.noinit.}: ScanuPreparedFrame
+  if not scanuPrepareFrameResult(frame, ies, owner, ssidScratch, prepared):
+    return
+  let scanResultEntry = prepared.entry
+  let scanVifIdx = prepared.vifIdx
+  let numSsids = prepared.numSsids
+  let bfOn = prepared.bssidFilter
 
   # A directed scan belongs to SM's attempt: the SM operation that asked for
   # it must still be live after each callback.
-  var directedConnection: pointer
-  var directedStamp: uint32
-  template frameOwnerCurrent(): bool =
-    ownsResult() and (bfOn == 0 or opCurrent(smOwn.op, directedStamp))
   template requireFrameOwner() =
-    if not frameOwnerCurrent():
-      ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
+    if not scanuFrameOwnerCurrent(owner):
+      scanuForwardFrame(frame)
       return
 
-  # Directed scan: populate VIF
+  # Preserve the IRQ scope of the callbacks and rejected-frame forwarding.
   if bfOn != 0:
     let saved = irqSave()
     defer: irqRestore(saved)
-    directedConnection = smEnvView().connectInfo
-    if directedConnection == nil or
-        connectInfoView(directedConnection).vifIdx != scanVifIdx or
-        vifChannelForIdx(scanVifIdx).vifIdx != scanVifIdx or
-        vifChannelForIdx(scanVifIdx).vifType != VIF_TYPE_STA:
-      ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
+    if not scanuConfigureDirected(owner, scanResultEntry, scanVifIdx, ieStart,
+                                 ieLen, ies, ssidScratch):
+      scanuForwardFrame(frame)
       return
-    directedStamp = smOwn.op.serial
-    requireFrameOwner()
-    let vif = vif_mgmt_get_vif(scanVifIdx)
-    requireFrameOwner()
-    if vif != nil:
-      let vifView = vifChannelAt(vif)
-      if not scanuPublishVifChannel(vifView, scanResultEntry):
-        ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-        return
-      let htCaps = vifHtCapabilities(vifView)
-      let apConfig = vifApConfig(vifView)
-      let securityState = vifSecurity(vifView)
-      let assocState = vifAssocInfo(cast[pointer](htCaps))
-      let stationManager = smEnvView()
-      let connectInfoPtr = directedConnection
-      let connectInfo = connectInfoView(connectInfoPtr)
-      let savedChannelDurationFlags = connectInfo.channelDuration
-      let bssInfoOut = vifBssInfoBase(vifView)
-      let basicRatesOut = cast[pointer](addr vifView.basicRates[0])
-
-      vifView.scanBand = scanResultEntry.band
-      discard c_memcpy(addr vifView.bssid[0],
-                       addr scanResultEntry.bssid[0], 6)
-      discard c_memcpy(addr vifView.supportedRatesLong[0], addr ssidScratch,
-                       sizeof(ScanSsidSlotView).csize_t)
-      vifView.capabilityInfo = scanResultEntry.capInfo
-      vifView.beaconIntervalTu = scanResultEntry.beaconPeriod
-      apConfig.securityFlags = 0
-      apConfig.noiseFloor1 = scanResultEntry.noiseFloor1
-      apConfig.noiseFloor2 = scanResultEntry.noiseFloor2
-
-      me_extract_rate_set(ieStart, ieLen, basicRatesOut)
-      requireFrameOwner()
-
-      if scanResultEntry.chanPtr != nil:
-        let channelBytes =
-          cast[ptr UncheckedArray[uint8]](scanResultEntry.chanPtr)
-        if channelBytes[2] == 0:
-          let basicRateMask = me_legacy_rate_bitfield_build(basicRatesOut, 1)
-          requireFrameOwner()
-          var highestBasicRateBit: uint8 = 1
-          if (basicRateMask and 0x0F) != 0:
-            var basicRateNibble: cuint = (basicRateMask and 0x0F).cuint
-            var leadingZeroCount: cint
-            {.emit: [leadingZeroCount, " = __builtin_clz(", basicRateNibble, ");"].}
-            highestBasicRateBit = (31 - leadingZeroCount).uint8
-          apConfig.highestRateBit = highestBasicRateBit
-
-      let wmmO = unsafeAddr WMM_OUI[0]
-      let wmmIe = mac_vsie_find(ieStart, ieLen, cast[pointer](wmmO), 5)
-      var wmm: StaWmmParameters
-      if decodeStaWmmParameters(cast[ptr MacIeView](wmmIe), wmm):
-        vifView.wmmQosInfo = wmm.qosInfo
-        vifView.capabilityInfo = vifView.capabilityInfo or 0x200'u16
-        for queue, word in wmm.edca:
-          vifApEdcaWord(apConfig, queue)[] = word
-        vifView.wmmAcFlags = wmm.admissionMask
-        apConfig.securityFlags = apConfig.securityFlags or 1
-      else:
-        vifView.wmmQosInfo = 0
-        vifView.wmmAcFlags = 0
-        let defaultEdcaParam = 0x0A43'u32
-        for accessCategory in 0..3:
-          vifApEdcaWord(apConfig, accessCategory)[] = defaultEdcaParam
-
-      if meEnvView().htSupp != 0 and
-          (apConfig.securityFlags and 1) != 0:
-        let hcIe = mac_ie_find(ieStart, ieLen, IE_ID_HT_CAP)
-        if hcIe != nil:
-          let htCapIe = htCapIeAt(hcIe)
-          htCaps.capInfo = htCapIe.capInfo
-          htCaps.ampduParams = htCapIe.ampduParams
-          for mi in 0'u8 ..< 16:
-            htCaps.mcsSet[mi.int] = htCapIe.mcsSet[mi.int]
-          htCaps.extCap = htCapIe.extCap
-          htCaps.txBfCaps = htCapIe.txBfCapsLo.uint32
-          htCaps.aselCap = htCapIe.aselCap
-          apConfig.securityFlags = apConfig.securityFlags or 2
-
-      securityState.connected = connectInfo.authRetryGate
-      var securityAccepted = true
-      if stationManager.state == 2:
-        connectInfo.channelDuration = savedChannelDurationFlags or 9
-      elif cast[int32](apConfig.securityFlags) >= 0:
-        securityAccepted = false
-        connectInfo.channelDuration = 0
-        var wpaIe, rsnIe: pointer
-        var parsedSec {.noinit.}: WpaParsedInfoBuffer
-        discard c_memset(addr parsedSec, 0, sizeof(WpaParsedInfoBuffer).csize_t)
-        securityState.rsnIePtr = 0
-        securityState.rsnIeLen = 0
-        assocState.rsnIePtr = 0
-        assocState.rsnIeLen = 0
-        securityState.cipher = 0
-        securityState.groupCipher = 0
-        securityState.pairwiseCipher = 0
-        securityState.keyMgmtMaskLow = 0
-        securityState.keyMgmt = 0
-        securityState.pmfCapable = 0
-        securityState.pmfRequired = 0
-        find_wpa_rsn_ie(ieStart, ieLen, addr wpaIe, addr rsnIe)
-        var selectedCipher: uint8 = 0
-        var securityParsed = false
-        if rsnIe != nil:
-          selectedCipher = 3
-          if wpa_cbs != nil:
-            let rsn = cast[ptr MacIeView](rsnIe)
-            let parseSecurityIeCallback = wpaCallbacks().parseSecurityIe
-            if parseSecurityIeCallback != nil:
-              if rsn.totalLen <= high(uint8).uint:
-                securityParsed = cast[proc(a:pointer,b:uint8,c:pointer):pointer{.cdecl.}](
-                  parseSecurityIeCallback)(rsnIe, rsn.totalLen.uint8,
-                                           addr parsedSec.view) == nil
-        elif wpaIe != nil:
-          selectedCipher = 2
-          if wpa_cbs != nil:
-            let wpa = cast[ptr MacIeView](wpaIe)
-            let parseSecurityIeCallback = wpaCallbacks().parseSecurityIe
-            if parseSecurityIeCallback != nil:
-              if wpa.totalLen <= high(uint8).uint:
-                securityParsed = cast[proc(a:pointer,b:uint8,c:pointer):pointer{.cdecl.}](
-                  parseSecurityIeCallback)(wpaIe, wpa.totalLen.uint8,
-                                           addr parsedSec.view) == nil
-        requireFrameOwner()
-        securityState.cipher = selectedCipher
-        # Read key_mgmt as a full 16-bit value (struct wifi_wpa_ie_t has it as
-        # int at offset 12, LE). Prior code read only parsedSecurity[12]
-        # (single byte), which
-        # silently lost bit 10 (WPA_KEY_MGMT_SAE = 0x400) since it lives in byte 13.
-        var selectedAuth: uint32 = 2
-        let parsedSecurity = addr parsedSec.view
-        let keyMgmtMask = parsedSecurity.keyMgmtLe
-        let rsnInfo =
-          if rsnIe != nil:
-            wifiRsnAkmInfoFromIe(rsnIe, cast[ptr MacIeView](rsnIe).totalLen.uint32)
-          else:
-            WifiRsnAkmInfo()
-        let eligibleKeyMgmtMask =
-          if parsedSecurity.groupCipher == 4'u8 and
-              parsedSecurity.pairwiseCipher in [4'u8, 5'u8] and
-              rsnInfo.bipCmac128: keyMgmtMask
-          else: keyMgmtMask and not WifiAuthMaskSae
-        nimFwDbgScanKeyMgmt = keyMgmtMask
-        nimFwDbgScanSmF = savedChannelDurationFlags
-        nimFwDbgScanCaps = parsedSecurity.caps.uint32
-        when defined(bl808WifiForcePmfCapable):
-          let effectiveAuthFlags = savedChannelDurationFlags or 0x200'u32
-        else:
-          let effectiveAuthFlags = savedChannelDurationFlags
-        let peerPmfCapable = (parsedSecurity.caps and 0x80) != 0
-        let peerPmfRequired = (parsedSecurity.caps and 0x40) != 0
-        let localPmfCapable = (effectiveAuthFlags and 0x600) != 0
-        let localPmfRequired = (effectiveAuthFlags and 0x400) != 0
-        selectedAuth = wifiPreferredKeyMgmtFromMask(
-          eligibleKeyMgmtMask, localPmfCapable and peerPmfCapable,
-          localPmfRequired)
-        nimFwDbgScanAT = selectedAuth
-        let pmfCompatible =
-          (selectedAuth != WifiKeyMgmtSae or (peerPmfCapable and localPmfCapable)) and
-          (not peerPmfRequired or (peerPmfCapable and localPmfCapable)) and
-          (not localPmfRequired or peerPmfCapable) and
-          (not (peerPmfCapable and localPmfCapable) or rsnInfo.bipCmac128)
-        if securityParsed and selectedAuth != 0 and pmfCompatible:
-          securityAccepted = true
-          securityState.groupCipher = parsedSecurity.groupCipher
-          securityState.pairwiseCipher = parsedSecurity.pairwiseCipher
-          securityState.keyMgmtMaskLow = parsedSecurity.keyMgmtMaskLow
-          securityState.keyMgmt = selectedAuth
-          if peerPmfCapable and localPmfCapable:
-            securityState.pmfCapable = 1
-            if peerPmfRequired or localPmfRequired or selectedAuth == WifiKeyMgmtSae:
-              securityState.pmfRequired = 1
-              securityState.keyMgmtMaskLow = 6
-          if selectedAuth == 1024: securityState.cipher = 4
-          let effectiveCipher = securityState.cipher
-          if effectiveCipher >= 2 and effectiveCipher <= 4:
-            let srcSecIe = if rsnIe != nil: rsnIe else: wpaIe
-            if srcSecIe != nil:
-              let secIe = cast[ptr MacIeView](srcSecIe)
-              let secLenRaw = secIe.totalLen
-              let assocSecurityIeSlot =
-                if vifView.vifIdx.int < MAX_VIFS: vifView.vifIdx.int else: 0
-              if secLenRaw > assocSecIeStore[assocSecurityIeSlot].len.uint:
-                ke_msg_forward_and_change_id(frame, 0x804'u16, 9, 2)
-                return
-              let copyLen = secLenRaw
-              discard c_memcpy(addr assocSecIeStore[assocSecurityIeSlot][0], srcSecIe,
-                               copyLen.csize_t)
-              securityState.rsnIePtr =
-                cast[uint32](addr assocSecIeStore[assocSecurityIeSlot][0])
-              securityState.rsnIeLen = copyLen.uint8
-              assocState.rsnIePtr = securityState.rsnIePtr
-              assocState.rsnIeLen = securityState.rsnIeLen
-              var securityIeTraceWord = 0'u32
-              let traceLen = min(copyLen, sizeof(securityIeTraceWord).uint)
-              discard c_memcpy(addr securityIeTraceWord, srcSecIe, traceLen.csize_t)
-              nimFwTrace2U32("[WIFI-NIMFW] scan_sec_ie ",
-                             effectiveCipher.uint32 or (copyLen.uint32 shl 8),
-                             securityIeTraceWord)
-              requireFrameOwner()
-            var notify {.noinit.}: WpaScanSecurityNotifyView
-            discard c_memset(addr notify, 0, sizeof(WpaScanSecurityNotifyView).csize_t)
-            notify.vifIdx = vifView.vifIdx
-            notify.macAddr = vifView.macAddr
-            notify.bssid = vifView.bssid
-            notify.cipher = effectiveCipher
-            notify.keyMgmt = selectedAuth.uint16
-            notify.pairwiseCipher = securityState.pairwiseCipher
-            notify.groupCipher = securityState.groupCipher
-            notify.pmfRequired = securityState.pmfRequired
-            notify.mgmtGroupCipher =
-              if securityState.pmfCapable != 0: 6'u8 else: 0'u8
-            if wpa_cbs != nil:
-              let scanSecurityNotifyCallback = wpaCallbacks().scanSecurityNotify
-              if scanSecurityNotifyCallback != nil:
-                cast[proc(b:pointer){.cdecl.}](scanSecurityNotifyCallback)(addr notify)
-            requireFrameOwner()
-            let securityConnectInfoPtr = directedConnection
-            let securityConnectInfo = connectInfoView(securityConnectInfoPtr)
-            securityConnectInfo.channelDuration = securityConnectInfo.channelDuration or 9
-            if effectiveCipher == 4: securityConnectInfo.authType = 3
-
-        if wpaIe == nil and rsnIe == nil:
-          securityAccepted = scanuApplyLegacyCredentialPolicy(
-            connectInfoPtr, keMsgHdrFromPayload(connectInfoPtr).paramLen,
-            securityState, stationManager, (vifView.capabilityInfo and 0x10) != 0)
-
-      if securityAccepted:
-        me_bw_check(bssInfoOut)
-        requireFrameOwner()
-        me_extract_power_constraint(ieStart, ieLen, bssInfoOut)
-        requireFrameOwner()
-        me_extract_country_reg(ieStart, ieLen, bssInfoOut)
-        requireFrameOwner()
-        apConfig.securityFlags = apConfig.securityFlags or 0x80000000'u32
-        vifView.vifType = VIF_TYPE_STA
-        scanu_env.directedFound = 1
 
   # WPS callback
   requireFrameOwner()
-  if smEnvView().state == 1:
+  if smEnvView().state == 1 and wps_cbs != nil:
     let wO = unsafeAddr WPS_OUI[0]
     let wIe = mac_vsie_find(ieStart, ieLen, cast[pointer](wO), 4)
     if wIe != nil:
       var wb {.noinit.}: WpsScanCallbackBuffer
       discard c_memset(addr wb.view, 0, sizeof(WpsScanCallbackView).csize_t)
-      wb.view.result = result
+      wb.view.result = cast[pointer](scanResultEntry)
       wb.view.ssidPtr = cast[pointer](addr ssidScratch.ssidBytes[0])
       wb.view.ssidLen = ssidScratch.length
       wb.view.capInfo = scanResultEntry.capInfo
       wb.view.wpsIe = wIe
-      var wW, wR: pointer
-      find_wpa_rsn_ie(ieStart, ieLen, addr wW, addr wR)
-      wb.view.rsnIe = wR
-      wb.view.wpaIe = wW
+      wb.view.rsnIe = rsnIePtr
+      wb.view.wpaIe = wpaIePtr
       if wps_cbs != nil:
         let cf = cast[ptr pointer](wps_cbs)[]
         if cf != nil: cast[proc(b:pointer){.cdecl.}](cf)(addr wb.view)
 
   requireFrameOwner()
-  scanuPublishFrameResult(frame, totalLen, len,
-                          scanResultEntry, scanParam, scanEpoch,
-                          resultGeneration, numSsids, bfOn,
-                          if bfOn == 0: 0'u32 else: directedStamp)
+  scanuPublishFrameResult(frame, totalLen, len, scanResultEntry, owner, numSsids, bfOn)
+
+proc scanu_frame_handler*(frame: pointer, len: uint32) {.exportc, cdecl.} =
+  discard scanuReceiveFrame(frame, len)
 
 proc scanu_search_by_bssid*(bssid: pointer): pointer {.exportc, cdecl, noinline.} =
   return scanu_find_result(bssid, 0)
@@ -1742,22 +1752,20 @@ proc scanuCaptureResult(scanResultEntry: ptr ScanuResultEntry): ScanuResultSnaps
   if result.value.chanPtr != nil:
     result.channel = cast[ptr ScanChannelEntry](result.value.chanPtr)[]
 
-proc scanuResultCurrent(snapshot: ScanuResultSnapshot;
+proc scanuResultCurrent(snapshot {.byref.}: ScanuResultSnapshot;
                         allowRawRelease = false): bool =
   if snapshot.entry == nil or snapshot.epoch != scanuOwn.op.serial:
     return false
-  var value = snapshot.entry[]
-  if value.cachedRxuMgtInd != snapshot.value.cachedRxuMgtInd:
-    if not allowRawRelease or value.cachedRxuMgtInd != nil:
-      return false
-    value.cachedRxuMgtInd = snapshot.value.cachedRxuMgtInd
-  if value != snapshot.value:
+  if not scanuSameResult(snapshot.entry, unsafeAddr snapshot.value, allowRawRelease):
     return false
   let cached = scanuCachedSsidFor(snapshot.entry)
-  if cached == nil or cached[] != snapshot.ssid:
+  if cached == nil or cached.valid != snapshot.ssid.valid or cached.length != snapshot.ssid.length or
+      cached.generation != snapshot.ssid.generation or
+      c_memcmp(addr cached.ssidBytes[0], unsafeAddr snapshot.ssid.ssidBytes[0],
+               cached.ssidBytes.len.csize_t) != 0:
     return false
-  value.chanPtr == nil or
-    cast[ptr ScanChannelEntry](value.chanPtr)[] == snapshot.channel
+  let channel = snapshot.value.chanPtr
+  channel == nil or cast[ptr ScanChannelEntry](channel)[] == snapshot.channel
 
 proc scanuBssSecurityPreferred(entry: ptr ScanuResultEntry): bool {.inline.} =
   # BL808 scanu_search_by_ssid masks entry bytes 0x14 and 0x16,
@@ -1765,7 +1773,7 @@ proc scanuBssSecurityPreferred(entry: ptr ScanuResultEntry): bool {.inline.} =
   entry.securityAuth != 0 or (entry.securityType and 0xFF'u16) != 0
 
 {.emit: "__attribute__((optimize(\"crossjumping\"))) void* scanu_search_by_ssid(void*,void*);".}
-proc scanu_search_by_ssid*(ssid: pointer, entryIndexOut: pointer): pointer {.exportc, cdecl.} =
+proc scanu_search_by_ssid*(ssid: pointer, entryIndexOut: pointer): pointer {.exportc, cdecl, noinline.} =
   ## Search scan results by SSID.
   ## ssid = pointer to SSID string (first byte = SSID length, rest = SSID data).
   ## entryIndexOut receives the selected result index; blob reads length from ssid[0].
@@ -1791,8 +1799,7 @@ proc scanu_search_by_ssid*(ssid: pointer, entryIndexOut: pointer): pointer {.exp
   # Keep a bounded query snapshot across diagnostic callbacks.
   var searchSsid: ScanSsidSlotView
   searchSsid.length = searchLen
-  for ssidByteIndex in 0 ..< searchLen.int:
-    searchSsid.ssidBytes[ssidByteIndex] = ssidSlot.ssidBytes[ssidByteIndex]
+  discard c_memcpy(addr searchSsid.ssidBytes[0], addr ssidSlot.ssidBytes[0], searchLen.csize_t)
   let searchWord = searchSsid.ssidBytes[0].uint32 or
     (searchSsid.ssidBytes[1].uint32 shl 8) or
     (searchSsid.ssidBytes[2].uint32 shl 16) or
@@ -1910,7 +1917,7 @@ proc scanu_search_by_ssid*(ssid: pointer, entryIndexOut: pointer): pointer {.exp
     let logFnMatch = getLogFunc(204)
     if logFnMatch != nil:
       cast[proc(level: uint32; tag, file: cstring; line: cint;
-                format: cstring) {.cdecl, varargs.}](logFnMatch)(
+                format: cstring) {.cdecl, varargs, raises: [].}](logFnMatch)(
         2, nil, "scanu.c", 1010, "find existed ssid, idx = %d, rssi %d\r\n",
         ssidSearchResultSlotIndex.cint, rssi.cint)
     if not scanuResultCurrent(snapshot, useRequestFilter or retainedMatch):
@@ -1950,14 +1957,13 @@ proc scanu_rm_exist_ssid*(ssid: pointer, ssidLen: uint8) {.exportc, cdecl.} =
           removal.frame = ssidIndexResultEntry.cachedRxuMgtInd
           for i in 0 ..< inputSsidLen.int:
             removal.ssid[i] = char(scanu_env.filterSsid[i])
-          scanuClearCachedSsid(ssidIndexResultEntry)
-          scanuClearCachedChannel(ssidIndexResultEntry)
+          scanuClearEntryCaches(ssidResultEntryIndex.int)
           discard c_memset(ssidIndexResultEntry, 0, sizeof(ScanuResultEntry).csize_t)
 
   let startLogFn = getLogFunc(204)
   if startLogFn != nil:
     cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](startLogFn)(
+              format: cstring) {.cdecl, varargs, raises: [].}](startLogFn)(
       2, nil, "scanu.c", 1032, "start scanu_rm_exist_ssid \r\n")
   if not removal.inspected:
     return
@@ -1965,14 +1971,14 @@ proc scanu_rm_exist_ssid*(ssid: pointer, ssidLen: uint8) {.exportc, cdecl.} =
     let matchLogFn = getLogFunc(204)
     if matchLogFn != nil:
       cast[proc(level: uint32; tag, file: cstring; line: cint;
-                format: cstring) {.cdecl, varargs.}](matchLogFn)(
+                format: cstring) {.cdecl, varargs, raises: [].}](matchLogFn)(
         2, nil, "scanu.c", 1043, "delete the existed ssid %s\r\n",
         cast[cstring](addr removal.ssid[0]))
     ke_msg_free_payload(removal.frame)
   let endLogFn = getLogFunc(204)
   if endLogFn != nil:
     cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](endLogFn)(
+              format: cstring) {.cdecl, varargs, raises: [].}](endLogFn)(
       2, nil, "scanu.c", 1046, "over scanu_rm_exist_ssid \r\n")
 
 proc scanuDetachCachedScanResults(): array[SCANU_MAX_RESULT_ENTRIES, pointer] =
@@ -1982,8 +1988,7 @@ proc scanuDetachCachedScanResults(): array[SCANU_MAX_RESULT_ENTRIES, pointer] =
     let scanResultEntry = addr scanu_env.entries[scanResultSlotIndex]
     result[scanResultSlotIndex] = scanResultEntry.cachedRxuMgtInd
     scanResultEntry.cachedRxuMgtInd = nil
-    scanuClearCachedSsid(scanResultEntry)
-    scanuClearCachedChannel(scanResultEntry)
+    scanuClearEntryCaches(scanResultSlotIndex)
     scanResultEntry.valid = 0
     scanResultEntry.rssi = -128'i8
 
@@ -2109,12 +2114,6 @@ proc bestCachedScanuResult(searchData: pointer; searchLen: uint8;
       best = scanResultEntry
   if bestPreferred != nil or strictSecurity: bestPreferred else: best
 
-proc scanuResultSlotIndex(entry: ptr ScanuResultEntry): uint32 {.inline.} =
-  for index in 0 ..< SCANU_MAX_RESULT_ENTRIES:
-    if entry == addr scanu_env.entries[index]:
-      return index.uint32
-  0xFFFFFFFF'u32
-
 # ###########################################################################
 #                   SM: Station State Machine
 # ###########################################################################
@@ -2150,9 +2149,12 @@ proc sm_get_bss_params*(selectedBssResultOut: ptr pointer, selectedBssChannelOut
   let stamp = smOwn.op.serial
   let indication = sm.connectIndMsg
   let scanEpoch = scanuOwn.op.serial
+  proc bssSelectionCurrent(manager: typeof(sm); operation, scan: uint32;
+                           reply: pointer): bool {.noinline.} =
+    opCurrent(smOwn.op, operation) and manager.connectIndMsg == reply and
+      scanuOwn.op.serial == scan
   template current(): bool =
-    opCurrent(smOwn.op, stamp) and sm.connectIndMsg == indication and
-      scanuOwn.op.serial == scanEpoch
+    bssSelectionCurrent(sm, stamp, scanEpoch, indication)
   var snapshot = connectInfoView(connInfo)[]
   let ci = addr snapshot
   snapshot.ssid[connectInfoSsidLen(ci).int] = 0
@@ -2171,7 +2173,7 @@ proc sm_get_bss_params*(selectedBssResultOut: ptr pointer, selectedBssChannelOut
         if publishIndex: sm.scanResultIndex = selectedIndex
         selectedBssResultOut[] = selectedBssResult
         selectedBssChannelOut[] = selectedBssChannel
-  let logFn = cast[proc(fmt: cstring) {.cdecl, varargs.}](blOpsFunc(4))
+  let logFn = cast[proc(fmt: cstring) {.cdecl, varargs, raises: [].}](blOpsFunc(4))
   if not current(): return
   if logFn != nil:
     logFn("===start sm_get_bss_params===\r\n")
@@ -2463,6 +2465,12 @@ proc sm_set_bss_param*() {.exportc, cdecl.} =
   ## Start the association's BSS parameter batch, state 4 (station_bss.nim).
   smBssBegin()
 
+proc copyTxMacHeaderAddresses(hdr: ptr MacDataFrameHeaderView;
+                              destination, source, bssid: pointer) {.noinline.} =
+  discard c_memcpy(addr hdr.addr1[0], destination, 6.csize_t)
+  discard c_memcpy(addr hdr.addr2[0], source, 6.csize_t)
+  discard c_memcpy(addr hdr.addr3[0], bssid, 6.csize_t)
+
 proc sm_handle_connection*(vifIdx: uint8, status: uint16,
     callbackCtx: pointer, failureFn: pointer) {.exportc, cdecl.} =
   ## Handle connection state change — send deauthentication frame (434 bytes in blob).
@@ -2520,11 +2528,7 @@ proc sm_handle_connection*(vifIdx: uint8, status: uint16,
   hdr.duration = 0
 
   # DA from sta_info_tab+4 (blob: memcpy dst=s1+348+4 -> macHdr+4)
-  discard c_memcpy(addr hdr.addr1[0], staMac, 6.csize_t)
-  # SA from vifEntry+80 (blob: memcpy dst=s1+348+10 -> macHdr+10)
-  discard c_memcpy(addr hdr.addr2[0], cast[pointer](addr vif.macAddr[0]), 6.csize_t)
-  # BSSID from sta_info_tab+4 (blob: memcpy dst=s1+348+16 -> macHdr+16)
-  discard c_memcpy(addr hdr.addr3[0], staMac, 6.csize_t)
+  copyTxMacHeaderAddresses(hdr, staMac, cast[pointer](addr vif.macAddr[0]), staMac)
 
   # Get sequence control (blob: txl_get_seq_ctrl at 0xBE)
   hdr.seqCtrl = txl_get_seq_ctrl()
@@ -2757,9 +2761,7 @@ proc sm_deauth_send*() {.exportc, cdecl.} =
   hdr.frameControl = 0x00C0'u16
   hdr.duration = 0
   # DA and BSSID come from sta_info_tab[staIdx]+4; SA comes from VIF+80.
-  discard c_memcpy(addr hdr.addr1[0], bssidPtr, 6.csize_t)
-  discard c_memcpy(addr hdr.addr2[0], cast[pointer](addr vif.macAddr[0]), 6.csize_t)
-  discard c_memcpy(addr hdr.addr3[0], bssidPtr, 6.csize_t)
+  copyTxMacHeaderAddresses(hdr, bssidPtr, cast[pointer](addr vif.macAddr[0]), bssidPtr)
   # Sequence control (blob: txl_get_seq_ctrl)
   hdr.seqCtrl = txl_get_seq_ctrl()
   # Frame metadata
@@ -2804,6 +2806,13 @@ proc sm_deauth_send*() {.exportc, cdecl.} =
     return
   discard txl_frame_push(frame, 3)
 
+proc smReportFrameBuildFailure(frame: pointer; stamp: uint32;
+                               status: uint16) {.noinline.} =
+  if frame != nil:
+    txl_frame_release(frame, false)
+  if opCurrent(smOwn.op, stamp):
+    sm_connect_ind(status, 0xFFFF)
+
 {.emit: "__attribute__((optimize(\"crossjumping\"))) void sm_auth_send(unsigned short, void*);".}
 proc sm_auth_send*(authSeqNum: uint16, challenge: pointer) {.exportc, cdecl.} =
   ## Send an authentication frame (166 instructions in blob).
@@ -2830,8 +2839,7 @@ proc sm_auth_send*(authSeqNum: uint16, challenge: pointer) {.exportc, cdecl.} =
   let stamp = smOwn.op.serial
   var frame: pointer
   template fail(status: uint16) =
-    if frame != nil: txl_frame_release(frame, false)
-    if opCurrent(smOwn.op, stamp): sm_connect_ind(status, 0xFFFF)
+    smReportFrameBuildFailure(frame, stamp, status)
     return
 
   let vifIdx = ci.vifIdx
@@ -2900,11 +2908,7 @@ proc sm_auth_send*(authSeqNum: uint16, challenge: pointer) {.exportc, cdecl.} =
   hdr.duration = 0
 
   # Copy DA (6 bytes) from BSSID to frame body+352
-  discard c_memcpy(addr hdr.addr1[0], bssidPtr, 6)
-  # Copy SA (6 bytes) from VIF+80 to frame body+358
-  discard c_memcpy(addr hdr.addr2[0], vifTxSa, 6)
-  # Copy BSSID (6 bytes) from BSSID to frame body+364
-  discard c_memcpy(addr hdr.addr3[0], bssidPtr, 6)
+  copyTxMacHeaderAddresses(hdr, bssidPtr, vifTxSa, bssidPtr)
 
   # Generate and write sequence number (frame body+370..371)
   hdr.seqCtrl = txl_get_seq_ctrl()  # blob uses txl_get_seq_ctrl for sequence numbers
@@ -2957,30 +2961,31 @@ proc sm_auth_send*(authSeqNum: uint16, challenge: pointer) {.exportc, cdecl.} =
   let thdBase = thd.payloadStart
   thd.payloadEnd = thdBase - 1 + totalLen
   thd.frameLen = totalLen + 4
-  let authRawLen = if totalLen > nimFwDbgAuthTxRaw.len.uint32:
-    nimFwDbgAuthTxRaw.len.uint32
-  else:
-    totalLen
-  nimFwDbgAuthCfmPush = 0
-  nimFwDbgAuthCfmFrame = 0
-  nimFwDbgAuthCfmEvt = 0
-  nimFwDbgAuthCfmStatus = 0
-  nimFwDbgAuthCfmHwStatus = 0
-  nimFwDbgAuthCfmThdFlags = 0
-  nimFwDbgAuthCfmFinalFail16 = 0
-  nimFwDbgAuthCfmAckOk23 = 0
-  nimFwDbgAuthCfmAckFail = 0
-  nimFwDbgAuthCfmDesc = 0
-  nimFwDbgAuthCfmMeta = 0
-  nimFwDbgAuthCfmFc = 0
-  nimFwDbgAuthTxLen = totalLen
-  nimFwDbgAuthTxMeta = authSeqNum.uint32 or (authAlgo.uint32 shl 16) or
-    (vifIdx.uint32 shl 24) or (staIdx.uint32 shl 28)
-  nimFwDbgAuthTxDesc = thd.frameLen or (authRawLen shl 16)
-  discard c_memset(addr nimFwDbgAuthTxRaw[0], 0, nimFwDbgAuthTxRaw.len.csize_t)
-  discard c_memcpy(addr nimFwDbgAuthTxRaw[0],
-                   cast[pointer](addr link.macHeader[0]),
-                   authRawLen.csize_t)
+  when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+    let authRawLen = if totalLen > nimFwDbgAuthTxRaw.len.uint32:
+      nimFwDbgAuthTxRaw.len.uint32
+    else:
+      totalLen
+    nimFwDbgAuthCfmPush = 0
+    nimFwDbgAuthCfmFrame = 0
+    nimFwDbgAuthCfmEvt = 0
+    nimFwDbgAuthCfmStatus = 0
+    nimFwDbgAuthCfmHwStatus = 0
+    nimFwDbgAuthCfmThdFlags = 0
+    nimFwDbgAuthCfmFinalFail16 = 0
+    nimFwDbgAuthCfmAckOk23 = 0
+    nimFwDbgAuthCfmAckFail = 0
+    nimFwDbgAuthCfmDesc = 0
+    nimFwDbgAuthCfmMeta = 0
+    nimFwDbgAuthCfmFc = 0
+    nimFwDbgAuthTxLen = totalLen
+    nimFwDbgAuthTxMeta = authSeqNum.uint32 or (authAlgo.uint32 shl 16) or
+      (vifIdx.uint32 shl 24) or (staIdx.uint32 shl 28)
+    nimFwDbgAuthTxDesc = thd.frameLen or (authRawLen shl 16)
+    discard c_memset(addr nimFwDbgAuthTxRaw[0], 0, nimFwDbgAuthTxRaw.len.csize_t)
+    discard c_memcpy(addr nimFwDbgAuthTxRaw[0],
+                     cast[pointer](addr link.macHeader[0]),
+                     authRawLen.csize_t)
   let authTrace = cast[ptr AuthBodyTraceView](authBodyPtr)
   let authAlgoSeqTraceWord =
     authTrace.fixed.authAlgo.uint32 or (authTrace.fixed.authSeq.uint32 shl 16)
@@ -3048,7 +3053,8 @@ proc sm_auth_send*(authSeqNum: uint16, challenge: pointer) {.exportc, cdecl.} =
     mm.rxFilterExtra = mm.rxFilterExtra or SCAN_ACTIVE_RX_FILTER_BITS
     mm.rxFilterBase = 0x7FFFFFDE'u32
     mm_rx_filter_set()
-  nimFwDbgAuthRxCtrl = regRead(MACHW_RX_CNTRL_REG)
+  when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+    nimFwDbgAuthRxCtrl = regRead(MACHW_RX_CNTRL_REG)
   # Keep the allocator/TPC policy unless the bench workaround is requested.
   when defined(bl808WifiMgmtRetryWorkaround):
     applyConservativeMgmtTxRetryPolicy(link)
@@ -3121,8 +3127,7 @@ proc sm_assoc_req_send*() {.exportc, cdecl.} =
   let stamp = smOwn.op.serial
   var frame: pointer
   template fail(status: uint16) =
-    if frame != nil: txl_frame_release(frame, false)
-    if opCurrent(smOwn.op, stamp): sm_connect_ind(status, 0xFFFF)
+    smReportFrameBuildFailure(frame, stamp, status)
     return
   let vifIdx = connectInfoView(connInfo).vifIdx
   var staIdx: uint8
@@ -3163,11 +3168,7 @@ proc sm_assoc_req_send*() {.exportc, cdecl.} =
   nimFwDbgMacHwHi = regRead(MACHW_BASE + 0x14'u)
 
   # DA from sta_info_tab+4 (blob: memcpy at 0x8e)
-  discard c_memcpy(addr hdr.addr1[0], staMac, 6.csize_t)
-  # SA from vifEntry+80 (blob: memcpy at 0xa0)
-  discard c_memcpy(addr hdr.addr2[0], addr own.bytes[0], 6.csize_t)
-  # BSSID from sta_info_tab+4 (blob: memcpy at 0xb0)
-  discard c_memcpy(addr hdr.addr3[0], staMac, 6.csize_t)
+  copyTxMacHeaderAddresses(hdr, staMac, addr own.bytes[0], staMac)
 
   # Sequence control via txl_get_seq_ctrl (blob at 0xb8)
   let seqCtrl = txl_get_seq_ctrl()
@@ -3240,34 +3241,36 @@ proc sm_assoc_req_send*() {.exportc, cdecl.} =
   let thdBase = thd.payloadStart
   thd.payloadEnd = thdBase + 23'u32 + builtLen
   thd.frameLen = builtLen + 28'u32
-  nimFwDbgAssocReqMeta =
-    vifIdx.uint32 or (staIdx.uint32 shl 8) or
-      (builtLen.uint32 shl 16) or (assocBodyLen.uint32 shl 24)
+  when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+    nimFwDbgAssocReqMeta =
+      vifIdx.uint32 or (staIdx.uint32 shl 8) or
+        (builtLen.uint32 shl 16) or (assocBodyLen.uint32 shl 24)
   let assocTotalLen = sizeof(MacDataFrameHeaderView).uint32 + builtLen
   desc.frameLen = assocTotalLen.uint16
   desc.seqPassthrough = assocTotalLen.uint16
-  let assocRawLen = if assocTotalLen > nimFwDbgAssocReqRaw.len.uint32:
-    nimFwDbgAssocReqRaw.len.uint32
-  else:
-    assocTotalLen
-  nimFwDbgAssocReqDesc = thd.frameLen or (assocRawLen shl 16)
-  nimFwDbgAssocCfmPush = 0
-  nimFwDbgAssocCfmFrame = 0
-  nimFwDbgAssocCfmEvt = 0
-  nimFwDbgAssocCfmStatus = 0
-  nimFwDbgAssocCfmHwStatus = 0
-  nimFwDbgAssocCfmThdFlags = 0
-  nimFwDbgAssocCfmFinalFail16 = 0
-  nimFwDbgAssocCfmAckOk23 = 0
-  nimFwDbgAssocCfmAckFail = 0
-  nimFwDbgAssocCfmDesc = 0
-  nimFwDbgAssocCfmMeta = 0
-  nimFwDbgAssocCfmFc = 0
-  discard c_memset(addr nimFwDbgAssocReqRaw[0], 0,
-                   nimFwDbgAssocReqRaw.len.csize_t)
-  discard c_memcpy(addr nimFwDbgAssocReqRaw[0],
-                   cast[pointer](addr link.macHeader[0]),
-                   assocRawLen.csize_t)
+  when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+    let assocRawLen = if assocTotalLen > nimFwDbgAssocReqRaw.len.uint32:
+      nimFwDbgAssocReqRaw.len.uint32
+    else:
+      assocTotalLen
+    nimFwDbgAssocReqDesc = thd.frameLen or (assocRawLen shl 16)
+    nimFwDbgAssocCfmPush = 0
+    nimFwDbgAssocCfmFrame = 0
+    nimFwDbgAssocCfmEvt = 0
+    nimFwDbgAssocCfmStatus = 0
+    nimFwDbgAssocCfmHwStatus = 0
+    nimFwDbgAssocCfmThdFlags = 0
+    nimFwDbgAssocCfmFinalFail16 = 0
+    nimFwDbgAssocCfmAckOk23 = 0
+    nimFwDbgAssocCfmAckFail = 0
+    nimFwDbgAssocCfmDesc = 0
+    nimFwDbgAssocCfmMeta = 0
+    nimFwDbgAssocCfmFc = 0
+    discard c_memset(addr nimFwDbgAssocReqRaw[0], 0,
+                     nimFwDbgAssocReqRaw.len.csize_t)
+    discard c_memcpy(addr nimFwDbgAssocReqRaw[0],
+                     cast[pointer](addr link.macHeader[0]),
+                     assocRawLen.csize_t)
   let assocFixed = cast[ptr AssocReqFixedBodyView](assocBodyPtr)
   let assocCapabilityListenTraceWord =
     assocFixed.capabilityInfo.uint32 or (assocFixed.listenInterval.uint32 shl 16)
@@ -3379,7 +3382,7 @@ proc sm_assoc_done*(aid: uint16) {.exportc, cdecl.} =
   smAssocDone(vif, station, aid, false)
 
 {.emit: "__attribute__((optimize(\"crossjumping\"))) void sm_auth_handler(void*);".}
-proc sm_auth_handler*(param: pointer) {.exportc, cdecl.} =
+proc sm_auth_handler*(param: pointer) {.exportc, cdecl, noinline.} =
   ## Validate the RX body before taking ownership of this response.
   if param == nil: return
   let payloadLength = keMsgHdrFromPayload(param).paramLen
@@ -3480,7 +3483,7 @@ proc sm_auth_handler*(param: pointer) {.exportc, cdecl.} =
       else:
         "SAE Authentication parse failure, auth seq num= %d\r\n"
       cast[proc(level: uint32; tag, file: cstring; line: cint;
-                format: cstring) {.cdecl, varargs.}](logFn)(
+                format: cstring) {.cdecl, varargs, raises: [].}](logFn)(
         3, nil, "sm.c", line, format, sequence.cint)
     if processed != -8:
       sm_connect_ind(WLAN_FW_AUTHENTICATION_FAIILURE.uint16, 0)
@@ -3885,12 +3888,8 @@ proc sm_handle_supplicant_result*(result_code: uint8, reason: uint16) {.exportc,
   hdr.duration = 0
 
   # Copy addresses (DA=BSSID, SA=own MAC, BSSID)
-  discard c_memcpy(addr hdr.addr1[0],
-                   cast[pointer](addr sta.macAddr[0]), 6.csize_t)
-  discard c_memcpy(addr hdr.addr2[0],
-                   addr vif.macAddr[0], 6.csize_t)
-  discard c_memcpy(addr hdr.addr3[0],
-                   cast[pointer](addr sta.macAddr[0]), 6.csize_t)
+  copyTxMacHeaderAddresses(hdr,
+    cast[pointer](addr sta.macAddr[0]), addr vif.macAddr[0], cast[pointer](addr sta.macAddr[0]))
 
   # Get sequence control (blob: txl_get_seq_ctrl).
   let seqCtrl = txl_get_seq_ctrl()
@@ -3953,12 +3952,16 @@ proc smTrySubmitSaQuery(staIdx: uint8, action: uint8, transId: uint16;
     vifEpoch: peer.epoch, stationEpoch: peer.stationEpoch, resetEpoch: txResetEpoch)
   # A response need not belong to our outstanding query, but cannot span a flush.
   let queryResetEpoch = smSaQueryResetEpoch
+  proc queryPeerCurrent(queryEpoch, resetEpoch: uint32; owner {.byref.}: typeof(peer);
+                        station: uint8; entry: typeof(vif);
+                        serial: ptr uint32): bool {.noinline.} =
+    not smSaQueryResetting and queryEpoch == smSaQueryResetEpoch and
+      owner.station == station and mmVifCurrent(owner) and
+      resetEpoch == txResetEpoch and not txlResetting() and
+      entry.vifType == VIF_TYPE_STA and entry.state != 0 and
+      (serial == nil or smSaQueryCurrent(serial[]))
   template currentPeer(): bool =
-    not smSaQueryResetting and queryResetEpoch == smSaQueryResetEpoch and
-      peer.station == staIdx and mmVifCurrent(peer) and
-      identity.resetEpoch == txResetEpoch and not txlResetting() and
-      vif.vifType == VIF_TYPE_STA and vif.state != 0 and
-      (querySerial == nil or smSaQueryCurrent(querySerial[]))
+    queryPeerCurrent(queryResetEpoch, identity.resetEpoch, peer, staIdx, vif, querySerial)
   if not currentPeer(): return saQueryBuildRejected
   let frame = txl_frame_get(512)
   if frame == nil:
@@ -3984,9 +3987,8 @@ proc smTrySubmitSaQuery(staIdx: uint8, action: uint8, transId: uint16;
   let hdr = hostTxDataHeader(desc)
   hdr.frameControl = 0x00D0'u16
   hdr.duration = 0
-  discard c_memcpy(addr hdr.addr1[0], addr sta.macAddr[0], 6.csize_t)
-  discard c_memcpy(addr hdr.addr2[0], addr vif.macAddr[0], 6.csize_t)
-  discard c_memcpy(addr hdr.addr3[0], addr sta.macAddr[0], 6.csize_t)
+  copyTxMacHeaderAddresses(hdr,
+    addr sta.macAddr[0], addr vif.macAddr[0], addr sta.macAddr[0])
   hdr.seqCtrl = txl_get_seq_ctrl()
   desc.hdrLen = 0
   desc.secTailLen = 0
@@ -4173,46 +4175,30 @@ proc apmCancelPendingForVif(vifIdx: uint8) =
       if pending.generation == generation:
         apmPendingClear(index)
 
-proc apmStartPendingForVif(vifIdx: uint8): bool =
+proc apmStartPendingForVif(vifIdx: uint8): bool {.raises: [].} =
   let request = apmEnvView().connectInfo
   request != nil and apmStartInfoView(request).vifIdx == vifIdx
 
-proc apmSessionCurrent(vifIdx: uint8; epoch: uint32): bool =
+proc apmSessionCurrent(vifIdx: uint8; epoch: uint32): bool {.raises: [].} =
   apmVifRunning(vifIdx) and rxVifEpochs[vifIdx] == epoch
 
+proc apmFreeRollbackBuffers() =
+  let reserve = apmRollbackReserve
+  apmRollbackReserve = nil
+  if reserve != nil: ke_msg_free(keMsgHdrFromPayload(reserve))
+
+proc apmAllocateMessageReserve(): ptr ApmControlReserve {.noinline.} =
+  cast[ptr ApmControlReserve](
+    ke_msg_alloc(0, TASK_APM, TASK_MM, sizeof(ApmControlReserve).uint32))
+
 proc apmPrepareRollbackBuffers(): bool =
-  var complete = true
-  for index in 0 ..< apmRollbackCommands.len:
-    if apmRollbackCommands[index] == nil or apmRollbackReplies[index] == nil:
-      complete = false
-  if complete:
-    return true
-  for pool in [addr apmRollbackCommands, addr apmRollbackReplies]:
-    for message in pool[].mitems:
-      if message != nil:
-        ke_msg_free(keMsgHdrFromPayload(message))
-        message = nil
-  for index in 0 ..< apmRollbackCommands.len:
-    let id = [ME_SET_PS_DISABLE_REQ, MM_SET_VIF_STATE_REQ, ME_SET_ACTIVE_REQ][index]
-    let destination = if index == 1: TASK_MM else: TASK_ME
-    let length = if index == 1: MmSetVifStateReqPayloadSize else: MeSetActiveReqPayloadSize
-    apmRollbackCommands[index] = ke_msg_alloc(id, destination, TASK_APM, length)
-    apmRollbackReplies[index] = ke_msg_alloc(0, TASK_APM, TASK_MM, 1)
-    if apmRollbackCommands[index] == nil or apmRollbackReplies[index] == nil:
-      for pool in [addr apmRollbackCommands, addr apmRollbackReplies]:
-        for message in pool[].mitems:
-          if message != nil:
-            ke_msg_free(keMsgHdrFromPayload(message))
-            message = nil
-      return false
-  true
+  if apmRollbackReserve == nil: apmRollbackReserve = apmAllocateMessageReserve()
+  apmRollbackReserve != nil
 
 proc apmPrepareStartReplies(): bool =
-  # Keep the teardown reserve through successful startup for allocation-free stop.
-  for reply in apmStartReplyPool.mitems:
-    reply = ke_msg_alloc(0, TASK_APM, TASK_MM, 1)
-    if reply == nil:
-      return false
+  let startup = apmAllocateMessageReserve()
+  if startup == nil: return false
+  apmReserveReplies(startup, 0)
   apmPrepareRollbackBuffers()
 
 when defined(bl808WifiApHttpSmoke):
@@ -4241,12 +4227,12 @@ when defined(bl808WifiApHttpSmoke):
 
 proc apmSendStartRequest(request: pointer) =
   assert apmStartRequest == nil and apmStartReply == nil
-  assert apmStartReplyIndex < apmStartReplyPool.len
+  assert apmUnsentReplies != nil
   let header = keMsgHdrFromPayload(request)
   apmStartRequest = request
-  apmStartReply = apmStartReplyPool[apmStartReplyIndex]
-  apmStartReplyPool[apmStartReplyIndex] = nil
+  apmStartReply = addr apmUnsentReplies.cells[apmStartReplyIndex].payload
   inc apmStartReplyIndex
+  if apmStartReplyIndex == 6: apmUnsentReplies = nil
   apmStartReplyId = header.id + 1
   apmStartReplySource = header.destId
   apmStartReplyPublished = false
@@ -4282,9 +4268,6 @@ proc apmConsumeStartReply(reply: pointer): bool =
   apmStartReplyPublished = false
   true
 
-proc apmStartMessageMatches(node: ptr CoListHdr, payload: pointer): bool {.cdecl.} =
-  keMsgPayload(cast[ptr KeMsgHdr](node)) == payload
-
 proc apmCancelStartExchange() =
   let request = apmStartRequest
   let reply = apmStartReply
@@ -4292,21 +4275,18 @@ proc apmCancelStartExchange() =
   apmStartRequest = nil
   apmStartReply = nil
   apmStartReplyPublished = false
+  let remaining = apmUnsentReplies
+  let nextReply = apmStartReplyIndex
+  apmUnsentReplies = nil
   apmStartReplyIndex = 0
-  for queue in [addr keMsgQueueSent, addr keMsgQueueSaved]:
-    for payload in [request, (if replyPublished: reply else: nil)]:
-      if payload != nil:
-        let saved = irqSave()
-        let node = ke_queue_extract(queue, apmStartMessageMatches, payload)
-        irqRestore(saved)
-        if node != nil:
-          ke_msg_free(node)
+  # Taking the confirmation clears the request before publishing the reply.
+  # Only one of them can still be queued.
+  keCancelQueuedPayload(if replyPublished: reply else: request)
   if reply != nil and not replyPublished:
     ke_msg_free(keMsgHdrFromPayload(reply))
-  for reserved in apmStartReplyPool.mitems:
-    if reserved != nil:
-      ke_msg_free(keMsgHdrFromPayload(reserved))
-      reserved = nil
+  if remaining != nil:
+    for index in nextReply ..< remaining.cells.len.uint8:
+      ke_msg_free(addr remaining.cells[index].header)
 
 proc apmFreeStartBuffers(keepRollbackBuffers = false) =
   let apm = apmEnvView()
@@ -4318,12 +4298,7 @@ proc apmFreeStartBuffers(keepRollbackBuffers = false) =
     if message != nil: ke_msg_free(keMsgHdrFromPayload(message))
   apmStartBeaconMessage = nil
   apmStartVifMessage = nil
-  if not keepRollbackBuffers:
-    for commands in [addr apmRollbackCommands, addr apmRollbackReplies]:
-      for message in commands[].mitems:
-        if message != nil:
-          ke_msg_free(keMsgHdrFromPayload(message))
-          message = nil
+  if not keepRollbackBuffers: apmFreeRollbackBuffers()
   let beacon = apm.pendingBeaconBuffer
   apm.pendingBeaconBuffer = nil
   if beacon != nil:
@@ -4365,6 +4340,21 @@ proc apm_init*() {.exportc, cdecl.} =
   apm.staCount = 0
   ke_state_set(TASK_APM, ApmIdleState)
 
+proc apmClearSecurityFields(apm: ptr ApmEnvView) {.noinline.} =
+  apm.embeddedEnabled = 0
+  apm.cryptoType = 0
+  discard c_memset(addr apm.securityIe[0], 0, apm.securityIe.len.csize_t)
+
+proc apmNotifySecurityStopped(context: pointer) {.noinline.} =
+  if context != nil and wpa_cbs != nil and wpaCallbacks().apStopped != nil:
+    discard cast[proc(p: pointer): bool {.cdecl.}](wpaCallbacks().apStopped)(context)
+
+proc apmReleaseSecurity(apm: ptr ApmEnvView) {.noinline.} =
+  let context = apm.hostapdCtx
+  apm.hostapdCtx = nil
+  apmClearSecurityFields(apm)
+  apmNotifySecurityStopped(context)
+
 proc apmFinishStop() =
   let apm = apmEnvView()
   let vifIdx = apmStopVifIdx
@@ -4373,13 +4363,7 @@ proc apmFinishStop() =
   apmFreeStartBuffers()
   if vifChannelForIdx(vifIdx).chanCtxt != nil:
     chan_ctxt_unlink(vifIdx)
-  let context = apm.hostapdCtx
-  apm.hostapdCtx = nil
-  apm.embeddedEnabled = 0
-  apm.cryptoType = 0
-  discard c_memset(addr apm.securityIe[0], 0, apm.securityIe.len.csize_t)
-  if context != nil and wpa_cbs != nil and wpaCallbacks().apStopped != nil:
-    discard cast[proc(p: pointer): bool {.cdecl.}](wpaCallbacks().apStopped)(context)
+  apmReleaseSecurity(apm)
   apmStopActive = false
   apmStoppingVifs = apmStoppingVifs and not (1'u8 shl vifIdx)
   ke_state_set(TASK_APM, ApmIdleState)
@@ -4415,29 +4399,26 @@ proc apmBeginStartRollback(status: uint8) =
   if not mm_bcn_stop(vifChannelForIdx(vifIdx)):
     return
   apmRollbackHaltPending = false
-  let commands = apmRollbackCommands
-  let replies = apmRollbackReplies
-  apmRollbackCommands = default(typeof(apmRollbackCommands))
-  apmRollbackReplies = default(typeof(apmRollbackReplies))
+  let reserve = apmRollbackReserve
+  apmRollbackReserve = nil
   apmFreeStartBuffers()
-  for index in 0 ..< commands.len:
-    assert commands[index] != nil and replies[index] != nil
-    case index
-    of 0:
-      let request = cast[ptr MeSetPsDisableReqPayload](commands[index])
-      request.disable = 0
-      request.vifIdx = vifIdx
-    of 1:
-      let request = cast[ptr MmSetVifStateReqPayload](commands[index])
-      request.state = 0
-      request.vifIdx = vifIdx
-    else:
-      let request = cast[ptr MeSetActiveReqPayload](commands[index])
-      request.active = 0
-      request.vifIdx = vifIdx
+  const ids = [ME_SET_PS_DISABLE_REQ, MM_SET_VIF_STATE_REQ, ME_SET_ACTIVE_REQ]
+  const lengths = [MeSetPsDisableReqPayloadSize, MmSetVifStateReqPayloadSize,
+                   MeSetActiveReqPayloadSize]
+  static:
+    doAssert offsetof(MeSetPsDisableReqPayload, vifIdx) == MeSetPsDisableReqPayloadSize.int - 1
+    doAssert offsetof(MmSetVifStateReqPayload, vifIdx) == MmSetVifStateReqPayloadSize.int - 1
+    doAssert offsetof(MeSetActiveReqPayload, vifIdx) == MeSetActiveReqPayloadSize.int - 1
+  for index, id in ids:
+    let command = addr reserve.cells[index]
+    command.header = KeMsgHdr(id: id, srcId: TASK_APM,
+      destId: (id shr 10).uint8, paramLen: lengths[index])
+    # All three requests end in vifIdx; earlier fields are zero for teardown.
+    let payload = cast[ptr UncheckedArray[uint8]](addr command.payload)
+    payload[lengths[index] - 1] = vifIdx
     co_list_push_back(addr apm.pendingBssParams,
-                      cast[ptr CoListHdr](keMsgHdrFromPayload(commands[index])))
-    apmStartReplyPool[index] = replies[index]
+                      cast[ptr CoListHdr](addr command.header))
+  apmReserveReplies(reserve, 3)
   ke_state_set(TASK_APM, ApmActiveState)
   apmContinueStartRollback()
 
@@ -4556,7 +4537,7 @@ proc apm_start_cfm*(param: pointer) {.exportc, cdecl.} =
     let logFn = getLogFunc(204)
     if logFn != nil:
       cast[proc(level: uint32; tag, file: cstring; line: cint;
-                format: cstring) {.cdecl, varargs.}](logFn)(
+                format: cstring) {.cdecl, varargs, raises: [].}](logFn)(
         2, nil, "apm.c", 94, "--- APM start cfm, %s\r\n", cstring"apm_start_cfm")
 
     # 5. Store AP STA index into msg and apm_env
@@ -4592,7 +4573,7 @@ proc apm_start_cfm*(param: pointer) {.exportc, cdecl.} =
   let logFn2 = getLogFunc(204)
   if logFn2 != nil:
     cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](logFn2)(
+              format: cstring) {.cdecl, varargs, raises: [].}](logFn2)(
       1, nil, "apm.c", 120, "%s: start apm timer\r\n", cstring"apm_start_cfm")
 
   apm.connectInfo = nil
@@ -4606,13 +4587,7 @@ proc apm_start_cfm*(param: pointer) {.exportc, cdecl.} =
   else:
     let vif = vifChannelForIdx(completedVif)
     if vif.chanCtxt != nil: chan_ctxt_unlink(completedVif)
-    let context = apm.hostapdCtx
-    apm.hostapdCtx = nil
-    apm.embeddedEnabled = 0
-    apm.cryptoType = 0
-    discard c_memset(addr apm.securityIe[0], 0, apm.securityIe.len.csize_t)
-    if context != nil and wpa_cbs != nil and wpaCallbacks().apStopped != nil:
-      discard cast[proc(p: pointer): bool {.cdecl.}](wpaCallbacks().apStopped)(context)
+    apmReleaseSecurity(apm)
     discard ke_reschedule_saved_messages(TASK_MM)
   ke_msg_send(msg)
 
@@ -4640,40 +4615,31 @@ proc apm_set_bss_param*(param: pointer): bool {.exportc, cdecl, discardable.} =
     let msgHdr = cast[ptr CoListHdr](keMsgHdrFromPayload(msg))
     co_list_push_back(apmListPtr, msgHdr)
 
-  # Alloc all 5 up front (blob 0x2e..0x78)
-  let msgPs     = ke_msg_alloc(ME_SET_PS_DISABLE_REQ,  TASK_ME, TASK_APM,
-                               MeSetPsDisableReqPayloadSize)
-  let msgBssid  = ke_msg_alloc(MM_SET_BSSID_REQ,        TASK_MM, TASK_APM,
-                               MmSetBssidReqPayloadSize)
-  let msgRates  = ke_msg_alloc(MM_SET_BASIC_RATES_REQ,  TASK_MM, TASK_APM,
-                               MmSetBasicRatesReqPayloadSize)
-  let msgBcn    = ke_msg_alloc(MM_SET_BEACON_INT_REQ,   TASK_MM, TASK_APM,
-                               MmSetBeaconIntReqPayloadSize)
-  let msgActive = ke_msg_alloc(ME_SET_ACTIVE_REQ,       TASK_ME, TASK_APM,
-                               MeSetActiveReqPayloadSize)
-  let messages = [msgPs, msgBssid, msgRates, msgBcn, msgActive]
-  for message in messages:
-    if message == nil:
-      for owned in messages:
-        if owned != nil: ke_msg_free(keMsgHdrFromPayload(owned))
-      return false
+  var messages: array[5, pointer]
+  if not bssAllocateRequests(messages, TASK_APM):
+    return false
+  let msgActive = messages[4]
+  let msgPs = messages[0]
+  let msgBssid = messages[1]
+  let msgRates = messages[2]
+  let msgBcn = messages[3]
 
   # 1. ME_SET_PS_DISABLE_REQ -> push at 0xAC
-  if msgPs != nil:
+  block:
     let req = cast[ptr MeSetPsDisableReqPayload](msgPs)
     req.disable = 1
     req.vifIdx = vifIdx
     pushMsg(msgPs)
 
   # 2. MM_SET_BSSID_REQ: memcpy (blob 0xBC), push at 0xD8
-  if msgBssid != nil:
+  block:
     let req = cast[ptr MmSetBssidReqPayload](msgBssid)
     discard c_memcpy(addr req.bssid[0], cast[pointer](addr vif.macAddr[0]), 6)
     req.vifIdx = vifIdx
     pushMsg(msgBssid)
 
   # 3. MM_SET_BASIC_RATES_REQ: rate bitfield (blob 0xEC), push at 0x10A
-  if msgRates != nil:
+  block:
     let req = cast[ptr MmSetBasicRatesReqPayload](msgRates)
     let rateBits = me_legacy_rate_bitfield_build(
       cast[pointer](addr apInfo.staRateSeed[0]), 1)
@@ -4683,14 +4649,14 @@ proc apm_set_bss_param*(param: pointer): bool {.exportc, cdecl, discardable.} =
     pushMsg(msgRates)
 
   # 4. MM_SET_BEACON_INT_REQ -> push at 0x12E
-  if msgBcn != nil:
+  block:
     let req = cast[ptr MmSetBeaconIntReqPayload](msgBcn)
     req.interval = apInfo.beaconInterval
     req.vifIdx = vifIdx
     pushMsg(msgBcn)
 
   # 5. ME_SET_ACTIVE_REQ -> push at 0x14E
-  if msgActive != nil:
+  block:
     let req = cast[ptr MeSetActiveReqPayload](msgActive)
     req.active = 1
     req.vifIdx = vifIdx
@@ -4818,7 +4784,7 @@ proc apm_sta_remove*(vifIdx, staIdx: uint8,
     let hw6 = sta.macAddr[2].uint16 or (sta.macAddr[3].uint16 shl 8)
     let hw8 = sta.macAddr[4].uint16 or (sta.macAddr[5].uint16 shl 8)
     cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](logFn)(
+              format: cstring) {.cdecl, varargs, raises: [].}](logFn)(
       2, nil, "apm.c", 1090,
       "%s: sta_idx = %d, sta->mac_addr: %x:%x:%x\r\n",
       cstring"apm_sta_remove", staIdx.cint, hw4.cuint, hw6.cuint, hw8.cuint)
@@ -5074,7 +5040,6 @@ proc apm_assoc_req_handler*(param: pointer, reassoc: uint32 = 0) {.exportc, cdec
   if not apmSessionCurrent(vifIdx, epoch):
     ke_msg_free(keMsgHdrFromPayload(msg))
     return
-  msg[] = default(ApmAssocStaAddIndPayload)
   discard c_memcpy(addr msg.macAddr[0], staMac, 6.csize_t)
   msg.vifIdx = vifIdx
   msg.assocWord16 = rx.assocWord16
@@ -5219,18 +5184,7 @@ proc apm_assoc_req_handler*(param: pointer, reassoc: uint32 = 0) {.exportc, cdec
   apm_send_mlme(cast[pointer](vif), frameType, staMac,
     cast[pointer](apm_tx_cfm_handler), msg, cast[pointer](status.uint))
 
-proc apm_deauth_handler*(param: pointer) {.exportc, cdecl.} =
-  ## Handle deauthentication frame in AP mode (similar structure to disassoc, ~50 instrs).
-  ## Nearly identical to apm_disassoc_handler but uses type=2 (deauth).
-  ##
-  ## a0 = RX frame descriptor (param).
-  ## Flow:
-  ##   1. Read vifIdx from param[8]; if 0xFF, return.
-  ##   2. Read staIdx from param[7]; if 0xFF, return.
-  ##   3. Extract reason code from param[56..57] (LE16).
-  ##   4. Log at line 1054 with reason code.
-  ##   5. Get STA MAC from param+42.
-  ##   6. Tail-call apm_sta_delete(staIdx, macAddr, 2, reason) to remove STA.
+proc apmHandlePeerDisconnect(param: pointer; disassociation: bool) {.noinline.} =
   if not apmRxFrameFits(param, 26):
     return
   let rx = apmRxMgmtPrefix(param)
@@ -5246,75 +5200,34 @@ proc apm_deauth_handler*(param: pointer) {.exportc, cdecl.} =
   if c_memcmp(addr sta.macAddr[0], addr rx.staMac[0], 6.csize_t) != 0:
     return
   let epoch = staDeleteEpoch(staIdx)
-
-  # Extract reason code from param[56..57] (LE16)
   let reason = rx.reason
-
-  # Log
   let logFn = getLogFunc(204)
   if logFn != nil:
+    let line = if disassociation: 1074.cint else: 1054.cint
+    let format: cstring = if disassociation:
+        "Disassociate by STA, Wlan802.11 reason code = %d\r\n"
+      else:
+        "Deauth by STA, Wlan802.11 reason code = %d\r\n"
     cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](logFn)(
-      2, nil, "apm.c", 1054,
-      "Deauth by STA, Wlan802.11 reason code = %d\r\n", reason.cint)
+              format: cstring) {.cdecl, varargs, raises: [].}](logFn)(
+      2, nil, "apm.c", line, format, reason.cint)
 
   let staMac = cast[pointer](addr rx.staMac[0])
+  if disassociation:
+    if not staDeleteIsCurrent(staIdx, epoch):
+      return
+    let vif = vifChannelForIdx(vifIdx)
+    apm_send_mlme(cast[pointer](vif), 0xC0, staMac, nil, nil, cast[pointer](2'u))
   if staDeleteIsCurrent(staIdx, epoch):
-    discard apm_sta_delete(staIdx, staMac, WLAN_FW_APM_DEATUH_BY_STA.uint16, reason)
+    let kind = if disassociation: WLAN_FW_APM_DISASSOCIATE_BY_STA.uint16
+               else: WLAN_FW_APM_DEATUH_BY_STA.uint16
+    discard apm_sta_delete(staIdx, staMac, kind, reason)
+
+proc apm_deauth_handler*(param: pointer) {.exportc, cdecl.} =
+  apmHandlePeerDisconnect(param, false)
 
 proc apm_disassoc_handler*(param: pointer) {.exportc, cdecl.} =
-  ## Handle disassociation frame in AP mode (58 instructions in blob).
-  ## Very similar to apm_deauth_handler but uses frame type 0xC0 (disassoc)
-  ## and passes type=3 to the station delete function.
-  ##
-  ## a0 = RX frame descriptor (param).
-  ## Flow:
-  ##   1. Read vifIdx from param[8]; if 0xFF, return.
-  ##   2. Read staIdx from param[7]; if 0xFF, return.
-  ##   3. Extract reason code from param[56..57] (LE16).
-  ##   4. Log at line 1074 with reason code.
-  ##   5. Get VIF entry from the typed VIF table overlay.
-  ##   6. Get STA MAC from param+42.
-  ##   7. Call apm_send_mlme(vif, 0xC0, macAddr, nil, nil, nil) to send
-  ##      disassociation response.
-  ##   8. Tail-call apm_sta_delete(staIdx, macAddr, 3, reason) to remove STA.
-  if not apmRxFrameFits(param, 26):
-    return
-  let rx = apmRxMgmtPrefix(param)
-  let vifIdx = rx.vifIdx
-  if vifIdx.int >= MAX_VIFS:
-    return
-  let staIdx = rx.staIdx
-  if staIdx.int >= STA_INFO_TAB_ENTRIES:
-    return
-  let sta = staInfoForIdx(staIdx)
-  if sta.valid == 0 or sta.instNbr != vifIdx:
-    return
-  if c_memcmp(addr sta.macAddr[0], addr rx.staMac[0], 6.csize_t) != 0:
-    return
-  let epoch = staDeleteEpoch(staIdx)
-
-  # Extract reason code from param[56..57] (LE16)
-  let reason = rx.reason
-
-  # Log
-  let logFn = getLogFunc(204)
-  if logFn != nil:
-    cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](logFn)(
-      2, nil, "apm.c", 1074,
-      "Disassociate by STA, Wlan802.11 reason code = %d\r\n", reason.cint)
-
-  # Get VIF entry from the typed VIF table overlay.
-  let vif = vifChannelForIdx(vifIdx)
-  let staMac = cast[pointer](addr rx.staMac[0])
-
-  # Send disassociation response
-  if not staDeleteIsCurrent(staIdx, epoch):
-    return
-  apm_send_mlme(cast[pointer](vif), 0xC0, staMac, nil, nil, cast[pointer](2'u))
-  if staDeleteIsCurrent(staIdx, epoch):
-    discard apm_sta_delete(staIdx, staMac, WLAN_FW_APM_DISASSOCIATE_BY_STA.uint16, reason)
+  apmHandlePeerDisconnect(param, true)
 
 proc apm_beacon_handler*(param: pointer) {.exportc, cdecl, noinline.} =
   ## Handle beacon reception in AP mode.
@@ -5339,8 +5252,11 @@ proc apm_get_hostapd_ctx*(): pointer {.exportc, cdecl, noinline.} =
   ## separate global). Previous Nim read a separate Nim-only `hostapd_ctx`
   ## global that is never written by the firmware, so always returned nil.
   ## Blob: `auipc+lw of apm_env+0xac; ret`.
-  {.emit: ["asm volatile(\"\" ::: \"memory\");"].}
-  return apmEnvView().hostapdCtx
+  when defined(bl808WifiStationOnly):
+    return nil
+  else:
+    {.emit: ["asm volatile(\"\" ::: \"memory\");"].}
+    return apmEnvView().hostapdCtx
 
 proc apm_handle_eapol_input*(staIdx: uint8, rxBuf: pointer, rxLen: uint32) {.exportc, cdecl.} =
   ## Vendor slot 44 receives hostapd, the station's WPA context, and EAPOL.
@@ -5470,13 +5386,8 @@ proc apm_send_mlme*(vifEntry: pointer, frameType: uint16, destAddr: pointer,
   hdr.duration = 0
 
   # DA = destAddr.
-  discard c_memcpy(addr hdr.addr1[0], addr destination[0], 6.csize_t)
-
-  # SA = VIF MAC at vifEntry+80.
-  discard c_memcpy(addr hdr.addr2[0], addr vif.macAddr[0], 6.csize_t)
-
-  # BSSID = VIF MAC (same as SA for AP mode).
-  discard c_memcpy(addr hdr.addr3[0], addr vif.macAddr[0], 6.csize_t)
+  copyTxMacHeaderAddresses(hdr,
+    addr destination[0], addr vif.macAddr[0], addr vif.macAddr[0])
 
   let seqField = nextTxSeqCtrl()
   hdr.seqCtrl = seqField
@@ -5634,7 +5545,7 @@ proc apmPsCapture(staEntry: pointer): ApmPsSession =
       vifEpoch: rxVifEpochs[sta.instNbr])
     return
 
-proc apmPsSessionCurrent(identity: ApmPsSession): bool =
+proc apmPsSessionCurrent(identity {.byref.}: ApmPsSession): bool =
   if not identity.captured or identity.vif >= MAX_VIFS.uint8 or
       identity.station >= STA_INFO_TAB_ENTRIES.uint8 or
       rxVifEpochs[identity.vif] != identity.vifEpoch or
@@ -5645,7 +5556,7 @@ proc apmPsSessionCurrent(identity: ApmPsSession): bool =
     (identity.station >= STA_MGMT_FREE_STAS.uint8 or sta.valid != 0) and
     vifChannelForIdx(identity.vif).vifType == VIF_TYPE_AP
 
-proc apmPsTimRequest(identity: ApmPsSession; requiredTraffic, setFlag: uint8;
+proc apmPsTimRequest(identity {.byref.}: ApmPsSession; requiredTraffic, setFlag: uint8;
                      clearMask: uint8 = 0xFF) =
   if not apmPsSessionCurrent(identity):
     return
@@ -5878,9 +5789,10 @@ proc me_init*() {.exportc, cdecl.} =
   nimFwTrace("[WIFI-NIMFW] scanu_init begin")
   scanu_init()
   nimFwTrace("[WIFI-NIMFW] scanu_init done")
-  nimFwTrace("[WIFI-NIMFW] apm_init begin")
-  apm_init()
-  nimFwTrace("[WIFI-NIMFW] apm_init done")
+  when not defined(bl808WifiStationOnly):
+    nimFwTrace("[WIFI-NIMFW] apm_init begin")
+    apm_init()
+    nimFwTrace("[WIFI-NIMFW] apm_init done")
   nimFwTrace("[WIFI-NIMFW] sm_init begin")
   sm_init()
   nimFwTrace("[WIFI-NIMFW] sm_init done")
@@ -5975,26 +5887,31 @@ proc me_beacon_check*(vifIdx: uint8, frameLength: uint16, frame: pointer) {.expo
   var ieCursor = cast[uint](iesBuf)
   if iesLength.uint > high(uint) - ieCursor:
     return
+  var erp, power: ptr MacIeView
   var ieRemaining = iesLength
   while ieRemaining != 0:
     if ieRemaining < 2:
       return
     let ie = macIeAt(ieCursor)
     let size = ie.len.uint32 + 2'u32
-    if size > ieRemaining or
-        (ie.id in [32'u8, 42'u8] and ie.len != 1):
-      return
+    if size > ieRemaining: return
+    case ie.id
+    of 32:
+      if ie.len != 1: return
+      if power == nil: power = ie
+    of 42:
+      if ie.len != 1: return
+      if erp == nil: erp = ie
+    else: discard
     ieCursor += size.uint
     ieRemaining -= size
   let bss = vifBssStatus(vif)
   let previousBandwidth = bss.phyBandwidth
   let previousConstraint = bss.powerConstraint
-  bss.protectionFlags = 0
-  if chan.band == 0:
-    let erp = cast[ptr MacIeView](mac_ie_find(iesBuf, iesLength, 42))
-    if erp != nil and erp.len == 1:
-      bss.protectionFlags = (erp.macIePayload[0] and 7).uint16
-  me_extract_power_constraint(iesBuf, iesLength, vifBssInfoBase(vif))
+  bss.protectionFlags =
+    if chan.band == 0 and erp != nil: (erp.macIePayload[0] and 7).uint16 else: 0'u16
+  powerConstraintOutputAt(vifBssInfoBase(vif)).constraint =
+    if power != nil: power.macIePayload[0] else: 0'u8
   if bss.powerConstraint != previousConstraint:
     # A large received constraint must not wrap into a positive TX power.
     var power = max(chan.txPower.int - bss.powerConstraint.int,
@@ -6675,32 +6592,25 @@ proc meBuildAssociateReq(buf, assocInfo, reassocBssid, capParam, cursorOut,
     discard c_memcpy(addr fixedReq.reassocBssid[0], reassocBssid, 6)
   let ieStart = cast[uint](buf) + hdrSize.uint
   var cursor = cast[pointer](ieStart)
-  var totalLen = hdrSize
-
-  if not smTxFits(frame, cursor, assoc.ssidLen.uint32 + 2): return 0
-  totalLen += me_add_ie_ssid(addr cursor, assoc.ssidLen, addr assoc.ssidData[0])
-  if not smTxFits(frame, cursor, 0): return 0
 
   let ratesPtr = cast[pointer](addr assoc.basicRates[0])
   let rateCount = assoc.basicRates[0].uint32
-  if not smTxFits(frame, cursor, min(rateCount, 8'u32) + 2): return 0
-  totalLen += me_add_ie_supp_rates(addr cursor, ratesPtr)
-  if not smTxFits(frame, cursor, 0): return 0
-  if rateCount > 8:
-    if not smTxFits(frame, cursor, rateCount - 6): return 0
-    totalLen += me_add_ie_ext_supp_rates(addr cursor, ratesPtr)
-    if not smTxFits(frame, cursor, 0): return 0
-
   let assocIeSrc = cast[pointer](assoc.rsnIePtr)
   let assocIeLen = assoc.rsnIeLen.uint32
+  # SSID, rate IEs and the security bytes are written before any callouts.
+  let rateBytes = rateCount + (if rateCount > 8: 4'u32 else: 2'u32)
+  let prefixBytes = assoc.ssidLen.uint32 + 2 + rateBytes + assocIeLen
+  if not smTxFits(frame, cursor, prefixBytes): return 0
+  if assocIeLen != 0 and assocIeSrc == nil: return 0
+  discard me_add_ie_ssid(addr cursor, assoc.ssidLen, addr assoc.ssidData[0])
+  discard me_add_ie_supp_rates(addr cursor, ratesPtr)
+  if rateCount > 8:
+    discard me_add_ie_ext_supp_rates(addr cursor, ratesPtr)
   nimFwDbgVifIeLenAtAssoc = assocIeLen or (cast[uint32](assocIeSrc) shl 8)
   if assocIeLen != 0:
-    if assocIeSrc == nil or not smTxFits(frame, cursor, assocIeLen): return 0
     discard c_memcpy(cursor, assocIeSrc, assocIeLen.csize_t)
     cursor = cast[pointer](cast[uint](cursor) + assocIeLen.uint)
-    totalLen += assocIeLen
   nimFwTrace2U32("[WIFI-NIMFW] assoc_tx_sec ", secFlags, assocIeLen)
-  if not smTxFits(frame, cursor, 0): return 0
 
   if (secFlags and 1) != 0:
     if not smTxFits(frame, cursor, sizeof(WmmInfoIeView).uint32): return 0
@@ -6719,12 +6629,10 @@ proc meBuildAssociateReq(buf, assocInfo, reassocBssid, capParam, cursorOut,
     wmm.version = 1
     wmm.qosInfo = qosInfo
     cursor = addr wmm.next[0]
-    totalLen += sizeof(WmmInfoIeView).uint32
 
   if (secFlags and 2) != 0 and meEnvView().htSupp != 0:
     if not smTxFits(frame, cursor, 28): return 0
-    totalLen += me_add_ie_ht_capa(addr cursor)
-    if not smTxFits(frame, cursor, 0): return 0
+    discard me_add_ie_ht_capa(addr cursor)
 
   let sm = smEnvView()
   let vendorPtr = sm.vendorIePtr
@@ -6733,18 +6641,28 @@ proc meBuildAssociateReq(buf, assocInfo, reassocBssid, capParam, cursorOut,
     if vendorPtr == nil or not smTxFits(frame, cursor, vendorLen): return 0
     co_pack8p(cursor, vendorPtr, vendorLen)
     cursor = cast[pointer](cast[uint](cursor) + vendorLen.uint)
-    totalLen += vendorLen
-    if not smTxFits(frame, cursor, 0): return 0
   if cursorOut != nil: cast[ptr pointer](cursorOut)[] = cast[pointer](ieStart)
   if bodyLenOut != nil:
     cast[ptr uint16](bodyLenOut)[] = (cast[uint](cursor) - ieStart).uint16
-  totalLen
+  (cast[uint](cursor) - cast[uint](buf)).uint32
 
 proc me_build_associate_req_impl(buf: pointer, assocInfo: pointer,
     reassocBssid: pointer, capParam: pointer, cursorOut: pointer,
     bodyLenOut: pointer, connInfo: pointer): uint32 {.exportc: "me_build_associate_req", cdecl.} =
   meBuildAssociateReq(buf, assocInfo, reassocBssid, capParam, cursorOut,
                        bodyLenOut, connInfo, nil)
+
+proc appendApCapabilityIes(cursor: var pointer; vif: ptr VifChannelView;
+                           flags: uint32; privacy: uint8): uint32 {.noinline.} =
+  if (flags and 2) != 0:
+    result += me_add_ie_ht_capa(addr cursor)
+    result += me_add_ie_ht_oper(addr cursor, cast[pointer](vif))
+  if privacy == 2:
+    result += me_add_ie_wpa(addr cursor, privacy)
+  if (flags and 1) != 0:
+    cursor = writeWmmParameterIe(cursor, vif)
+    result += sizeof(WmmParameterIeView).uint32
+
 proc me_build_associate_rsp_impl(buf: pointer, vifIdx: uint8,
     statusCode: uint16, staRequest: pointer): uint32 {.exportc: "me_build_associate_rsp", cdecl.} =
   ## Vendor ABI: raw output buffer, VIF index, status, full request pointer.
@@ -6787,19 +6705,7 @@ proc me_build_associate_rsp_impl(buf: pointer, vifIdx: uint8,
   if rateCount > 8:
     totalLen += me_add_ie_ext_supp_rates(addr cursor, ratesPtr)
 
-  # Check STA HT capabilities from staEntry+64 (blob: lw a5, 64(s2))
-  let staCap = staAdd.flags
-  if (staCap and 2) != 0:
-    # Add HT Capabilities IE
-    totalLen += me_add_ie_ht_capa(addr cursor)
-
-    # Add HT Operation IE with VIF entry for channel context
-    totalLen += me_add_ie_ht_oper(addr cursor, cast[pointer](vif))
-
-  # Check WMM capabilities (bit 0 of staCap from staEntry+64)
-  if (staCap and 1) != 0:
-    cursor = writeWmmParameterIe(cursor, vif)
-    totalLen += sizeof(WmmParameterIeView).uint32
+  totalLen += appendApCapabilityIes(cursor, vif, staAdd.flags, 0)
 
   return totalLen
 
@@ -6925,16 +6831,7 @@ proc me_build_beacon*(buf: pointer, vifIdx: uint8, lenOut: ptr uint16,
     ieBuf = copyIeBytes(ieBuf, wpaIePtr, wpaIeLen.uint)
     bodyLen += wpaIeLen.uint32
 
-  let flagsWord = apCfg.securityFlags
-  if (flagsWord and 2) != 0:
-    bodyLen += me_add_ie_ht_capa(addr ieBuf)
-    bodyLen += me_add_ie_ht_oper(addr ieBuf, cast[pointer](vif))
-  bodyLen += me_add_ie_wpa(addr ieBuf, privacy)
-
-  # Bit zero denotes QoS support, not WPA support.
-  if (flagsWord and 1) != 0:
-    ieBuf = writeWmmParameterIe(ieBuf, vif)
-    bodyLen += sizeof(WmmParameterIeView).uint32
+  bodyLen += appendApCapabilityIes(ieBuf, vif, apCfg.securityFlags, privacy)
 
   return bodyLen
 
@@ -7023,21 +6920,7 @@ proc meBuildProbeResponse(buf: pointer; vifIdx: uint8; capacity: uint32;
   if vif.basicRates[0] > 8:
     bodyLen += me_add_ie_ext_supp_rates(addr ieBuf, ratesPtr)
   bodyLen += me_add_ie_rsn(addr ieBuf, privacy)
-  let flagsWord = apCfg.securityFlags
-
-  # Add HT Capabilities + HT Operation IEs (conditional on flagsWord bit 1)
-  # Blob: beqz flagsWord&2 → skip HT IEs, jump to me_add_ie_wpa
-  if (flagsWord and 2) != 0:
-    bodyLen += me_add_ie_ht_capa(addr ieBuf)
-    bodyLen += me_add_ie_ht_oper(addr ieBuf, cast[pointer](vif))
-
-  # Add WPA IE unconditionally (blob: a1=privacy as secMode, reloc 0x13e)
-  bodyLen += me_add_ie_wpa(addr ieBuf, privacy)
-
-  # QoS adds WMM parameters using the VIF's EDCA configuration.
-  if (flagsWord and 1) != 0:
-    ieBuf = writeWmmParameterIe(ieBuf, vif)
-    bodyLen += sizeof(WmmParameterIeView).uint32
+  bodyLen += appendApCapabilityIes(ieBuf, vif, apCfg.securityFlags, privacy)
 
   # Write total length output
   if lenOut != nil:
@@ -7250,14 +7133,7 @@ proc me_freq_to_chan_ptr*(band: uint8, freq: uint16): pointer {.exportc, cdecl.}
   if band != 0:
     assert_err("me.c", "me.c", 113)
     return nil
-  let chanConfig = meChannelConfigView()
-  if chanConfig.count.int > chanConfig.entries.len:
-    return nil
-  for channelConfigIndex in 0 ..< chanConfig.count.int:
-    let channelConfigEntry = addr chanConfig.entries[channelConfigIndex]
-    if channelConfigEntry.freq == freq:
-      return cast[pointer](channelConfigEntry)
-  return nil
+  cast[pointer](configuredScanChannelEntryForFreq(freq))
 
 proc me_extract_rate_set*(ieBuf: pointer, ieLen: uint32, rateOut: pointer) {.exportc, cdecl.} =
   ## Extract at most twelve supported/extended rate bytes, keeping basic flags.
@@ -7368,17 +7244,17 @@ proc me_extract_csa*(ieBuf: pointer, ieLen: uint32, switchModeOut: pointer,
       return 0
 
   let band = if newChan < 15: 0'u8 else: 1'u8
-  let primaryFreq = phy_channel_to_freq(band, newChan)
+  let primaryFreq = phy_channel_to_freq(band, newChan.cint)
   if primaryFreq == 0xFFFF'u16:
     return 0
   var parsed = CsaOutputView(band: band, bandwidth: width,
     primaryFreq: primaryFreq, centerFreq1: primaryFreq)
   if wbcsInner != nil:
-    parsed.centerFreq1 = phy_channel_to_freq(band, centerChannel1)
+    parsed.centerFreq1 = phy_channel_to_freq(band, centerChannel1.cint)
     if parsed.centerFreq1 == 0xFFFF'u16:
       return 0
     if centerChannel2 != 0:
-      parsed.centerFreq2 = phy_channel_to_freq(band, centerChannel2)
+      parsed.centerFreq2 = phy_channel_to_freq(band, centerChannel2.cint)
       if parsed.centerFreq2 == 0xFFFF'u16:
         return 0
   elif secondaryOffset == 1 or secondaryOffset == 3:

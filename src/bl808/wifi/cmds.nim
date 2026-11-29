@@ -1,5 +1,10 @@
 ## Nim replacement for the BL808 WiFi host command manager.
 
+when defined(bl808MbedTlsProtectedDma):
+  from fw_messages import APM_START_REQ
+
+include size_options
+
 include cmds/layout
 include cmds/types
 

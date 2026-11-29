@@ -90,7 +90,7 @@ The harness writes `kernel.elf` and `kernel.bin` under
 profiling. The [build configuration](freenetradio.nims) sets an eight-slot
 Wi-Fi RX DMA ring and a 10 KiB lwIP TCP receive window. FreeNetRadio
 requires separate TX pools and defaults to 16 host slots, 16 MAC DMA
-records, and 32 packet buffers.
+records, and 24 packet buffers.
 
 ### Optional D0 MP3 decoder
 
@@ -102,6 +102,9 @@ responding, M0 resumes decoding locally.
 [Build the D0 variant](../../docs/freenetradio.md#enable-the-d0-decoder).
 
 ### Other build options
+
+The TLS build shares Mbed TLS big-integer and P-256 code with the WPA3
+supplicant. SAE uses the software scalar multiplication with blinding.
 
 | Define | Effect |
 |---|---|
@@ -117,9 +120,17 @@ responding, M0 resumes decoding locally.
 
 Run `riscv64-unknown-elf-size -A` on the ELF for the build you plan to flash.
 `.wifibss` holds uncached Wi-Fi state and DMA buffers, and `.psrambss` holds
-application state. Measure runtime heap and stack peaks during playback
-when comparing build options. Use the [Wi-Fi guide](../../docs/wifi.md#service-and-dma)
+application state. The radio reserves 512 KiB of PSRAM heap; an earlier Ox64
+playback probe peaked at 243,568 heap bytes. Measure runtime heap and stack
+peaks during playback when comparing build options. Use the
+[Wi-Fi guide](../../docs/wifi.md#service-and-dma)
 for the RX ring and TX pool defaults.
+The 2026-11-29 build-only station image occupies 531,832 flash bytes,
+27,172 cached OCRAM bytes, 69,520 Wi-Fi WRAM bytes, and 2,816 PSRAM
+global bytes. Its M0 stack reservation is 20,480 bytes. The image includes
+FreeNetRadio, lwIP, the supplicant, and TLS; it is not a Wi-Fi-only size.
+The radio keeps scan-item counts but omits the unused 64-entry scan-history
+buffer; scan diagnostics in other Wi-Fi builds retain that history.
 
 ### Host tests
 
@@ -214,7 +225,8 @@ curl -s "$RADIO_URL/screen" | \
 ## Differences from upstream
 
 - **Wi-Fi instead of Ethernet.** The Ox64 has no Ethernet jack, so the radio is a Wi-Fi station (SSID and password are build-time defines). "Link" means associated with the access point: upstream's "No network link" and "Getting address..." status texts are kept, and the stream's link-down message reads "The Wi-Fi link is down. Check that the access point is in range." It reconnects with a back-off and never reboots.
-- **TLS** comes from the repository (`bl808/kernel/tls`, Mbed TLS 3.6) rather than a patched `embedded-tls`. On the M0 it runs on the chip's crypto engines, each with a software fallback: whole AES-GCM records (AES in counter mode and GHASH, 2.9 MB/s against 0.7 MB/s with GHASH in software), the SHA-256 and SHA-384/512 compression functions, P-256 for the key exchange and the server's signature check (multiples of the base point excepted: the software table is faster than the chip), RSA signature checks up to 2048 bits, and the random numbers. Joining the Wi-Fi network derives the WPA2 key with SHA-1 on the chip too. ChaCha20-Poly1305, X25519, P-384 and RSA keys above 2048 bits are software: the chip has nothing for the first two, and the last two only matter when certificates are verified, which this firmware does not do. It offers TLS 1.3 with upstream's AES-128-GCM-SHA256 and P-256 first, then AES-256-GCM, ChaCha20-Poly1305, X25519 and P-384, and falls back to TLS 1.2. Full-size TLS records are accepted, so upstream's "records too big" failure should not occur; the message remains for that error class. The two handshake messages keep upstream's wording ("may not offer TLS 1.3", "needs AES-128-GCM and P-256") although more is accepted here. As upstream, certificates are not verified, and a stream whose connection ends without TLS's close_notify counts as lost (it reconnects), not as ended.
+- The FreeNetRadio build omits AP management handlers. Its AP APIs return an error without registering an AP interface; the general native Wi-Fi build retains AP support.
+- **TLS** comes from the repository (`bl808/kernel/tls`, Mbed TLS 3.6) rather than a patched `embedded-tls`. On the M0 the default build uses the chip's crypto engines for whole AES-GCM records (AES in counter mode and GHASH, 2.9 MB/s against 0.7 MB/s with GHASH in software), the SHA-256 and SHA-384/512 compression functions, P-256 for the key exchange and the server's signature check (multiples of the base point excepted: the software table is faster than the chip), RSA signature checks up to 2048 bits, and the random numbers. Joining the Wi-Fi network derives the WPA2 key with SHA-1 on the chip too. A busy or failed engine returns an error instead of silently switching algorithms; explicit software build profiles remain available. ChaCha20-Poly1305, X25519, P-384 and RSA keys above 2048 bits are software: the chip has nothing for the first two, and the last two only matter when certificates are verified, which this firmware does not do. It offers TLS 1.3 with upstream's AES-128-GCM-SHA256 and P-256 first, then AES-256-GCM, ChaCha20-Poly1305, X25519 and P-384, and falls back to TLS 1.2. Full-size TLS records are accepted, so upstream's "records too big" failure should not occur; the message remains for that error class. The two handshake messages keep upstream's wording ("may not offer TLS 1.3", "needs AES-128-GCM and P-256") although more is accepted here. As upstream, certificates are not verified, and a stream whose connection ends without TLS's close_notify counts as lost (it reconnects), not as ended.
 - **User-Agent** is `BL808-FreeNetRadio/0.1`.
 - **DNS**: the radio has its own small resolver. It asks the DHCP gateway first, then 1.1.1.1 and 8.8.8.8, hands NTP all the addresses it gets, and tells a name that has no address from a lookup that failed. lwIP's resolver can be built into the Wi-Fi profile (`-d:bl808WifiRealLwipDns`), but it gives one address per name and a single kind of failure, and takes about 1.2 KB of on-chip RAM, so the radio does not use it.
 - **Storage**: 512 KB of flash at `0x680000` (the HAL's application-data partition). Records are upstream's 256-byte pages byte for byte, but each preset has a 4 KB sector of its own (the erase unit here) and the settings are appended to two 32-slot rings, so most saves are a 1 ms page program rather than an erase.

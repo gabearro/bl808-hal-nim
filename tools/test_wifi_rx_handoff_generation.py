@@ -145,7 +145,7 @@ for ap in [false, true]:
       checkReplacement()
       doAssert notificationAllocations == 1 and notificationSends == 0,
         "MIC notification published after key validation replaced its frame"
-      doAssert notificationFrees == 1 and copyCalls == 0 and allocations == 0
+      doAssert notificationFrees == 1 and copyCalls == 1 and allocations == 0
       for word in notificationWords: doAssert word == NotificationCanary
       doAssert pendingIrqs == 0 and interrupts
 ''')
@@ -184,7 +184,7 @@ for enabled in [false, true]:
       badMic = true
       doAssert rxu_cntrl_frame_handle(addr mpdu) == 0
       doAssert notificationAllocations == 1 and notificationSends == 1 and notificationFrees == 0
-      doAssert eapolCalls == 0 and copyCalls == 0 and transferred == 0 and replayCalls == 0
+      doAssert eapolCalls == 0 and copyCalls == 1 and transferred == 0 and replayCalls == 0
       let msg = rxMicFailureIndAt(addr notificationWords[2])
       doAssert msg.bssid == stations[0].macAddr and msg.vifIdx == 0
       checkPrivateNotification()

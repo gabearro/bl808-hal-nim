@@ -8,8 +8,6 @@ proc bl_main_rtthread_start(blHw: ptr pointer): cint
   {.importc, cdecl, header: "bl_main.h".}
 proc bl_msg_update_channel_cfg(countryCode: cstring)
   {.importc, cdecl, header: "bl_msg_tx.h".}
-proc bl_msg_get_channel_nums(): cint
-  {.importc, cdecl, header: "bl_msg_tx.h".}
 proc bl_wifi_clock_enable(): cint {.importc, cdecl.}
 proc bl_wifi_mac_addr_get(mac: ptr uint8): cint {.importc, cdecl.}
 proc arch_delay_us(us: uint32) {.importc, cdecl.}

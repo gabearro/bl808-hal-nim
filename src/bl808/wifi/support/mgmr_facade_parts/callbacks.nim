@@ -1,8 +1,3 @@
-proc publishStationResult() =
-  let stat = ptrAt(mgmrRaw(), MgmrStatInfoOff)
-  storeU16(stat, StatStatusOff, lastStatusCode.uint16)
-  storeU16(stat, StatReasonOff, lastReasonCode.uint16)
-
 proc connectCb(env, ind: pointer) {.cdecl.} =
   discard env
   lastStatusCode = loadU16(ind, WifiConnStatusOff).int32
@@ -10,7 +5,6 @@ proc connectCb(env, ind: pointer) {.cdecl.} =
   connectDone = lastStatusCode
   when defined(bl808WifiConnectCacheHint):
     scanCacheRecordConnectResult(ptrAt(ind, WifiConnBssidOff), lastStatusCode.uint16)
-  publishStationResult()
 
 proc disconnectCb(env, ind: pointer) {.cdecl.} =
   discard env
@@ -21,7 +15,6 @@ proc disconnectCb(env, ind: pointer) {.cdecl.} =
   if ind != nil:
     lastStatusCode = loadU16(ind, WifiDiscStatusOff).int32
     lastReasonCode = loadU16(ind, WifiDiscReasonOff).int32
-    publishStationResult()
   discard wifi_hosal_pm_post_event(cast[PmEvent](0), 1'u32, nil)
 
 proc beaconCb(env, ind: pointer) {.cdecl.} =
@@ -29,37 +22,41 @@ proc beaconCb(env, ind: pointer) {.cdecl.} =
   scanDiagStore(ind)
   when defined(bl808WifiConnectCacheHint):
     scanCacheStore(ind)
-  vendorPutsRaw("[WIFI] scan item ch=")
-  vendorPrintU32(if ind != nil: loadU8(ind, WifiBeaconChannelOff).uint32 else: 0, 10)
-  vendorPutsRaw(" rssi=")
-  if ind != nil and loadI8(ind, WifiBeaconRssiOff) < 0:
-    vendorPutsRaw("-")
-    vendorPrintU32(uint32(-loadI8(ind, WifiBeaconRssiOff).int), 10)
-  else:
-    vendorPrintU32(if ind != nil: loadI8(ind, WifiBeaconRssiOff).uint32 else: 0, 10)
-  if ind != nil:
-    vendorPutsRaw(" auth=")
-    vendorPrintU32(loadU8(ind, WifiBeaconAuthOff).uint32, 10)
-    vendorPutsRaw(" cipher=")
-    vendorPrintU32(loadU8(ind, WifiBeaconCipherOff).uint32, 10)
-    vendorPutsRaw(" ssid=")
-    let ssidLenRaw = loadI32(ind, WifiBeaconSsidLenOff)
-    let ssidLen =
-      if ssidLenRaw < 0: 0
-      elif ssidLenRaw > 32: 32
-      else: ssidLenRaw
-    var ssidByteIndex = 0
-    while ssidByteIndex < ssidLen:
-      let ch = loadU8(ind, WifiBeaconSsidOff + ssidByteIndex.uint)
-      if ch >= 32'u8 and ch <= 126'u8:
-        vendorPrintChar(ch.char)
-      else:
-        vendorPrintChar('.')
-      inc ssidByteIndex
-  vendorPutsRaw("\r\n")
+  when defined(bl808WifiVerboseScan) or defined(bl808WifiScanTrace) or
+      defined(bl808WifiNimFwDiag):
+    vendorPutsRaw("[WIFI] scan item ch=")
+    vendorPrintU32(if ind != nil: loadU8(ind, WifiBeaconChannelOff).uint32 else: 0, 10)
+    vendorPutsRaw(" rssi=")
+    if ind != nil and loadI8(ind, WifiBeaconRssiOff) < 0:
+      vendorPutsRaw("-")
+      vendorPrintU32(uint32(-loadI8(ind, WifiBeaconRssiOff).int), 10)
+    else:
+      vendorPrintU32(if ind != nil: loadI8(ind, WifiBeaconRssiOff).uint32 else: 0, 10)
+    if ind != nil:
+      vendorPutsRaw(" auth=")
+      vendorPrintU32(loadU8(ind, WifiBeaconAuthOff).uint32, 10)
+      vendorPutsRaw(" cipher=")
+      vendorPrintU32(loadU8(ind, WifiBeaconCipherOff).uint32, 10)
+      vendorPutsRaw(" ssid=")
+      let ssidLenRaw = loadI32(ind, WifiBeaconSsidLenOff)
+      let ssidLen =
+        if ssidLenRaw < 0: 0
+        elif ssidLenRaw > 32: 32
+        else: ssidLenRaw
+      var ssidByteIndex = 0
+      while ssidByteIndex < ssidLen:
+        let ch = loadU8(ind, WifiBeaconSsidOff + ssidByteIndex.uint)
+        if ch >= 32'u8 and ch <= 126'u8:
+          vendorPrintChar(ch.char)
+        else:
+          vendorPrintChar('.')
+        inc ssidByteIndex
+    vendorPutsRaw("\r\n")
 
 proc eventCb(env, event: pointer) {.cdecl.} =
   discard env
   if event != nil and loadU32(event, 0) == WifiEventScanDone:
     inc scanDoneCount
-    vendorPutsRaw("[WIFI] scan done\r\n")
+    when not defined(bl808m0) or defined(bl808WifiVerboseScan) or
+        defined(bl808WifiScanTrace) or defined(bl808WifiNimFwDiag):
+      vendorPutsRaw("[WIFI] scan done\r\n")

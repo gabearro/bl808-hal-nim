@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "src/bl808/wifi/fw"
 
 PLATFORM = ALLOCATION_PLATFORM.replace(STA_QUEUE_STUBS, "").replace(
-    "    vifIdx, staInfoIdx: uint8",
+    "    vifIdx, staInfoIdx, staIdx: uint8",
     "    vifIdx, staInfoIdx, staIdx, accessCategory: uint8\n"
     "    pbufAddr: uint32\n    etherType, postponeFlags: uint16\n    linkDesc: pointer",
 ).replace(
@@ -374,7 +374,8 @@ def test_deferred_send_lifetime(tmp_path: Path, mode: str, mutation: str | None)
     table = "\nvar mac_ac2uapsd*" + storage.split("var mac_ac2uapsd*", 1)[1].split("\n]", 1)[0] + "\n]\n"
     debug = "\nvar\n" + "".join(f"  {name}: uint32\n" for name in sorted(set(re.findall(r"\bnimFwDbg\w+", functions))))
     source = tmp_path / "deferred_send.nim"
-    source.write_text(PLATFORM + identity + table + debug + functions + CHECKS)
+    msg_identity = (FW / "message_identity.nim").read_text().split("proc keMsgLookupIdentity", 1)[0]
+    source.write_text(PLATFORM + msg_identity + identity + table + debug + functions + CHECKS)
     options = {"checked": [], "release": ["-d:release", "--assertions:on"],
         "asan": ["--cc:clang", "--passC:-fsanitize=address", "--passL:-fsanitize=address"]}
     result = subprocess.run([nim, "c", "-r", "--skipParentCfg:on", "--skipProjCfg:on", "--skipUserCfg:on",
@@ -386,3 +387,71 @@ def test_deferred_send_lifetime(tmp_path: Path, mode: str, mutation: str | None)
         assert result.returncode != 0 and (
             "AssertionDefect" in result.stdout or "SIGSEGV" in result.stdout or "AddressSanitizer" in result.stdout
         ), result.stdout
+
+
+def test_station_only_deferred_send(tmp_path: Path) -> None:
+    """A station queue drains without calling AP power-save selection."""
+    nim = shutil.which("nim")
+    if nim is None:
+        pytest.skip("Nim is required")
+    tx = (FW / "tx_layer.nim").read_text()
+    sta = (FW / "sta_management.nim").read_text()
+    apm = (FW / "scan_station_ap_me.nim").read_text()
+    functions = "".join(procedure(tx, name) for name in [
+        "txl_frame_desc_index", "txlCaptureFrameIdentity", "txlFrameBeginLease",
+        "txlFrameEndLease", "txlFrameLeaseToken", "txlFrameLeaseMatches",
+        "txlFrameIdentityCurrent", "txlFrameSessionCurrent", "txlCaptureFrameCallback",
+        "txlFrameCallbackCurrent", "txlInvokeFrameCallback", "txl_frame_free_list_pop",
+        "txl_frame_get", "txl_frame_release", "txlDrainRetiredPostponed",
+    ])
+    functions += "".join(procedure(sta, name) for name in [
+        "staPostponedOwner", "staPostponedOwnerCurrent", "staPostponedListValid",
+        "staReleasePostponed", "sta_mgmt_postponed_desc_release",
+    ])
+    functions += "".join(procedure(apm, name) for name in [
+        "apmPsCapture", "apmPsSessionCurrent", "apmPsTimRequest", "apmPsHasMore",
+        "apm_tx_int_ps_get_postpone",
+    ])
+    functions += procedure(sta, "sta_mgmt_send_postponed_frame")
+    layout = (FW / "layout_types.nim").read_text()
+    identity = "type\n  ApmPsSession = object" + layout.split(
+        "  ApmPsSession = object", 1
+    )[1].split("\n  TxDmaOwner", 1)[0]
+    storage = (FW / "global_state/storage.nim").read_text()
+    table = "\nvar mac_ac2uapsd*" + storage.split("var mac_ac2uapsd*", 1)[1].split("\n]", 1)[0] + "\n]\n"
+    msg_identity = (FW / "message_identity.nim").read_text().split("proc keMsgLookupIdentity", 1)[0]
+    debug = "\nvar\n" + "".join(f"  {name}: uint32\n" for name in sorted(set(re.findall(r"\bnimFwDbg\w+", functions))))
+    checks = CHECKS.split("for irq in [false, true]:", 1)[0].replace(
+        "vifs[0].vifType = VIF_TYPE_AP", "vifs[0].vifType = VIF_TYPE_STA")
+    checks += r"""
+for irq in [false, true]:
+  setup(3, irq)
+  doAssert sta_mgmt_send_postponed_frame(addr vifs[0], addr stas[0], 2) == 2
+  doAssert sent == @[cast[pointer](originals[0]), cast[pointer](originals[1])]
+  doAssert stas[0].postponedList.first == addr originals[2].link
+  doAssert frameEnv.postponedCount == 1 and psChecks == 0
+  doAssert messages.len == 0 and interruptsEnabled == irq
+  doAssert sta_mgmt_send_postponed_frame(addr vifs[0], addr stas[0], 0) == 1
+  doAssert frameEnv.postponedCount == 0 and psChecks == 0
+
+  setup(2, irq)
+  txAllowed = false
+  doAssert sta_mgmt_send_postponed_frame(addr vifs[0], addr stas[0], 0) == 0
+  doAssert frameEnv.postponedCount == 2 and sent.len == 0
+  doAssert psChecks == 0 and interruptsEnabled == irq
+
+  setup(2, irq)
+  trigger = "ready"
+  action = 0
+  doAssert sta_mgmt_send_postponed_frame(addr vifs[0], addr stas[0], 0) == 0
+  doAssert fired and sent.len == 0 and psChecks == 0
+  doAssert interruptsEnabled == irq
+  checkFresh()
+"""
+    source = tmp_path / "station_deferred_send.nim"
+    source.write_text(PLATFORM + msg_identity + identity + table + debug + functions + checks)
+    result = subprocess.run([nim, "c", "-r", "--skipParentCfg:on", "--skipProjCfg:on",
+        "--skipUserCfg:on", f"--path:{ROOT / 'src'}", "-d:bl808WifiStationOnly",
+        f"--nimcache:{tmp_path / 'cache'}", f"-o:{tmp_path / 'test'}", str(source)],
+        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    assert result.returncode == 0, result.stdout

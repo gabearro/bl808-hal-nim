@@ -12,41 +12,42 @@ proc pulseBl808PhyReset() =
 proc initializeBl808Phy(cfg: pointer) =
   ## BL808 demo phy.o:phy_init+0x10..0x294. Channel tuning belongs to MM_START.
   let mdm = wifiModemRegs()
-  let bba = bbaAgcRegs()
   inc nimFwDbgPhyInitCount
   nimFwDbgPhyInitPhase = 2'u32
   volatileStore(addr mdm.versionFeatureCtrl800, 0'u32)
   pulseBl808PhyReset()
-  volatileStore(addr mdm.bandwidth20MProfile820, 0x130D'u32)
-  updateReg32(addr mdm.preAgcCtrl3024, 0xFFC0FFFF'u32, 0x002D0000'u32)
-  volatileStore(addr mdm.channelMask89c, 0xFFFFFFFF'u32)
-  volatileStore(addr mdm.channelTypeCtrl824, 0x10D'u32)
-  updateReg32(addr mdm.bandwidth20MEnable834, not 0'u32, 1'u32)
-  updateReg32(addr mdm.channelBias818, 0xFFFBFFFF'u32, 0'u32)
-  updateReg32(addr mdm.bandwidth20MProfile830, 0xFFFF00FF'u32, 0x1B00'u32)
-  updateReg32(addr mdm.bandwidth20MProfile830, 0xFFFFFF00'u32, 0x0F'u32)
-  volatileStore(addr mdm.bandwidth20MSignal83c, 0x04920492'u32)
-  updateReg32(addr mdm.bandwidth20MGate874, 0xF7FFFFFF'u32, 0x08000000'u32)
-  updateReg32(addr bba.agcPath500, 0xFFFFCFFF'u32, 0x2000'u32)
-  updateReg32(addr bba.agcCoreTableC80c, 0x00FFFFFF'u32, 0x97000000'u32)
-  volatileStore(addr bba.agcCoreEnable004, 1'u32)
-  updateReg32(addr bba.pdGain390, 0xFFFFFFFC'u32, 1'u32)
-  volatileStore(addr bba.macActiveB3bc, 0x003D0900'u32)
-  updateReg32(addr bba.agcCoreTimeout414, not 0'u32, 0x100'u32)
+  applyRegisterProgram([cast[uint](mdm), cast[uint](bbaAgcRegs())], [
+    registerStoreStep(0, WifiModemBlock, bandwidth20MProfile820, 0x130D'u32),
+    registerRmwStep(0, WifiModemBlock, preAgcCtrl3024, 0xFFC0FFFF'u32, 0x002D0000'u32),
+    registerStoreStep(0, WifiModemBlock, channelMask89c, 0xFFFFFFFF'u32),
+    registerStoreStep(0, WifiModemBlock, channelTypeCtrl824, 0x10D'u32),
+    registerRmwStep(0, WifiModemBlock, bandwidth20MEnable834, not 0'u32, 1'u32),
+    registerRmwStep(0, WifiModemBlock, channelBias818, 0xFFFBFFFF'u32, 0'u32),
+    registerRmwStep(0, WifiModemBlock, bandwidth20MProfile830, 0xFFFF00FF'u32, 0x1B00'u32),
+    registerRmwStep(0, WifiModemBlock, bandwidth20MProfile830, 0xFFFFFF00'u32, 0x0F'u32),
+    registerStoreStep(0, WifiModemBlock, bandwidth20MSignal83c, 0x04920492'u32),
+    registerRmwStep(0, WifiModemBlock, bandwidth20MGate874, 0xF7FFFFFF'u32, 0x08000000'u32),
+    registerRmwStep(1, BbaAgcBlock, agcPath500, 0xFFFFCFFF'u32, 0x2000'u32),
+    registerRmwStep(1, BbaAgcBlock, agcCoreTableC80c, 0x00FFFFFF'u32, 0x97000000'u32),
+    registerStoreStep(1, BbaAgcBlock, agcCoreEnable004, 1'u32),
+    registerRmwStep(1, BbaAgcBlock, pdGain390, 0xFFFFFFFC'u32, 1'u32),
+    registerStoreStep(1, BbaAgcBlock, macActiveB3bc, 0x003D0900'u32),
+    registerRmwStep(1, BbaAgcBlock, agcCoreTimeout414, not 0'u32, 0x100'u32)])
   programBl808PhyAgcRegisters()
 
   nimFwDbgPhyInitPhase = 3'u32
   programBl808PhyAgcTable()
   inc nimFwDbgPhyAgcCopyCount
   nimFwDbgPhyWifiLdpcAbsent = 0'u32
-  volatileStore(addr mdm.channelTiming838, 0xB4'u32)
-  volatileStore(addr mdm.channelFilter88c, 0x1C13'u32)
-  volatileStore(addr mdm.channelTiming898, 0x02D00438'u32)
-  updateReg32(addr mdm.channelFilterControl858, 0xFFFFFF00'u32, 0'u32)
-  volatileStore(addr mdm.channelProfile81c, 0x0F0F'u32)
-  updateReg32(addr mdm.bandwidth20MEnable834, 0x00FFFFFF'u32, 0x06000000'u32)
-  volatileStore(addr mdm.channelBias818, 0x01880C06'u32)
-  volatileStore(addr mdm.bandwidth20MFilter860, 0x7F03'u32)
+  applyRegisterProgram([cast[uint](mdm)], [
+    registerStoreStep(0, WifiModemBlock, channelTiming838, 0xB4'u32),
+    registerStoreStep(0, WifiModemBlock, channelFilter88c, 0x1C13'u32),
+    registerStoreStep(0, WifiModemBlock, channelTiming898, 0x02D00438'u32),
+    registerRmwStep(0, WifiModemBlock, channelFilterControl858, 0xFFFFFF00'u32, 0'u32),
+    registerStoreStep(0, WifiModemBlock, channelProfile81c, 0x0F0F'u32),
+    registerRmwStep(0, WifiModemBlock, bandwidth20MEnable834, 0x00FFFFFF'u32, 0x06000000'u32),
+    registerStoreStep(0, WifiModemBlock, channelBias818, 0x01880C06'u32),
+    registerStoreStep(0, WifiModemBlock, bandwidth20MFilter860, 0x7F03'u32)])
   programBl808PhyLdpcTable()
 
   nimFwDbgPhyInitPhase = 4'u32

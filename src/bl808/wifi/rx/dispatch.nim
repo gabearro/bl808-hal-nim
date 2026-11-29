@@ -26,10 +26,13 @@ proc rxHandlerFor(id: uint16): MsgCbProc =
     of SmStaAddI: blRxSmStaAddInd
     else: nil
   of TaskApm:
-    case taskMessageIndex
-    of ApmStaAddI: blRxApmStaAddInd
-    of ApmStaDelI: blRxApmStaDelInd
-    else: nil
+    when defined(bl808WifiStationOnly):
+      nil
+    else:
+      case taskMessageIndex
+      of ApmStaAddI: blRxApmStaAddInd
+      of ApmStaDelI: blRxApmStaDelInd
+      else: nil
   of TaskCfg:
     nil
   else:

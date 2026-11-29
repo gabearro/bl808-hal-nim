@@ -25,6 +25,7 @@ var
   vifKeyPrngState = 1'u32
   rxMgtReplayStates: array[STA_INFO_TAB_ENTRIES + MAX_VIFS * 6, KeyReplayCounterView]
   rxMgtReplayValid: array[STA_INFO_TAB_ENTRIES + MAX_VIFS * 6, bool]
+template vif_info_tab: untyped = vifs
 proc irqSave(): uint32 =
   result = interrupts.uint32 * 8
   interrupts = false
@@ -48,7 +49,8 @@ def source() -> str:
     sta = (FW / "sta_management.nim").read_text()
     vif = (FW / "vif_management.nim").read_text()
     layout = (FW / "layout_types.nim").read_text()
-    code = "const MAX_VIFS = 2\nconst STA_INFO_TAB_ENTRIES = 7\nconst RxuMgmtPnTid = 8'u8\n"
+    code = ("const MAX_VIFS = 2\nconst STA_INFO_TAB_ENTRIES = 7\n"
+            "const VIF_ENTRY_SIZE = 1512\nconst RxuMgmtPnTid = 8'u8\n")
     base = harness(replay_stubs=False).replace(
         "proc vifReuseBipKey(param: pointer; hwKeyIdx: uint8): bool = false\n", "")
     code += base + layouts(

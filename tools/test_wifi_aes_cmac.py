@@ -17,6 +17,8 @@ FW = ROOT / "src/bl808/wifi/fw"
 
 PLATFORM = r"""
 import std/os
+const MbedTlsDmaAes = false
+{.pragma: wifiWordLayout, packed.}
 proc c_memset(p: pointer; value: cint; size: csize_t): pointer =
   let bytes = cast[ptr UncheckedArray[uint8]](p)
   for i in 0 ..< size.int: bytes[i] = value.uint8
@@ -115,17 +117,18 @@ while at < wire.len:
     xor_halfwords(outPtr, input, (length div 2).uint32)
   of 5:
     var ctx: AesCmacContext
-    aesCmacInit(ctx, addr key[0])
+    doAssert aesCmacInit(ctx, addr key[0])
     var offset, step: int
     const chunks = [1, 7, 16, 17, 3, 32]
     while offset < length:
-      aesCmacUpdate(ctx, nil, 0)
+      doAssert aesCmacUpdate(ctx, nil, 0)
       let count = min(chunks[step mod chunks.len], length - offset)
-      aesCmacUpdate(ctx, addr data[offset], count.uint32)
+      doAssert aesCmacUpdate(ctx, addr data[offset], count.uint32)
       offset += count
       inc step
-    aesCmacUpdate(ctx, nil, 0)
-    aesCmacFinish(ctx, outPtr)
+    doAssert aesCmacUpdate(ctx, nil, 0)
+    doAssert aesCmacFinish(ctx, outPtr)
+    aesCmacFree(ctx)
   of 6:
     for vifIndex in 0'u8 .. 1'u8:
       vifs = default(typeof(vifs))
@@ -225,22 +228,39 @@ def production() -> str:
     return source + CHECKS
 
 
+def dma_bindings() -> str:
+    """Run the firmware CMAC bindings against the host AES block provider."""
+    wifi = FW.parent
+    mbedtls = ROOT / "vendor/mbedtls"
+    binding = (wifi / "wpa_aes.nim").read_text()
+    binding = "const CmacHeader" + binding.split("const CmacHeader", 1)[1]
+    binding = binding.replace('"wpa_aes.c"', f'"{wifi / "wpa_aes.c"}"')
+    sources = ("aes.c", "platform.c", "platform_util.c")
+    compile_sources = "".join(f'{{.compile: "{mbedtls / "library" / src}".}}\n' for src in sources)
+    return "from bl808/mbedtls/build import Bl808SourceDir\n" + compile_sources + binding
+
+
 def record(kind: int, key: bytes, data: bytes, expected: bytes, header: int = 0) -> bytes:
     assert len(key) == 16 and len(expected) <= 16
     return struct.pack("<III", kind, len(data), header) + key + data + expected.ljust(16, b"\0")
 
 
-def run_vectors(tmp_path: Path, vectors: bytes) -> None:
+def run_vectors(tmp_path: Path, vectors: bytes, *, dma: bool = False) -> None:
     nim = shutil.which("nim")
     if nim is None:
         pytest.skip("nim is not installed")
     path = tmp_path / "aes_test.nim"
-    path.write_text(production())
+    source = production()
+    if dma:
+        source = source.replace("const MbedTlsDmaAes = false",
+                                dma_bindings() + "\nconst MbedTlsDmaAes = true", 1)
+    path.write_text(source)
     data = tmp_path / "vectors.bin"
     data.write_bytes(vectors)
     result = subprocess.run(
         [nim, "c", "-r", "--skipParentCfg:on", "--skipProjCfg:on", "--skipUserCfg:on",
-         "--checks:on", f"--nimcache:{tmp_path / 'nimcache'}", f"-o:{tmp_path / 'check'}",
+         "--checks:on", f"--path:{ROOT / 'src'}", f"--nimcache:{tmp_path / 'nimcache'}",
+         f"-o:{tmp_path / 'check'}",
          str(path), str(data)], cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     assert result.returncode == 0, result.stdout
@@ -266,7 +286,8 @@ def test_aes_and_cmac_known_answers(tmp_path: Path) -> None:
     run_vectors(tmp_path, vectors)
 
 
-def test_aes_cmac_and_bip_differential(tmp_path: Path) -> None:
+@pytest.mark.parametrize("dma", [False, True], ids=["legacy", "shared"])
+def test_aes_cmac_and_bip_differential(tmp_path: Path, dma: bool) -> None:
     pytest.importorskip("cryptography")
     from cryptography.hazmat.primitives import cmac
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -302,10 +323,11 @@ def test_aes_cmac_and_bip_differential(tmp_path: Path) -> None:
             mac = cmac.CMAC(algorithms.AES(key))
             mac.update(aad + frame[header:-8] + bytes(8))
             vectors += record(2, key, frame, mac.finalize()[:8], header)
-    run_vectors(tmp_path, bytes(vectors))
+    run_vectors(tmp_path, bytes(vectors), dma=dma)
 
 
-def test_bip_append_receive_roundtrip(tmp_path: Path) -> None:
+@pytest.mark.parametrize("dma", [False, True], ids=["legacy", "shared"])
+def test_bip_append_receive_roundtrip(tmp_path: Path, dma: bool) -> None:
     pytest.importorskip("cryptography")
     from cryptography.hazmat.primitives import cmac
     from cryptography.hazmat.primitives.ciphers import algorithms
@@ -320,6 +342,6 @@ def test_bip_append_receive_roundtrip(tmp_path: Path) -> None:
             frame += b"\x03\x00" + bytes([221, extra]) + rng.randbytes(extra)
             mmie = b"\x4c\x10" + key_id.to_bytes(2, "little") + b"\x00\x00\x00\x00\x01\x00" + bytes(8)
             mac = cmac.CMAC(algorithms.AES(key))
-            mac.update(frame[:2] + frame[4:22] + frame[24:] + mmie)
+            mac.update(bytes(frame[:2] + frame[4:22] + frame[24:] + mmie))
             vectors += record(6, key, frame, mac.finalize()[:8], key_id)
-    run_vectors(tmp_path, bytes(vectors))
+    run_vectors(tmp_path, bytes(vectors), dma=dma)

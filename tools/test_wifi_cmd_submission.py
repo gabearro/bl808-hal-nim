@@ -34,6 +34,7 @@ var
   pending: proc()
   onPublish, onSourceFree: proc()
   waitCalls, publications, sourceFrees, commandFrees: int
+  lastWaitTicks: uint32
   failAllocation: bool
   nimFwDbgIpcMsgAckMismatch: uint32
 proc H(): pointer = addr hw[0]
@@ -131,6 +132,7 @@ proc finishCfm()
 proc eventWait(event: pointer; bits: uint32; clear, all: cint;
                ticks: uint32): uint32 {.cdecl.} =
   inc waitCalls
+  lastWaitTicks = ticks
   finishAck()
   finishCfm()
   result = loadU32(event, 0) and bits
@@ -154,9 +156,12 @@ proc finishCfm() =
   var msg: array[32, uint8]
   storeU16(addr msg[0], IpcE2aMsgIdOff, MM_RESET_CFM)
   discard cmdMgrMsgind(H(), addr msg[0], nil)
-proc request(nonblock = true; confirmation = false): cint =
+proc request(nonblock = true; confirmation = false; commandId = 0xffff'u16): cint =
   let source = osMalloc(12)
-  storeU16(source, LmacMsgIdOff, if nonblock: MM_TIM_UPDATE_REQ else: MM_RESET_REQ)
+  let id = if commandId != 0xffff'u16: commandId
+           elif nonblock: MM_TIM_UPDATE_REQ
+           else: MM_RESET_REQ
+  storeU16(source, LmacMsgIdOff, id)
   storeU32(source, LmacMsgParamLenOff, 4)
   let param = ptrAt(source, LmacMsgParamOff)
   blSendMsg(cast[ptr BlHw](H()), param, confirmation.cint, MM_RESET_CFM, nil)
@@ -212,6 +217,11 @@ for state in [false, true]:
     doAssert request(false) == 0
     flushInterrupts()
     doAssert waitCalls == 1
+  elif TestCase == "protected_ap_deadline":
+    doAssert request(false, commandId = APM_START_REQ) == 0
+    doAssert lastWaitTicks == 400
+    doAssert request(false, commandId = APM_STOP_REQ) == 0
+    doAssert lastWaitTicks == WifiCmdWaitTicks
   elif TestCase == "accepted_result":
     onPublish = proc() =
       doAssert loadI32(loadPtr(E(), EnvMsgA2eHostidOff), CmdResultOff) == 0
@@ -355,6 +365,7 @@ def run(tmp_path: Path, case: str, mode: str, mutation: str | None = None) -> No
     command = [nim, "c", "-r", "--skipParentCfg:on", "--skipProjCfg:on", "--skipUserCfg:on"]
     if mode == "release": command += ["-d:release"]
     if mode == "trace": command += ["-d:bl808WifiCmdTrace"]
+    if mode == "protected": command += ["-d:bl808MbedTlsProtectedDma"]
     if mode == "asan": command += ["--passC:-fsanitize=address", "--passL:-fsanitize=address"]
     command += ["--checks:on", f"--nimcache:{tmp_path / 'cache'}", f"-o:{tmp_path / 'test'}", str(source)]
     result = subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE,
@@ -374,3 +385,7 @@ def test_cmd_submission(tmp_path: Path, case: str, mode: str) -> None:
 @pytest.mark.parametrize("mutation", MUTANTS)
 def test_cmd_submission_guard(tmp_path: Path, mutation: str) -> None:
     run(tmp_path, MUTANTS[mutation], "checked", mutation)
+
+
+def test_only_protected_ap_start_gets_the_longer_wait(tmp_path: Path) -> None:
+    run(tmp_path, "protected_ap_deadline", "protected")

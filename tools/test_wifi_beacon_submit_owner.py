@@ -266,9 +266,11 @@ def mutate(program: str, mutation: str) -> str:
     elif mutation == "postponed":
         target, replacement = "if current() and bcnSta.psStatus == 9:", "if bcnSta.psStatus == 9:"
     elif mutation == "identity":
-        target, replacement = "vif.beaconTxDesc == txDescPtr and hwDesc.payloadStart == frameStart", "true"
+        target = "interfaceEntry.beaconTxDesc == txDescriptor and hardware.payloadStart == payloadStart"
+        replacement = "true"
     else:
-        target, replacement = "mmBcnOwnerCurrent(staHwIdx, vifEpoch, poolEpoch) and", "mmBcnGeneration == poolEpoch and"
+        target = "mmBcnOwnerCurrent(index, vifGeneration, poolGeneration) and"
+        replacement = "mmBcnGeneration == poolGeneration and"
     assert old.count(target) == 1, mutation
     return program.replace(old, old.replace(target, replacement, 1), 1)
 
@@ -304,7 +306,8 @@ def real_push_program() -> str:
     program = program.replace("    chainedThd: pointer\n", "    chainedThd: pointer\n"
         "    secondaryTxHwDescPtr, secondaryDescToStatusPadding, ackPolicyControl, confirmStatus: uint32\n", 1)
     old = procedure(program, r"txl_frame_push\b")
-    actual = procedure((beacon.FW / "tx_layer.nim").read_text(), r"txl_frame_push\b")
+    tx = (beacon.FW / "tx_layer.nim").read_text()
+    actual = procedure(tx, "txlFramePushPrepared") + procedure(tx, r"txl_frame_push\b")
     # Native pointers are wider than the target's RV32 pointers. The test
     # exits at the real post-trace identity check, before header processing.
     target = "cast[uint32](cast[uint](addr linkDesc.macHeader[0]))"
@@ -334,10 +337,11 @@ proc txl_frame_release(d: ptr HostTxDescView; notify: bool) = discard
 proc txl_cntrl_push_int(p: pointer; ac: uint8): uint8 =
   inc realHandoffs
   1
-proc nimFwTrace2U32(s: string; a: auto; b: auto) =
+proc txl_cntrl_push_int_force(p: pointer; ac: uint8): uint8 =
+  txl_cntrl_push_int(p, ac)
+proc nimFwTrace2U32(s: cstring; a: auto; b: auto) =
   if actualTraceHook != nil: actualTraceHook()
 '''
-    tx = (beacon.FW / "tx_layer.nim").read_text()
     session = "".join(procedure(tx, name) for name in [
         "txlCaptureSession", "txlSessionCurrent", "txlFramePreparationCurrent"])
     return program.replace(old, platform + session + actual, 1)

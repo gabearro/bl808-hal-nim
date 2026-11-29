@@ -85,14 +85,14 @@ proc osQueueCreate(queueLen, itemSize: uint32): pointer {.cdecl.} =
     queueState.itemSize = itemSize
     queueState.depth = queueLen
 proc osQueueDelete(queue: pointer) {.cdecl.} = osObjectDelete(queue)
-proc osQueueSendWait(queue, item: pointer; length, ticks: uint32; prio: cint): cint {.cdecl.} =
-  discard length; discard prio
+proc osQueueTransfer(queue, item: pointer; ticks: uint32; sending: bool): cint {.noinline.} =
   if not osObjectRetain(queue):
     return 1
   defer: osObjectRelease(queue)
   let queueState = cast[ptr SimpleQueue](queue)
   if item == nil and queueState.itemSize != 0:
     return 1
+  let index = if sending: addr queueState.writeIdx else: addr queueState.readIdx
   var state = osWaitState(ticks)
   var waitMore = ticks != 0
   while true:
@@ -101,49 +101,38 @@ proc osQueueSendWait(queue, item: pointer; length, ticks: uint32; prio: cint): c
       defer: osExitCritical(saved)
       if queueState.header.deleted:
         return 1
-      if queueState.count < queueState.depth:
+      let canTransfer =
+        if sending: queueState.count < queueState.depth
+        else: queueState.count != 0
+      if canTransfer:
         if queueState.itemSize != 0:
           let slot = ptrAt(queue, sizeof(SimpleQueue).uint +
-            queueState.writeIdx.uint * queueState.itemSize.uint)
-          copyMem(slot, item, queueState.itemSize.uint)
-        if queueState.writeIdx == queueState.depth - 1:
-          queueState.writeIdx = 0
+            index[].uint * queueState.itemSize.uint)
+          if sending:
+            copyMem(slot, item, queueState.itemSize.uint)
+          else:
+            copyMem(item, slot, queueState.itemSize.uint)
+        if index[] == queueState.depth - 1:
+          index[] = 0
         else:
-          inc queueState.writeIdx
-        inc queueState.count
+          inc index[]
+        if sending:
+          inc queueState.count
+        else:
+          dec queueState.count
         return 0
       if not waitMore:
         return 1
     waitMore = osWaitAgain(state)
+
+proc osQueueSendWait(queue, item: pointer; length, ticks: uint32; prio: cint): cint {.cdecl.} =
+  discard length; discard prio
+  osQueueTransfer(queue, item, ticks, true)
+
 proc osQueueSend(queue, item: pointer; length: uint32): cint {.cdecl.} =
-  osQueueSendWait(queue, item, length, 0, 0)
+  discard length
+  osQueueTransfer(queue, item, 0, true)
+
 proc osQueueRecv(queue, item: pointer; length, tick: uint32): cint {.cdecl.} =
   discard length
-  if not osObjectRetain(queue):
-    return 1
-  defer: osObjectRelease(queue)
-  let queueState = cast[ptr SimpleQueue](queue)
-  if item == nil and queueState.itemSize != 0:
-    return 1
-  var state = osWaitState(tick)
-  var waitMore = tick != 0
-  while true:
-    block:
-      let saved = osEnterCritical()
-      defer: osExitCritical(saved)
-      if queueState.header.deleted:
-        return 1
-      if queueState.count != 0:
-        if queueState.itemSize != 0:
-          let slot = ptrAt(queue, sizeof(SimpleQueue).uint +
-            queueState.readIdx.uint * queueState.itemSize.uint)
-          copyMem(item, slot, queueState.itemSize.uint)
-        if queueState.readIdx == queueState.depth - 1:
-          queueState.readIdx = 0
-        else:
-          inc queueState.readIdx
-        dec queueState.count
-        return 0
-      if not waitMore:
-        return 1
-    waitMore = osWaitAgain(state)
+  osQueueTransfer(queue, item, tick, false)

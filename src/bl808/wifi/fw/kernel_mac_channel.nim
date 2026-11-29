@@ -19,8 +19,59 @@ proc ascii_to_hex*(c: uint8): uint8 {.exportc, cdecl.} =
 
 # Forward declarations -- assert functions defined later but used in early procs.
 # Unlike the vendor's fatal assertions, these schedule recovery and return.
-proc assert_err*(cond: cstring, file: cstring, line: cint) {.exportc, cdecl.}
-proc assert_warn*(cond: cstring, file: cstring, line: cint) {.exportc, cdecl.}
+proc assert_err*(cond: cstring, file: cstring, line: cint) {.exportc, cdecl, raises: [].}
+proc assert_warn*(cond: cstring, file: cstring, line: cint) {.exportc, cdecl, raises: [].}
+
+const assertSourceNames = [
+  cstring("chan.c"), "ke_task.c", "rc.c", "ipc_emb.c", "co_list.c", "hal_machw.c",
+  "co_pool.c", "ke_timer.c", "intc.c", "me.c", "rxl_cntrl.c", "rxu_cntrl.c",
+  "rxl_hwdesc.c", "mm.c", "mm_bcn.c", "ke_msg.c", "apm.c", "sm.c"
+]
+
+func assertSourceIndex(name: string): int {.compileTime.} =
+  for index in 0 ..< assertSourceNames.len:
+    if $assertSourceNames[index] == name: return index
+  -1
+
+proc assertErrorAt(index: uint8; line: cint) {.noinline, raises: [].} =
+  let name = assertSourceNames[index]
+  assert_err(name, name, line)
+
+proc assertRecoveryAt(index: uint8; line: cint) {.noinline, raises: [].} =
+  let name = assertSourceNames[index]
+  assert_rec(name, name, line)
+
+proc assertWarningAt(index: uint8; line: cint) {.noinline, raises: [].} =
+  let name = assertSourceNames[index]
+  assert_warn(name, name, line)
+
+template assertNamedSite(handler, compact: untyped; cond, file: static[string]; line: cint) =
+  const source = assertSourceIndex(file)
+  when cond == file and source >= 0:
+    compact(source.uint8, line)
+  else:
+    handler(cstring(cond), cstring(file), line)
+
+proc assertModuleError(cond: cstring; line: cint) {.noinline, raises: [].} =
+  assert_err(cond, cstring("module"), line)
+
+proc assertMachwRecovery(cond: cstring; line: cint) {.noinline, raises: [].} =
+  assert_rec(cond, cstring("hal_machw.c"), line)
+
+template assert_err(cond, file: static[string]; line: cint) =
+  when file == "module":
+    assertModuleError(cstring(cond), line)
+  else:
+    assertNamedSite(assert_err, assertErrorAt, cond, file, line)
+
+template assert_rec(cond, file: static[string]; line: cint) =
+  when file == "hal_machw.c" and cond != file:
+    assertMachwRecovery(cstring(cond), line)
+  else:
+    assertNamedSite(assert_rec, assertRecoveryAt, cond, file, line)
+
+template assert_warn(cond, file: static[string]; line: cint) =
+  assertNamedSite(assert_warn, assertWarningAt, cond, file, line)
 
 proc co_list_init*(list: ptr CoList) {.exportc, cdecl, noinline.} =
   ## Initialize a singly-linked list to empty.
@@ -31,7 +82,7 @@ proc co_list_init*(list: ptr CoList) {.exportc, cdecl, noinline.} =
   list.first = nil
   list.last = nil
 
-proc co_list_push_back*(list: ptr CoList, elem: ptr CoListHdr) {.exportc, cdecl, noinline.} =
+proc co_list_push_back*(list: ptr CoList, elem: ptr CoListHdr) {.exportc, cdecl, noinline, raises: [].} =
   ## Append element to the end of the list.
   ## noinline: blob keeps this as a distinct function (many call sites).
   {.emit: "__asm__ volatile(\"\" ::: \"memory\");".}
@@ -63,7 +114,7 @@ proc co_list_pop_front*(list: ptr CoList): ptr CoListHdr {.exportc, cdecl.} =
   if result != nil:
     list.first = result.next
 
-proc co_list_extract*(list: ptr CoList, elem: ptr CoListHdr) {.exportc, cdecl.} =
+proc co_list_extract*(list: ptr CoList, elem: ptr CoListHdr) {.exportc, cdecl, raises: [].} =
   ## Remove a specific element from the list.
   ## Blob asserts list!=nil; does NOT update list.last when removing first element.
   if list == nil:
@@ -100,7 +151,8 @@ proc co_list_cnt*(list: ptr CoList): uint32 {.exportc, cdecl.} =
     inc result
     currentNode = currentNode.next
 
-proc co_list_insert*(list: ptr CoList, elem: ptr CoListHdr, cmp: proc(a, b: ptr CoListHdr): bool {.cdecl.}) {.exportc, cdecl.} =
+proc co_list_insert*(list: ptr CoList, elem: ptr CoListHdr,
+    cmp: proc(a, b: ptr CoListHdr): bool {.cdecl, raises: [].}) {.exportc, cdecl.} =
   ## Sorted insert: walk the list calling cmp(elem, currentNode). Insert elem
   ## before the first currentNode where cmp returns true. If cmp never returns
   ## true, append.
@@ -359,7 +411,7 @@ proc ke_evt_field_get*(): uint32 {.exportc: "nimfw_ke_evt_field_get", cdecl.} =
   ## Live ke-event field snapshot for the host diag (TX-dead wedge forensics).
   keEnvEventField()[]
 
-proc ke_evt_set*(evtBit: uint32) {.exportc, cdecl.} =
+proc ke_evt_set*(evtBit: uint32) {.exportc, cdecl, raises: [].} =
   ## Set event bit(s) in the kernel event field (interrupt-safe).
   let savedIrqState = irqSave()
   let oldEventField = keEnvEventField()[]
@@ -372,7 +424,7 @@ proc ke_evt_set*(evtBit: uint32) {.exportc, cdecl.} =
     if updatedEventField != oldEventField:
       bl808_wifi_backend_signal_work()
 
-proc ke_evt_clear*(evtBit: uint32) {.exportc, cdecl, noinline.} =
+proc ke_evt_clear*(evtBit: uint32) {.exportc, cdecl, noinline, raises: [].} =
   ## Clear event bit(s) in the kernel event field (interrupt-safe).
   ## noinline: blob keeps this as a standalone function.
   {.emit: "__asm__ volatile(\"\" ::: \"memory\");".}
@@ -405,17 +457,11 @@ proc keDispatchEvent(pendingEventField: uint32) =
   if pendingEventField == 0: return
   let eventIndex = eventIndex32(pendingEventField)
   nimFwTrace2U32("[WIFI-NIMFW] evt_sched ", pendingEventField, eventIndex)
-  if eventIndex >= KE_EVT_MAX.uint32:
-    assert_err("ke_event.c", "ke_event.c", 236)
-    return
-  let handler = keEvtHandlers[eventIndex].handler
-  if handler == nil:
-    assert_err("ke_event.c", "ke_event.c", 236)
-    return
-  let eventHandler = cast[proc(param: pointer) {.cdecl.}](handler)
   when defined(radioDiag):
     let eventStart = readTick()
-  eventHandler(keEvtHandlers[eventIndex].param)
+  if eventIndex >= KE_EVT_MAX.uint32 or not keInvokeEvent(eventIndex):
+    assert_err("ke_event.c", "ke_event.c", 236)
+    return
   when defined(radioDiag):
     let elapsed = uint32(min(ticksToUs(readTick() - eventStart),
                              high(uint32).uint64))
@@ -451,10 +497,9 @@ proc mmTimRegisterAllocation(header: ptr KeMsgHdr) =
                not (alignment - 1)
   let node = cast[ptr MmTimIdentityNode](cast[uint](keMsgPayload(header)) + offset.uint)
   node[] = default(MmTimIdentityNode)
-  node.message = header
   let saved = irqSave()
-  node.next = mmTimIdentities
-  mmTimIdentities = node
+  node.link = KeMsgIdentity(next: mmTimIdentities, header: header)
+  mmTimIdentities = addr node.link
   irqRestore(saved)
 
 proc mmTimFindStation(vif: uint8; aid: uint16): uint8 =
@@ -468,68 +513,54 @@ proc mmTimFindStation(vif: uint8; aid: uint16): uint8 =
 proc mmTimCaptureMessage(header: ptr KeMsgHdr) =
   if header.id != MM_TIM_UPDATE_REQ or header.destId != TASK_MM:
     return
-  var node = mmTimIdentities
-  while node != nil:
-    if node.message == cast[pointer](header):
-      if node.captured:
-        return
-      node.captured = true
-      if header.paramLen < MmTimUpdatePayloadSize:
-        return
-      let req = cast[ptr MmTimUpdatePayload](keMsgPayload(header))
-      node.aid = req.aid
-      node.vif = req.vifIdx
-      node.setFlag = req.setFlag
-      if node.vif >= MAX_VIFS.uint8 or node.aid > MAX_AID.uint16 or
-          vifChannelForIdx(node.vif).vifType != VIF_TYPE_AP:
-        return
-      node.vifEpoch = rxVifEpochs[node.vif]
-      node.station = mmTimFindStation(node.vif, node.aid)
-      node.stationEpoch = staDeleteEpoch(node.station)
-      node.valid = true
-      return
-    node = node.next
+  let node = cast[ptr MmTimIdentityNode](keMsgFindIdentity(mmTimIdentities, header))
+  if node == nil or node.captured:
+    return
+  node.captured = true
+  if header.paramLen < MmTimUpdatePayloadSize:
+    return
+  let req = cast[ptr MmTimUpdatePayload](keMsgPayload(header))
+  node.aid = req.aid
+  node.vif = req.vifIdx
+  node.setFlag = req.setFlag
+  if node.vif >= MAX_VIFS.uint8 or node.aid > MAX_AID.uint16 or
+      vifChannelForIdx(node.vif).vifType != VIF_TYPE_AP:
+    return
+  node.vifEpoch = rxVifEpochs[node.vif]
+  node.station = mmTimFindStation(node.vif, node.aid)
+  node.stationEpoch = staDeleteEpoch(node.station)
+  node.valid = true
 
 proc mmTimMessageCurrent(header: ptr KeMsgHdr): bool =
   let saved = irqSave()
   defer: irqRestore(saved)
-  var node = mmTimIdentities
-  while node != nil:
-    if node.message == cast[pointer](header):
-      if not node.captured or not node.valid or header.id != MM_TIM_UPDATE_REQ or
-          header.destId != TASK_MM or header.paramLen < MmTimUpdatePayloadSize or
-          rxVifEpochs[node.vif] != node.vifEpoch or
-          vifChannelForIdx(node.vif).vifType != VIF_TYPE_AP:
-        return false
-      let req = cast[ptr MmTimUpdatePayload](keMsgPayload(header))
-      if req.vifIdx != node.vif or req.aid != node.aid or req.setFlag != node.setFlag:
-        return false
-      let station = mmTimFindStation(node.vif, node.aid)
-      if station == 0xFF'u8 and node.setFlag == 0:
-        # Clearing an unoccupied AID is safe even after its old peer retired.
-        return true
-      return station == node.station and staDeleteEpoch(station) == node.stationEpoch
-    node = node.next
+  let node = cast[ptr MmTimIdentityNode](keMsgFindIdentity(mmTimIdentities, header))
+  if node == nil or not node.captured or not node.valid or header.id != MM_TIM_UPDATE_REQ or
+      header.destId != TASK_MM or header.paramLen < MmTimUpdatePayloadSize or
+      rxVifEpochs[node.vif] != node.vifEpoch or
+      vifChannelForIdx(node.vif).vifType != VIF_TYPE_AP:
+    return false
+  let req = cast[ptr MmTimUpdatePayload](keMsgPayload(header))
+  if req.vifIdx != node.vif or req.aid != node.aid or req.setFlag != node.setFlag:
+    return false
+  let station = mmTimFindStation(node.vif, node.aid)
+  if station == 0xFF'u8 and node.setFlag == 0:
+    # Clearing an unoccupied AID is safe even after its old peer retired.
+    return true
+  station == node.station and staDeleteEpoch(station) == node.stationEpoch
 
 proc mmTimForget(header: pointer) =
-  let saved = irqSave()
-  defer: irqRestore(saved)
-  var link = addr mmTimIdentities
-  while link[] != nil:
-    if link[].message == header:
-      link[] = link[].next
-      return
-    link = addr link[].next
+  discard keMsgRemoveIdentity(mmTimIdentities, header)
 
 proc ke_msg_try_alloc(id: uint16, destId: uint8, srcId: uint8,
-                      paramLen: uint32): pointer =
+                      paramLen: uint32): pointer {.raises: [].} =
   ## Fallible allocation without scheduling recovery.
   const overhead = KeMsgHdrSize.uint32 + KeMsgTailSlack
   let storageLength = chanUpdateStorageLength(id, destId,
     smDisconnectStorageLength(id, destId, mmTimAllocationSize(id, destId, paramLen)))
   if storageLength > high(uint32) - overhead:
     return nil
-  let allocFn = cast[proc(sz: uint32): pointer {.cdecl.}](
+  let allocFn = cast[proc(sz: uint32): pointer {.cdecl, raises: [].}](
     blOpsFunc(0xB8))
   if allocFn == nil:
     return nil
@@ -549,7 +580,7 @@ proc ke_msg_try_alloc(id: uint16, destId: uint8, srcId: uint8,
   chanUpdateRegister(hdr)
   return payload
 
-proc ke_msg_alloc*(id: uint16, destId: uint8, srcId: uint8, paramLen: uint32): pointer {.exportc, cdecl.} =
+proc ke_msg_alloc*(id: uint16, destId: uint8, srcId: uint8, paramLen: uint32): pointer {.exportc, cdecl, raises: [].} =
   ## Unlike the blob's fatal assertion, Nim's reset request returns to its caller.
   result = ke_msg_try_alloc(id, destId, srcId, paramLen)
   if result == nil:
@@ -609,8 +640,9 @@ proc ke_msg_alloc_reply*(request: pointer, id: uint16, length: uint32): pointer 
     return meTakeControlReply(request, id, length)
   if smAwaits(request) and length == 0:
     return smTakeReply(request, id)
-  if request == apmStartRequest:
-    return apmTakeStartReply(request, id, length)
+  when not defined(bl808WifiStationOnly):
+    if request == apmStartRequest:
+      return apmTakeStartReply(request, id, length)
   let header = keMsgHdrFromPayload(request)
   ke_msg_alloc(id, header.srcId, header.destId, length)
 
@@ -638,7 +670,7 @@ template platformFree(p: pointer) =
   ## Invoke the platform free hook from g_bl_ops_funcs+0xBC. The previous Nim
   ## code used `keFreeFunc` — a Nim-only global that is never populated
   ## (would crash). Blob loads the fn-ptr from g_bl_ops_funcs each call.
-  let pfFn {.inject.} = cast[proc(q: pointer) {.cdecl.}](
+  let pfFn {.inject.} = cast[proc(q: pointer) {.cdecl, raises: [].}](
     blOpsFunc(0xBC))
   pfFn(p)
 
@@ -673,15 +705,10 @@ proc mmConfigCancelIdle() =
 
 proc mmConfigForgetIdleOwner(header: pointer): bool =
   if header == nil or mmConfigIdle.owner != header: return false
-  let saved = irqSave()
-  defer: irqRestore(saved)
-  if mmConfigIdle.owner != header: return false
   mmConfigIdle.owner = nil
   mmConfigIdle.phase == mmConfigIdleReady
 
 proc mmEdcaForget(header: pointer) =
-  let saved = irqSave()
-  defer: irqRestore(saved)
   if header == mmEdcaRefresh.message:
     mmEdcaRefresh.message = nil
 
@@ -692,14 +719,21 @@ proc ke_msg_free*(param: pointer) {.exportc, cdecl.} =
   ## delivered to the host, so its owners forget it exactly once.
   # The channel switch's static request is never freed.
   if chanSwitchForget(param): return
-  mmTimForget(param)
-  rxMgtForget(param)
-  chanUpdateForget(param)
-  chanBcnRequestForget(param)
-  smDisconnectForget(param)
-  mmEdcaForget(param)
-  let resumePending = mmConfigForgetIdleOwner(param)
-  platformFree(param)
+  var allocation = param
+  let resumePending = block:
+    let saved = irqSave()
+    defer: irqRestore(saved)
+    mmTimForget(param)
+    rxMgtForget(param)
+    chanUpdateForget(param)
+    chanBcnRequestForget(param)
+    smDisconnectForget(param)
+    mmEdcaForget(param)
+    when not defined(bl808WifiStationOnly):
+      if apmPublishedReserves != nil:
+        allocation = apmControlFreeAddress(param)
+    mmConfigForgetIdleOwner(param)
+  if allocation != nil: platformFree(allocation)
   if resumePending:
     ke_evt_set(KE_EVT_KE_MESSAGE)
 
@@ -726,7 +760,9 @@ proc ke_msg_save*(param: pointer): cint {.exportc, cdecl.} =
 #                      KERNEL: QUEUE (ke_queue_*)
 # ###########################################################################
 
-proc ke_queue_extract*(queue: ptr CoList, cmpFn: proc(elem: ptr CoListHdr, param: pointer): bool {.cdecl.}, param: pointer): ptr CoListHdr {.exportc, cdecl.} =
+proc ke_queue_extract*(queue: ptr CoList,
+    cmpFn: proc(elem: ptr CoListHdr, param: pointer): bool {.cdecl, raises: [].},
+    param: pointer): ptr CoListHdr {.exportc, cdecl.} =
   ## Extract first element matching cmpFn from queue.
   var previousNode: ptr CoListHdr = nil
   var currentNode = queue.first
@@ -745,6 +781,20 @@ proc ke_queue_extract*(queue: ptr CoList, cmpFn: proc(elem: ptr CoListHdr, param
     previousNode = currentNode
     currentNode = nextNode
   return nil
+
+proc keQueuedPayloadMatches(node: ptr CoListHdr, payload: pointer): bool {.cdecl, raises: [].} =
+  keMsgPayload(cast[ptr KeMsgHdr](node)) == payload
+
+proc keCancelQueuedPayload(payload: pointer) {.noinline.} =
+  if payload == nil: return
+  for queue in [addr keMsgQueueSent, addr keMsgQueueSaved]:
+    let saved = irqSave()
+    let node = ke_queue_extract(queue, keQueuedPayloadMatches, payload)
+    irqRestore(saved)
+    if node != nil:
+      ke_msg_free(node)
+      # The free callback can queue another message at the same address.
+      return
 
 # ###########################################################################
 #                      KERNEL: INIT / FLUSH
@@ -883,20 +933,20 @@ proc ke_task_local*(taskId: uint8): bool {.exportc, cdecl, noinline.} =
     assert_err("ke_task.c", "ke_task.c", 127)
   return taskId < TASK_API
 
-proc ke_state_set*(taskId: uint8, state: uint16) {.exportc, cdecl.} =
+proc ke_state_set*(taskId: uint8, state: uint16) {.exportc, cdecl, raises: [].} =
   ## Set the state of a task, and process any saved messages that match.
   ## Blob: when transitioning TASK_MM→0 (idle), clears rxl_cntrl_env[24]
   ## (RX processing flag) so the RX path resumes. Then validates via
   ## ke_task_local, stores state, re-schedules saved messages matching dest.
   # Blob: bounds check taskId <= 9 (line 170) then ke_task_local (line 171).
-  if taskId.int >= keTaskDescs.len:
+  if taskId >= TASK_MAX:
     assert_err("ke_task.c", "ke_task.c", 170)
     return
   if not ke_task_local(taskId):
     assert_err("ke_task.c", "ke_task.c", 171)
     return
-  let desc = addr keTaskDescs[taskId]
-  if desc.instanceCount == 0 or state >= desc.stateCount:
+  let desc = keTaskDescriptor(taskId)
+  if desc == nil or desc.instanceCount == 0 or state >= desc.stateCount:
     assert_err("ke_task.c", "ke_task.c", 172)
     return
   let sp = desc.statePtr
@@ -916,18 +966,18 @@ proc ke_state_set*(taskId: uint8, state: uint16) {.exportc, cdecl.} =
   sp[] = state
   discard ke_reschedule_saved_messages(taskId)
 
-proc ke_state_get*(taskId: uint8): uint16 {.exportc, cdecl.} =
+proc ke_state_get*(taskId: uint8): uint16 {.exportc, cdecl, raises: [].} =
   ## Get the current state of a task.
   ## From blob: bounds check, ke_task_local validate, read statePtr.
   ## Invalid descriptors return a non-state value if the diagnostic returns.
-  if taskId.int >= keTaskDescs.len:
+  if taskId >= TASK_MAX:
     assert_err("ke_task.c", "ke_task.c", 204)
     return high(uint16)
   if not ke_task_local(taskId):
     assert_err("ke_task.c", "ke_task.c", 205)
     return high(uint16)
-  let desc = addr keTaskDescs[taskId]
-  if desc.instanceCount == 0 or desc.stateCount == 0 or desc.statePtr == nil:
+  let desc = keTaskDescriptor(taskId)
+  if desc == nil or desc.instanceCount == 0 or desc.stateCount == 0 or desc.statePtr == nil:
     assert_err("ke_task.c", "ke_task.c", 206)
     return high(uint16)
   let state = desc.statePtr[]
@@ -1019,7 +1069,7 @@ proc ke_task_schedule*() {.exportc, cdecl.} =
     let destTask = hdr.destId
     let msgId = hdr.id
     nimFwTrace2U32("[WIFI-NIMFW] task_sched msg ", msgId.uint32, destTask.uint32)
-    if destTask.int >= keTaskDescs.len:
+    if destTask >= TASK_MAX:
       ke_msg_free(node)
       assert_err("ke_task.c", "ke_task.c", 261)
       break ktsBody
@@ -1027,8 +1077,8 @@ proc ke_task_schedule*() {.exportc, cdecl.} =
       ke_msg_free(node)
       assert_err("ke_task.c", "ke_task.c", 262)
       break ktsBody
-    let desc = addr keTaskDescs[destTask]
-    if desc.instanceCount == 0 or desc.stateCount == 0 or desc.statePtr == nil:
+    let desc = keTaskDescriptor(destTask)
+    if desc == nil or desc.instanceCount == 0 or desc.stateCount == 0 or desc.statePtr == nil:
       ke_msg_free(node)
       assert_err("ke_task.c", "ke_task.c", 263)
       break ktsBody
@@ -1233,7 +1283,7 @@ proc ke_timer_try_set(taskId: uint16; instId: uint8; delay: uint32;
                                                       cast[pointer](combined)))
   if entry == nil:
     irqRestore(saved)
-    let allocFn = cast[proc(sz: uint32): pointer {.cdecl.}](blOpsFunc(0xB8))
+    let allocFn = cast[proc(sz: uint32): pointer {.cdecl, raises: [].}](blOpsFunc(0xB8))
     if allocFn != nil:
       entry = cast[ptr KeTimerEntry](allocFn(sizeof(KeTimerEntry).uint32))
     if entry == nil: return false
@@ -1390,23 +1440,36 @@ proc bl_fw_statistic_dump*() {.exportc, cdecl.} =
   type LogFn = proc(level: uint32; tag, file: cstring; line: cint; format: cstring)
     {.cdecl, varargs.}
   ke_evt_clear(0x40'u32)
-  let saved = irqSave()
-  defer: irqRestore(saved)
-  let logFn = cast[LogFn](blOpsFunc(204))
-  if logFn != nil:
-    logFn(2, nil, "ke_event.c", 158,
-      "\r\n==========================FW STATISTIC DUMP S===================\r\n")
-  {.emit: ["extern void bl_utils_dump(void); bl_utils_dump();"].}
-  txl_frame_dump()
-  ipc_emb_dump()
-  txl_cntrl_env_dump()
-  txl_cfm_dump()
-  rxl_hwdesc_dump()
-  rxl_cntrl_dump()
-  let endLogFn = cast[LogFn](blOpsFunc(204))
-  if endLogFn != nil:
-    endLogFn(2, nil, "ke_event.c", 175,
-      "==========================FW STATISTIC DUMP E===================\r\n")
+  when not defined(bl808m0) or defined(bl808WifiNimFwDiag) or
+      defined(bl808WifiConnectTrace) or defined(bl808WifiPreserveCallSites):
+    let saved = irqSave()
+    defer: irqRestore(saved)
+    let logFn = cast[LogFn](blOpsFunc(204))
+    if logFn != nil:
+      logFn(2, nil, "ke_event.c", 158,
+        "\r\n==========================FW STATISTIC DUMP S===================\r\n")
+    {.emit: ["extern void bl_utils_dump(void); bl_utils_dump();"].}
+    txl_frame_dump()
+    ipc_emb_dump()
+    txl_cntrl_env_dump()
+    txl_cfm_dump()
+    rxl_hwdesc_dump()
+    rxl_cntrl_dump()
+    let endLogFn = cast[LogFn](blOpsFunc(204))
+    if endLogFn != nil:
+      endLogFn(2, nil, "ke_event.c", 175,
+        "==========================FW STATISTIC DUMP E===================\r\n")
+  else:
+    let saved = irqSave()
+    let rxSeen = nimFwDbgRxlFrameSeen
+    let txConfirmed = nimFwDbgBlTxCfm
+    let assertErrors = nimFwDbgAssertErrCount
+    let logFn = cast[LogFn](blOpsFunc(204))
+    irqRestore(saved)
+    if logFn != nil:
+      logFn(2, nil, "ke_event.c", 158,
+        "[WIFI] RX seen %lu, TX confirmations %lu, assert errors %lu\r\n",
+        rxSeen.culong, txConfirmed.culong, assertErrors.culong)
 
 {.emit: "__attribute__((optimize(\"crossjumping\"))) void bl60x_fw_dump_statistic(int);".}
 proc bl60x_fw_dump_statistic*(forced: cint) {.exportc, cdecl.} =
@@ -1430,341 +1493,115 @@ proc snapshotMacTimingRegisters() {.inline.} =
   nimFwDbgMacTimingF8 = regRead(MACHW_BASE + 0x0F8'u)
   nimFwDbgMacTiming104 = regRead(MACHW_BASE + 0x104'u)
 
+proc rescaleMacTiming(address: uint; newClock, divisor, shift, width: uint32;
+                      assertLine = 0.cint): bool {.noinline.} =
+  let lowMask = (1'u32 shl width) - 1
+  let field = (regRead(address) shr shift) and lowMask
+  let scaled = ((field * newClock) div divisor) shl shift
+  # The checked fields use the vendor's adjacent-bit overflow masks.
+  if assertLine != 0 and (scaled and (0xFC00'u32 shl shift)) != 0:
+    assert_err("hal_machw.c", "hal_machw.c", assertLine)
+    return false
+  # Other hardware fields may have changed since the read used for scaling.
+  let mask = lowMask shl shift
+  regWrite(address, (regRead(address) and not mask) or (scaled and mask))
+  true
+
+proc queueMacResetRetry(): bool {.noinline.} =
+  txControlEnv().resetInProgress = 1
+  hal_machw_disable_int()
+  ke_evt_set(0x80000000'u32)
+  false
+
 proc hal_machw_init*(): bool {.exportc, cdecl, discardable.} =
-  ## Initialize MAC HW registers.
-  ## Full reverse-engineered implementation from blob (372 instructions).
-  ## Performs soft reset, configures MAC core timing at MACHW_BASE,
-  ## rescales timing fields to 40 MHz clock, sets up INTC/coex/RX control.
+  ## Reset the MAC, restore its timing fields, and enable its RX and IRQ logic.
+  regWrite(MACHW_INTC_SOFT_RESET, 1'u32)
+  if not waitMacSoftResetClear():
+    return queueMacResetRetry()
+
+  # Beacon setup and coexistence writes stay in hardware order.
+  const macBanks = [MACHW_BASE, COEX_BASE, MACHW_INTC_BASE]
+  applyRegisterProgram(macBanks, [
+    registerStoreStep(0, 0x404, 0x0024F637'u32),
+    registerRmwStep(0, 0x400, 0xFFFFFFFF'u32, 1'u32),
+    registerRmwStep(0, 0x400, 0xFFFFFFFE'u32, 0'u32),
+    registerStoreStep(0, 0x400, 0x68'u32),
+    registerRmwStep(0, 0x400, 0xFFFFFFFF'u32, 1'u32),
+    registerRmwStep(0, 0x400, 0xFFFFFFDF'u32, 0'u32),
+    registerStoreStep(1, 0x004, 0x5010001F'u32),
+    registerStoreStep(0, 0x410, 1'u32),
+    registerStoreStep(1, 0x028, 10'u32)
+  ])
 
   const
-    MACHW_CLK_FREQ       = 40'u32           # BL808 MAC clock = 40 MHz
-    # Register offsets from MACHW_BASE
-    REG_04C              = MACHW_BASE + 0x04C'u  # STATUS / gen_int / control bits
-    REG_054              = MACHW_BASE + 0x054'u  # DOZE_CNTRL2
-    REG_060              = MACHW_BASE + 0x060'u  # RX_CNTRL
-    REG_064              = MACHW_BASE + 0x064'u  # RX max lifetime
-    REG_09C              = MACHW_BASE + 0x09C'u  # MAX_POWER_LEVEL / antenna cfg
-    REG_0A0              = MACHW_BASE + 0x0A0'u  # TRNG / rate-control seed
-    REG_0D8              = MACHW_BASE + 0x0D8'u  # Signature / version
-    REG_0E4              = MACHW_BASE + 0x0E4'u  # Timing config (clk + slot fields)
-    REG_0E8              = MACHW_BASE + 0x0E8'u  # Timing config 2
-    REG_0EC              = MACHW_BASE + 0x0EC'u  # Timing config 3
-    REG_0F0              = MACHW_BASE + 0x0F0'u  # PLL divider / clock mode
-    REG_0F4              = MACHW_BASE + 0x0F4'u  # Timing config 4
-    REG_0F8              = MACHW_BASE + 0x0F8'u  # Timing config 5
-    REG_104              = MACHW_BASE + 0x104'u  # Timing config 6
-    REG_114              = MACHW_BASE + 0x114'u  # TX power / CCA threshold
-    REG_150              = MACHW_BASE + 0x150'u  # Max RX length
-    REG_224              = MACHW_BASE + 0x224'u  # DMA debug / clear
-    REG_310              = MACHW_BASE + 0x310'u  # MAC core control 2
-    REG_400              = MACHW_BASE + 0x400'u  # BCN_STATUS (same as MACHW_BCN_STATUS_REG)
-    REG_404              = MACHW_BASE + 0x404'u  # BCN interval
-    REG_410              = MACHW_BASE + 0x410'u  # BCN enable
-    REG_510              = MACHW_BASE + 0x510'u  # Rate control config
-    COEX_004             = COEX_BASE + 0x004'u   # COEX control
-    COEX_028             = COEX_BASE + 0x028'u   # COEX timing
+    macClock = MACHW_BASE + 0x0E4'u
+    timingEc = MACHW_BASE + 0x0EC'u
+    timing104 = MACHW_BASE + 0x104'u
+    clockMode = MACHW_BASE + 0x0F0'u
+    signature = MACHW_BASE + 0x0D8'u
+  let newClock = phy_get_mac_freq()
+  let oldClock = regRead(macClock) and 0xFF'u32
+  let divisor = if oldClock == 0: newClock else: oldClock
 
-  var registerWriteback: uint32
+  regWrite(macClock, (regRead(macClock) and 0xFFFFFF00'u32) or 40'u32)
+  if not rescaleMacTiming(macClock, newClock, divisor, 8, 10, 0x1D59.cint):
+    return false
+  regWrite(macClock, (regRead(macClock) and 0xF003FFFF'u32) or 0x02200000'u32)
 
-  # -----------------------------------------------------------------------
-  # Block 1: Trigger soft reset and wait for completion (0x0a - 0x1a)
-  # -----------------------------------------------------------------------
-  regWrite(MACHW_INTC_SOFT_RESET, 1'u32)
-  # Poll blmac_soft_reset_getf() until low byte reads 0
-  if not waitMacSoftResetClear():
-    txControlEnv().resetInProgress = 1
-    hal_machw_disable_int()
-    ke_evt_set(0x80000000'u32)
+  discard rescaleMacTiming(MACHW_BASE + 0x0E8'u, newClock, divisor, 8, 16)
+  regWrite(timingEc, (regRead(timingEc) and 0xC00FFFFF'u32) or 0x02700000'u32)
+  if not rescaleMacTiming(timingEc, newClock, divisor, 10, 10, 0x1EA2.cint):
+    return false
+  regWrite(timingEc, (regRead(timingEc) and 0xFFFFFC00'u32) or 180'u32)
+
+  let divider = if newClock <= 29: 3'u32 elif newClock <= 59: 2'u32 else: 1'u32
+  regWrite(clockMode, (regRead(clockMode) and not 3'u32) or divider)
+  discard rescaleMacTiming(MACHW_BASE + 0x0F4'u, newClock, divisor, 8, 16)
+  discard rescaleMacTiming(MACHW_BASE + 0x0F8'u, newClock, divisor, 8, 16)
+  # Scale the three timing fields from most significant to least significant.
+  for field in 0'u32 .. 2'u32:
+    let shift = 20'u32 - 10'u32 * field
+    let assertLine = (0x228A'u32 + 0x1A'u32 * field).cint
+    if not rescaleMacTiming(timing104, newClock, divisor, shift, 10, assertLine):
+      return false
+
+  regWrite(MACHW_INTC_UNMASK_REG, 0x8373F14C'u32)
+  regWrite(MACHW_STATUS_REG, regRead(MACHW_STATUS_REG) and 0xFFFFF7FF'u32)
+  if (regRead(signature) shr 24) <= 11:
+    assert_err("hal_machw.c", "hal_machw.c", 351.cint)
     return false
 
-  # -----------------------------------------------------------------------
-  # Block 2: Configure BCN status / MAC core mode (0x1c - 0x5c)
-  # -----------------------------------------------------------------------
-  # Write beacon interval value to BCN_STATUS+4
-  regWrite(REG_404, 0x0024F637'u32)
-
-  # Read BCN_STATUS, set bit 0 (enable), write back
-  registerWriteback = regRead(REG_400)
-  registerWriteback = registerWriteback or 0x01'u32
-  regWrite(REG_400, registerWriteback)
-
-  # Read BCN_STATUS, clear bit 0 (disable), write back
-  registerWriteback = regRead(REG_400)
-  registerWriteback = registerWriteback and not 0x01'u32
-  regWrite(REG_400, registerWriteback)
-
-  # Write 0x68 = core mode (basic MAC, ACK/CTS enabled, etc)
-  regWrite(REG_400, 0x68'u32)
-
-  # Read back, set bit 0 (re-enable)
-  registerWriteback = regRead(REG_400)
-  registerWriteback = registerWriteback or 0x01'u32
-  regWrite(REG_400, registerWriteback)
-
-  # Read back, clear bit 5 (soft-reset-done indicator)
-  registerWriteback = regRead(REG_400)
-  registerWriteback = registerWriteback and not 0x20'u32
-  regWrite(REG_400, registerWriteback)
-
-  # -----------------------------------------------------------------------
-  # Block 3: COEX and early config (0x5e - 0x6c)
-  # -----------------------------------------------------------------------
-  regWrite(COEX_004, 0x5010001F'u32)
-  regWrite(REG_410, 1'u32)
-  regWrite(COEX_028, 10'u32)
-
-  # -----------------------------------------------------------------------
-  # Block 4: Get clock frequency (0x6e - 0x7e)
-  # In the blob this calls an external function returning the MAC clock freq.
-  # BL808 MAC always runs at 40 MHz.
-  # -----------------------------------------------------------------------
-  let newClk = phy_get_mac_freq()
-
-  # -----------------------------------------------------------------------
-  # Block 5: Read old clock from reg[0xE4] and rescale timing fields
-  # (0x76 - 0x306)
-  # -----------------------------------------------------------------------
-  let regE4val = regRead(REG_0E4)
-  let oldClk = regE4val and 0xFF'u32  # bits[7:0] = current clock freq
-
-  # Avoid division by zero; if oldClk is 0 treat as identity (use newClk)
-  let divisor = if oldClk == 0: newClk else: oldClk
-
-  # Write new clock freq (40) into bits[7:0] of reg[0xE4]
-  registerWriteback = regRead(REG_0E4)
-  registerWriteback = (registerWriteback and 0xFFFFFF00'u32) or (MACHW_CLK_FREQ and 0xFF'u32)
-  regWrite(REG_0E4, registerWriteback)
-
-  # --- Rescale reg[0xE4] bits[17:8] (10-bit field: slot time) ---
-  block:
-    let slotTimeControl = regRead(REG_0E4)
-    let slotTimeField = (slotTimeControl shr 8) and 0x3FF'u32  # extract bits[17:8]
-    let scaled = ((slotTimeField * newClk) div divisor) shl 8
-    # Assert no overflow into bits[23:18]
-    if (scaled and 0x00FC0000'u32) != 0:
-      assert_err("hal_machw.c", "hal_machw.c", 0x1D59.cint)
-      return false
-    # Write back bits[17:8]
-    registerWriteback = regRead(REG_0E4)
-    registerWriteback = (registerWriteback and 0xFFFC00FF'u32) or (scaled and 0x0003FF00'u32)
-    regWrite(REG_0E4, registerWriteback)
-
-  # --- Set reg[0xE4] bits[27:18] = 0x88 (fixed value, OR'd as 0x02200000) ---
-  registerWriteback = regRead(REG_0E4)
-  registerWriteback = (registerWriteback and 0xF003FFFF'u32) or 0x02200000'u32
-  regWrite(REG_0E4, registerWriteback)
-
-  # --- Rescale reg[0xE8] bits[23:8] (16-bit field: SIFS time) ---
-  block:
-    let sifsTimeControl = regRead(REG_0E8)
-    let sifsTimeField = (sifsTimeControl shr 8) and 0xFFFF'u32  # extract bits[23:8]
-    let scaled = ((sifsTimeField * newClk) div divisor) shl 8
-    # Merge: keep bits[31:24] and bits[7:0], replace bits[23:8]
-    let preserved = regRead(REG_0E8) and 0xFF0000FF'u32
-    regWrite(REG_0E8, (scaled and 0x00FFFF00'u32) or preserved)
-
-  # --- Set reg[0xEC] bits[27:20] = 0x27 (fixed, OR'd as 0x02700000) ---
-  registerWriteback = regRead(REG_0EC)
-  registerWriteback = (registerWriteback and 0xC00FFFFF'u32) or 0x02700000'u32
-  regWrite(REG_0EC, registerWriteback)
-
-  # --- Rescale reg[0xEC] bits[19:10] (10-bit field) ---
-  block:
-    let machwTimingEcControl = regRead(REG_0EC)
-    let timingEcField = (machwTimingEcControl shr 10) and 0x3FF'u32
-    let scaled = ((timingEcField * newClk) div divisor) shl 10
-    # Assert no overflow into bits[25:20]
-    if (scaled and 0x03F00000'u32) != 0:
-      assert_err("hal_machw.c", "hal_machw.c", 0x1EA2.cint)
-      return false
-    # Write back bits[19:10]
-    registerWriteback = regRead(REG_0EC)
-    registerWriteback = (registerWriteback and 0xFFF003FF'u32) or (scaled and 0x000FFC00'u32)
-    regWrite(REG_0EC, registerWriteback)
-
-  # --- Set reg[0xEC] bits[9:0] = 180 (0xB4) ---
-  registerWriteback = regRead(REG_0EC)
-  registerWriteback = (registerWriteback and 0xFFFFFC00'u32) or 180'u32
-  regWrite(REG_0EC, registerWriteback)
-
-  # --- Set reg[0xF0] bits[1:0] based on clock frequency ---
-  registerWriteback = regRead(REG_0F0)
-  if newClk <= 29:
-    registerWriteback = registerWriteback or 0x03'u32               # divider = 3
-  elif newClk <= 59:
-    registerWriteback = (registerWriteback and not 0x03'u32) or 0x02'u32  # divider = 2
-  else:
-    registerWriteback = (registerWriteback and not 0x03'u32) or 0x01'u32  # divider = 1
-  regWrite(REG_0F0, registerWriteback)
-
-  # --- Rescale reg[0xF4] bits[23:8] (16-bit field) ---
-  block:
-    let machwTimingF4Control = regRead(REG_0F4)
-    let timingF4Field = (machwTimingF4Control shr 8) and 0xFFFF'u32
-    let scaled = ((timingF4Field * newClk) div divisor) shl 8
-    let preserved = regRead(REG_0F4) and 0xFF0000FF'u32
-    regWrite(REG_0F4, (scaled and 0x00FFFF00'u32) or preserved)
-
-  # --- Rescale reg[0xF8] bits[23:8] (16-bit field) ---
-  block:
-    let machwTimingF8Control = regRead(REG_0F8)
-    let timingF8Field = (machwTimingF8Control shr 8) and 0xFFFF'u32
-    let scaled = ((timingF8Field * newClk) div divisor) shl 8
-    let preserved = regRead(REG_0F8) and 0xFF0000FF'u32
-    regWrite(REG_0F8, (scaled and 0x00FFFF00'u32) or preserved)
-
-  # --- Rescale reg[0x104] bits[29:20] (10-bit field) ---
-  block:
-    let machwTiming104Control = regRead(REG_104)
-    let timing104HighField = (machwTiming104Control shr 20) and 0x3FF'u32
-    let scaled = ((timing104HighField * newClk) div divisor) shl 20
-    # Assert no overflow into bits[31:30]
-    if (scaled and 0xC0000000'u32) != 0:
-      assert_err("hal_machw.c", "hal_machw.c", 0x228A.cint)
-      return false
-    # Write back bits[29:20], preserve rest
-    registerWriteback = regRead(REG_104)
-    registerWriteback = (registerWriteback and 0xC00FFFFF'u32) or (scaled and 0x3FF00000'u32)
-    regWrite(REG_104, registerWriteback)
-
-  # --- Rescale reg[0x104] bits[19:10] (10-bit field) ---
-  block:
-    let machwTiming104Control = regRead(REG_104)
-    let timing104MidField = (machwTiming104Control shr 10) and 0x3FF'u32
-    let scaled = ((timing104MidField * newClk) div divisor) shl 10
-    # Assert no overflow into bits[25:20]
-    if (scaled and 0x03F00000'u32) != 0:
-      assert_err("hal_machw.c", "hal_machw.c", 0x22A4.cint)
-      return false
-    # Write back bits[19:10], preserve rest
-    registerWriteback = regRead(REG_104)
-    registerWriteback = (registerWriteback and 0xFFF003FF'u32) or (scaled and 0x000FFC00'u32)
-    regWrite(REG_104, registerWriteback)
-
-  # --- Rescale reg[0x104] bits[9:0] (10-bit field) ---
-  block:
-    let machwTiming104Control = regRead(REG_104)
-    let timing104LowField = machwTiming104Control and 0x3FF'u32
-    let scaled = (timing104LowField * newClk) div divisor
-    # Assert no overflow beyond 10 bits
-    if (scaled and 0xFC00'u32) != 0:
-      assert_err("hal_machw.c", "hal_machw.c", 0x22BE.cint)
-      return false
-    # Write back bits[9:0], preserve rest
-    registerWriteback = regRead(REG_104)
-    registerWriteback = (registerWriteback and 0xFFFFFC00'u32) or (scaled and 0x3FF'u32)
-    regWrite(REG_104, registerWriteback)
-
-  # -----------------------------------------------------------------------
-  # Block 6: INTC / IRQ configuration (0x308 - 0x320)
-  # -----------------------------------------------------------------------
-  # Write IRQ unmask value to INTC unmask register
-  regWrite(MACHW_INTC_UNMASK_REG, 0x8373F14C'u32)
-
-  # Clear bit 11 in STATUS register (0x4C)
-  registerWriteback = regRead(REG_04C)
-  registerWriteback = registerWriteback and 0xFFFFF7FF'u32  # clear bit 11
-  regWrite(REG_04C, registerWriteback)
-
-  # -----------------------------------------------------------------------
-  # Block 7: Signature / version assert (0x322 - 0x34a)
-  # Read reg[0xD8] bits[31:24] = HW version, must be > 11
-  # -----------------------------------------------------------------------
-  block:
-    let sig = regRead(REG_0D8)
-    let version = sig shr 24
-    if version <= 11:
-      assert_err("hal_machw.c", "hal_machw.c", 351.cint)
-      return false
-
-  # -----------------------------------------------------------------------
-  # Block 8: Platform diagnostic before final MAC register configuration.
-  # The vendor calls g_bl_ops_funcs+4 (_printf), not a debug initializer.
-  # -----------------------------------------------------------------------
   let configPrintf = cast[proc(format: cstring; nVap, endIdx, startIdx: cint)
     {.cdecl.}](blOpsFunc(4))
   if configPrintf != nil:
     configPrintf("[WF] [KEY] [CFG] nVAP is %d, endidx %d, startidx %d\r\n",
                  2.cint, 12.cint, 8.cint)
 
-  # -----------------------------------------------------------------------
-  # Block 9: Final register configuration (0x364 - 0x45a)
-  # -----------------------------------------------------------------------
+  # Retain the separate writes to STATUS and the interrupt status register.
+  applyRegisterProgram(macBanks, [
+    registerStoreStep(0, 0x0D8, 0x00020C08'u32),
+    registerStoreStep(2, 0x080, 0x800A07C0'u32),
+    registerRmwStep(0, 0x04C, 0xFFFFFFFF'u32, 0x040007C0'u32),
+    registerRmwStep(0, 0x054, 0xFFFEFFFF'u32, 0x00010000'u32),
+    registerStoreStep(0, 0x060, 0x7FFFFFDE'u32),
+    registerStoreStep(0, 0x114, 0x0005010A'u32),
+    registerStoreStep(0, 0x064, 0xFF900064'u32),
+    registerStoreStep(0, 0x150, 0x00001000'u32),
+    registerStoreStep(0, 0x224, 0'u32),
+    registerStoreStep(0, 0x0A0, 0x00002020'u32),
+    registerRmwStep(0, 0x04C, 0xFFFFEFFF'u32, 0x00001000'u32),
+    registerRmwStep(0, 0x04C, 0xFFFFDFFF'u32, 0x00002000'u32),
+    registerStoreStep(0, 0x510, 0x00001C25'u32),
+    registerRmwStep(0, 0x310, 0xFFFFFFFF'u32, 0x80'u32)
+  ])
 
-  # Write CCA/timing config to reg[0xD8]
-  regWrite(REG_0D8, 0x00020C08'u32)
-
-  # Write to INTC gen status register
-  regWrite(MACHW_INTC_GEN_STATUS, 0x800A07C0'u32)
-
-  # Set bits in STATUS register (0x4C): OR in 0x040007C0
-  # (bits 26, 10, 9, 8, 7, 6 = active_clk_gate, CCA, TX, RX enables)
-  registerWriteback = regRead(REG_04C)
-  registerWriteback = registerWriteback or 0x040007C0'u32
-  regWrite(REG_04C, registerWriteback)
-
-  # Set bit 16 in DOZE_CNTRL2 (0x54)
-  registerWriteback = regRead(REG_054)
-  registerWriteback = (registerWriteback and 0xFFFEFFFF'u32) or 0x00010000'u32
-  regWrite(REG_054, registerWriteback)
-
-  # Write RX control register (0x60) = 0x7FFFFFDE
-  regWrite(REG_060, 0x7FFFFFDE'u32)
-
-  # Write TX power / CCA threshold (0x114) = 0x0005010A
-  regWrite(REG_114, 0x0005010A'u32)
-
-  # Write RX max lifetime (0x64) = 0xFF900064
-  regWrite(REG_064, 0xFF900064'u32)
-
-  # Write max RX length (0x150) = 0x1000
-  regWrite(REG_150, 0x00001000'u32)
-
-  # Clear DMA debug register (0x224) = 0
-  regWrite(REG_224, 0'u32)
-
-  # Write rate-control seed (0xA0) = 0x2020
-  regWrite(REG_0A0, 0x00002020'u32)
-
-  # Set bit 12 in STATUS register (0x4C)
-  registerWriteback = regRead(REG_04C)
-  registerWriteback = (registerWriteback and 0xFFFFEFFF'u32) or 0x00001000'u32
-  regWrite(REG_04C, registerWriteback)
-
-  # Set bit 13 in STATUS register (0x4C)
-  registerWriteback = regRead(REG_04C)
-  registerWriteback = (registerWriteback and 0xFFFFDFFF'u32) or 0x00002000'u32
-  regWrite(REG_04C, registerWriteback)
-
-  # Write rate control config (0x510) = 0x1C25
-  regWrite(REG_510, 0x00001C25'u32)
-
-  # Set bit 7 in MAC core control 2 (0x310)
-  registerWriteback = regRead(REG_310)
-  registerWriteback = registerWriteback or 0x80'u32
-  regWrite(REG_310, registerWriteback)
-
-  # -----------------------------------------------------------------------
-  # Block 10: Antenna / TX chain config (0x402 - 0x448)
-  # Call phy_get_ntx() to get number of extra TX chains.
-  # Write (ntx + 1) << 26 into reg[0x9C] bits[28:26].
-  # -----------------------------------------------------------------------
-  block:
-    let ntx = phy_get_ntx().uint32
-    let ntxField = (ntx + 1) shl 26
-    # Assert no overflow into bits[31:29]
-    if (ntxField and 0xE0000000'u32) != 0:
-      assert_err("hal_machw.c", "hal_machw.c", 0x1539.cint)
-      return false
-    # Write bits[28:26] of reg[0x9C]
-    registerWriteback = regRead(REG_09C)
-    registerWriteback = (registerWriteback and 0xE3FFFFFF'u32) or (ntxField and 0x1C000000'u32)
-    regWrite(REG_09C, registerWriteback)
-
-  # Set bit 25 in STATUS register (0x4C)
-  registerWriteback = regRead(REG_04C)
-  registerWriteback = (registerWriteback and 0xFDFFFFFF'u32) or 0x02000000'u32
-  regWrite(REG_04C, registerWriteback)
+  let antenna = MACHW_BASE + 0x09C'u
+  let chainField = (phy_get_ntx().uint32 + 1) shl 26
+  if (chainField and 0xE0000000'u32) != 0:
+    assert_err("hal_machw.c", "hal_machw.c", 0x1539.cint)
+    return false
+  regWrite(antenna, (regRead(antenna) and 0xE3FFFFFF'u32) or (chainField and 0x1C000000'u32))
+  regWrite(MACHW_STATUS_REG, regRead(MACHW_STATUS_REG) or 0x02000000'u32)
   snapshotMacTimingRegisters()
   true
 
@@ -1794,10 +1631,7 @@ proc hal_machw_reset*(): bool {.exportc, cdecl, discardable.} =
   # Poll STATE_CNTRL until lower 4 bits == 0 (state machine fully idle)
   if not waitRegLowNibbleClear(MACHW_STATE_CNTRL_REG):
     # Keep descriptors owned until a later reset reaches hardware idle.
-    txControlEnv().resetInProgress = 1
-    hal_machw_disable_int()
-    ke_evt_set(0x80000000'u32)
-    return false
+    return queueMacResetRetry()
 
   # Reset and idle completion clear the same pending flag in ps_env.
   let ps = psEnvView()
@@ -1851,10 +1685,7 @@ proc hal_machw_stop*(): bool {.exportc, cdecl, discardable.} =
 
   # Poll until soft reset completes via blmac_soft_reset_getf (blob: call in loop)
   if waitMacSoftResetClear(): return true
-  txControlEnv().resetInProgress = 1
-  hal_machw_disable_int()
-  ke_evt_set(0x80000000'u32)
-  false
+  queueMacResetRetry()
 
 proc hal_machw_idle_req*() {.exportc, cdecl.} =
   ## Request MAC HW transition to IDLE state.
@@ -1904,7 +1735,7 @@ proc hal_machw_idle_req*() {.exportc, cdecl.} =
   # Restore interrupts
   irqRestore(saved)
 
-proc hal_machw_disable_int*() {.exportc, cdecl.} =
+proc hal_machw_disable_int*() {.exportc, cdecl, raises: [].} =
   ## Disable MAC HW interrupts by clearing bit 31 in both
   ## IRQ_UNMASK (0x44B08074) and GEN_INT_STATUS (0x44B08080).
   ## From blob: clears the top-level enable bit that gates all MAC interrupts.
@@ -2444,10 +2275,6 @@ proc mm_env_init*() {.exportc, cdecl.} =
   mm.keepAliveInterval = 0x4E20'u32
   mm.keepAliveLimit = 10'u32
   mm.tbttPreDuration = 0xFA0'u32
-  # Clear byte offsets 18 and 4 (blob: sh zero, 18(a5); sw zero, 4(a5))
-  mm.previousState = 0
-  mm.hardwareMode = 0
-  mm.rxFilterExtra = 0
   mm_rx_filter_set()
   # Blob: tail-call mm_env_max_ampdu_duration_set
   mm_env_max_ampdu_duration_set(0)
@@ -2521,27 +2348,21 @@ proc mm_reset*() {.exportc, cdecl.} =
       mmConfigIdle.phase = mmConfigIdleReady
     ke_state_set(TASK_MM, MM_IDLE.uint16)
 
-proc mm_env_max_ampdu_duration_set*(duration: uint32) {.exportc, cdecl.} =
-  ## Cache EDCA bits 27..12 as A-MPDU duration limits. Zero and values over
-  ## 150 use the default limit; the VO limit is also used for beacons.
-  let mm = mmEnvView()
-  template readTxop(regAddr: uint): uint16 =
-    ((volatileLoad(cast[ptr uint32](regAddr)) shr 12) and 0xFFFF'u32).uint16
+proc mmEdcaDuration(register: uint): uint16 {.noinline.} =
+  template readTxop(): uint16 =
+    ((volatileLoad(cast[ptr uint32](register)) shr 12) and 0xFFFF'u32).uint16
+  # Match the vendor's separate reads for the two checks and the result.
+  if readTxop() != 0 and readTxop() <= 150'u16: readTxop() else: 150'u16
 
-  template computeDuration(regAddr: uint): uint16 =
-    block:
-      var dOut {.gensym.}: uint16 = 150'u16
-      # Vendor rereads for the nonzero check, upper bound, and stored value.
-      if readTxop(regAddr) != 0 and readTxop(regAddr) <= 150'u16:
-        dOut = readTxop(regAddr)
-      dOut
-  # AC_BK/BE/VI/VO durations cached in mm_env halfwords at offsets 8..16.
-  mm.edcaBkDur = computeDuration(MACHW_EDCA_AC_BK_REG)
-  mm.edcaBeDur = computeDuration(MACHW_EDCA_AC_BE_REG)
-  mm.edcaViDur = computeDuration(MACHW_EDCA_AC_VI_REG)
-  let dVO = computeDuration(MACHW_EDCA_AC_VO_REG)
-  mm.edcaVoDur = dVO
-  mm.edcaBcnDur = dVO
+proc mm_env_max_ampdu_duration_set*(duration: uint32) {.exportc, cdecl.} =
+  ## Cache EDCA bits 27..12 as duration limits. The VO limit also applies to beacons.
+  let mm = mmEnvView()
+  mm.edcaBkDur = mmEdcaDuration(MACHW_EDCA_AC_BK_REG)
+  mm.edcaBeDur = mmEdcaDuration(MACHW_EDCA_AC_BE_REG)
+  mm.edcaViDur = mmEdcaDuration(MACHW_EDCA_AC_VI_REG)
+  let voice = mmEdcaDuration(MACHW_EDCA_AC_VO_REG)
+  mm.edcaVoDur = voice
+  mm.edcaBcnDur = voice
 
 proc mmEdcaOwner(): ptr VifChannelView =
   ## The four registers belong to the current operating context, not a VIF,
@@ -2560,19 +2381,20 @@ proc mmEdcaOwner(): ptr VifChannelView =
       result = vif
     link = vif.next
 
-proc mmEdcaWord(vif: ptr VifChannelView; queue: int): uint32 {.inline.} =
-  vif.edcaRegs[if vif.vifType in [VIF_TYPE_STA, VIF_TYPE_AP]: queue else: 3]
-
-proc mmProgramEdca(vif: ptr VifChannelView) =
+proc mmProgramEdca(vif: ptr VifChannelView; vifType: uint8) {.noinline.} =
+  # Other interface types use the voice queue's word for all four queues.
+  let perQueue = vifType in [VIF_TYPE_STA, VIF_TYPE_AP]
+  let voiceWord = if perQueue: 0'u32 else: vif.edcaRegs[3]
   for queue in 0 ..< 4:
-    regWrite(MACHW_EDCA_AC_BK_REG + 4'u * queue.uint, mmEdcaWord(vif, queue))
+    let edcaWord = if perQueue: vif.edcaRegs[queue] else: voiceWord
+    regWrite(MACHW_EDCA_AC_BK_REG + 4'u * queue.uint, edcaWord)
   mm_env_max_ampdu_duration_set(0)
 
 proc mmReplayEdca() =
   let saved = irqSave()
   defer: irqRestore(saved)
   let vif = mmEdcaOwner()
-  if vif != nil: mmProgramEdca(vif)
+  if vif != nil: mmProgramEdca(vif, vif.vifType)
 
 proc mmEdcaRefreshCurrent(): bool =
   let i = mmEdcaRefresh.vif
@@ -2623,7 +2445,7 @@ proc mm_cfg_element_keepalive_timestamp_update*() {.exportc, cdecl.} =
   let resetEpoch = txResetEpoch
   let mm = mmEnvView()
   let previousCount = mm.keepAliveCounter
-  let getTimeFn = cast[proc(): uint32 {.cdecl, raises: [Exception].}](blOpsFunc(0xC8))
+  let getTimeFn = cast[proc(): uint32 {.cdecl, raises: [].}](blOpsFunc(0xC8))
   if getTimeFn == nil: return
   var now: uint32
   irqRestore(saved)
@@ -2645,19 +2467,19 @@ proc mmCaptureVif(vifEntry: pointer): MmVifIdentity =
         epoch: rxVifEpochs[candidate], station: vif.staIdx,
         stationEpoch: staDeleteEpoch(vif.staIdx), captured: true)
 
-proc mmVifCurrent(identity: MmVifIdentity): bool =
-  identity.captured and identity.index < MAX_VIFS.uint8 and
-    rxVifEpochs[identity.index] == identity.epoch and
-    cast[pointer](vifChannelForIdx(identity.index)) == identity.vif and
-    vifChannelForIdx(identity.index).vifIdx == identity.index and
-    vifChannelForIdx(identity.index).staIdx == identity.station and
-    staDeleteEpoch(identity.station) == identity.stationEpoch
+proc mmVifCurrent(identity {.byref.}: MmVifIdentity): bool {.raises: [].} =
+  if not identity.captured or identity.index >= MAX_VIFS.uint8 or
+      rxVifEpochs[identity.index] != identity.epoch:
+    return false
+  let vif = vifChannelForIdx(identity.index)
+  cast[pointer](vif) == identity.vif and vif.vifIdx == identity.index and
+    vif.staIdx == identity.station and staDeleteEpoch(identity.station) == identity.stationEpoch
 
 proc mmConnLossProbeEpoch(reason: uint16; vif: uint8): uint32 {.inline.} =
   # A beacon proves downlink liveness, not that the AP ACKed our traffic.
   if reason == 22: mmTrafficProbeEpochs[vif] else: mmBeaconProbeEpochs[vif]
 
-proc mmConnLossCurrent(ind: ptr MmConnLossInd): bool =
+proc mmConnLossCurrent(ind: ptr MmConnLossInd): bool {.raises: [].} =
   ## The VIF and AP station the loss was raised for are still there, and no
   ## ACK or beacon has proved the link alive since (the probe's epoch).
   let index = ind.wire.vifIdx
@@ -2865,12 +2687,16 @@ proc mm_hw_ap_info_reset*(vifIdx: uint8) {.exportc, cdecl.} =
   regWrite(MACHW_INTC_UNMASK_REG, unmask)
 
 type
+  MmStaKeyPayload {.union.} = object
+    ## Only the selected security mode prepares and consumes this buffer.
+    wpa: WpaKeyWriteParamView
+    wep: WepKeyWriteParamView
+
   MmStaKeyPlan = object
     mode: uint8
     boundToConnection: bool
     callback, connection: pointer
-    wpa: WpaKeyWriteParamView
-    wep: WepKeyWriteParamView
+    payload: MmStaKeyPayload
 
   MmStaDeletion = object
     owner: StaQueueIdentity
@@ -2889,14 +2715,20 @@ var
 proc mmStaDelTrackUnpublished(owner: StaQueueIdentity)
 
 proc mmKeyHexDigit(ch: uint8): int {.inline.} =
-  if ch >= 0x30 and ch <= 0x39: ch.int - 0x30
-  elif ch >= 0x41 and ch <= 0x46: ch.int - 0x41 + 10
-  elif ch >= 0x61 and ch <= 0x66: ch.int - 0x61 + 10
-  else: -1
+  if ch >= 0x30 and ch <= 0x39:
+    return ch.int - 0x30
+  let lower = ch or 0x20'u8
+  if lower in 0x61'u8 .. 0x66'u8: lower.int - 0x61 + 10 else: -1
+
+proc mmCredentialLength(bytes: ptr UncheckedArray[uint8]; available: int): int
+    {.noinline.} =
+  while result < available and bytes[result] != 0:
+    inc result
 
 proc mmPrepareStaKeys(vif: ptr VifChannelView; quickConn: uint8;
                       plan: var MmStaKeyPlan): bool =
-  plan = default(MmStaKeyPlan)
+  plan.mode = 0
+  plan.boundToConnection = false
   let security = vifSecurity(vif)
   if vif.vifType != VIF_TYPE_STA or security.connected == 0:
     return true
@@ -2904,8 +2736,7 @@ proc mmPrepareStaKeys(vif: ptr VifChannelView; quickConn: uint8;
   plan.boundToConnection = true
   plan.connection = sm.connectInfo
   if sm.state == 2:
-    if wps_cbs != nil:
-      plan.callback = wpsCallbacks().staConnected
+    plan.callback = if wps_cbs != nil: wpsCallbacks().staConnected else: nil
     plan.mode = 1
     return true
   let cipher = security.cipher
@@ -2921,9 +2752,7 @@ proc mmPrepareStaKeys(vif: ptr VifChannelView; quickConn: uint8;
     return false
   let credentials = connectInfoCredentials(plan.connection)
   let available = min(payloadLength - keyOffset, credentials.keyString.len.uint32)
-  var keyLength = 0
-  while keyLength < available.int and credentials.keyString[keyLength] != 0:
-    inc keyLength
+  let keyText = cast[ptr UncheckedArray[uint8]](addr credentials.keyString[0])
   if cipher >= 2:
     if wpa_cbs == nil or wpaCallbacks().keyWrite == nil:
       return false
@@ -2932,48 +2761,52 @@ proc mmPrepareStaKeys(vif: ptr VifChannelView; quickConn: uint8;
       return false
     plan.mode = 2
     plan.callback = wpaCallbacks().keyWrite
-    plan.wpa.vifIdx = vif.vifIdx
-    plan.wpa.keyDataLen = ssidLength.uint32
-    plan.wpa.quickConn = quickConn
-    for i in 0 ..< ssidLength:
-      plan.wpa.keyMaterial[i] = vif.supportedRatesLong[i + 1]
+    plan.payload.wpa = default(WpaKeyWriteParamView)
+    plan.payload.wpa.vifIdx = vif.vifIdx
+    plan.payload.wpa.keyDataLen = ssidLength.uint32
+    plan.payload.wpa.quickConn = quickConn
+    discard c_memcpy(addr plan.payload.wpa.keyMaterial[0], addr vif.supportedRatesLong[1],
+                     ssidLength.csize_t)
     const pmkOffset = offsetof(ConnectInfoCredentialOverlay, altSsid).uint32
     let hasPmk = payloadLength > pmkOffset and credentials.altSsid[0] != 0
+    var key = keyText
+    var keyLength: int
     if hasPmk:
-      if payloadLength - pmkOffset < plan.wpa.ssid.len.uint32:
+      if payloadLength - pmkOffset < plan.payload.wpa.ssid.len.uint32:
         return false
-      for i in 0 ..< plan.wpa.ssid.len:
-        plan.wpa.ssid[i] = credentials.altSsid[i]
+      key = cast[ptr UncheckedArray[uint8]](addr credentials.altSsid[0])
+      keyLength = plan.payload.wpa.ssid.len
     else:
+      keyLength = mmCredentialLength(key, available.int)
       if keyLength == available.int and available < 64:
         return false
+    # A full field must be a 64-character hex PMK.
+    if keyLength == plan.payload.wpa.ssid.len:
       for i in 0 ..< keyLength:
-        plan.wpa.ssid[i] = credentials.keyString[i]
-    # Both 64-byte sources must represent a hex PMK if they fill the field.
-    let passphraseLength = if hasPmk: 64 else: keyLength
-    if passphraseLength == 64:
-      for ch in plan.wpa.ssid:
-        if mmKeyHexDigit(ch) < 0:
+        if mmKeyHexDigit(key[i]) < 0:
           return false
+    discard c_memcpy(addr plan.payload.wpa.ssid[0], key, keyLength.csize_t)
     return true
+  let keyLength = mmCredentialLength(keyText, available.int)
   if keyLength == available.int or keyLength notin [5, 10, 13, 26]:
     return false
   plan.mode = 3
-  plan.wep.selector = 0xFF00
-  plan.wep.instNbr = vif.vifIdx
-  plan.wep.cipherMode = if keyLength in [13, 26]: 3 else: 0
+  plan.payload.wep = default(WepKeyWriteParamView)
+  plan.payload.wep.selector = 0xFF00
+  plan.payload.wep.instNbr = vif.vifIdx
+  plan.payload.wep.cipherMode = if keyLength in [13, 26]: 3 else: 0
   if keyLength in [5, 13]:
-    plan.wep.keyLen = keyLength.uint8
-    for i in 0 ..< keyLength:
-      plan.wep.keyData[i] = credentials.keyString[i]
+    plan.payload.wep.keyLen = keyLength.uint8
+    discard c_memcpy(addr plan.payload.wep.keyData[0], addr credentials.keyString[0],
+                     keyLength.csize_t)
   else:
-    plan.wep.keyLen = (keyLength div 2).uint8
+    plan.payload.wep.keyLen = (keyLength div 2).uint8
     for i in 0 ..< keyLength div 2:
       let hi = mmKeyHexDigit(credentials.keyString[i * 2])
       let lo = mmKeyHexDigit(credentials.keyString[i * 2 + 1])
       if hi < 0 or lo < 0:
         return false
-      plan.wep.keyData[i] = ((hi shl 4) or lo).uint8
+      plan.payload.wep.keyData[i] = ((hi shl 4) or lo).uint8
   true
 
 proc mmStaAddCurrent(vifIdx: uint8; vifEpoch: uint32;
@@ -3021,10 +2854,7 @@ proc mm_sta_add*(param: pointer, staIdxOut: ptr uint8, hwStaIdxOut: ptr uint8): 
     if guarded:
       mmStaAddInProgress[instNbr] = previousActive
       mmStaAddVifEpoch[instNbr] = previousEpoch
-  var stationEpochs: array[STA_MGMT_FREE_STAS, uint32]
-  for i in 0 ..< stationEpochs.len:
-    stationEpochs[i] = staDeleteEpoch(i.uint8)
-  var keys: MmStaKeyPlan
+  var keys {.noinit.}: MmStaKeyPlan
   when defined(radioDiag):
     let prepareStart = readTick()
   if not mmPrepareStaKeys(vif, request.quickConn, keys):
@@ -3038,7 +2868,9 @@ proc mm_sta_add*(param: pointer, staIdxOut: ptr uint8, hwStaIdxOut: ptr uint8): 
   var staIdx = 0xFF'u8
   when defined(radioDiag):
     let registerStart = readTick()
-  let status = sta_mgmt_register(addr request, addr staIdx)
+  var stationEpoch: uint32
+  let status = staRegisterSnapshot(staMgmtRegisterParamView(addr request), addr staIdx,
+                                   addr stationEpoch)
   when defined(radioDiag):
     wifiStaAddRecordPhase(1, registerStart)
   if status != 0:
@@ -3046,16 +2878,18 @@ proc mm_sta_add*(param: pointer, staIdxOut: ptr uint8, hwStaIdxOut: ptr uint8): 
     return status
   if staIdx >= STA_MGMT_FREE_STAS.uint8:
     return 1
-  let stationEpoch = stationEpochs[staIdx.int]
   template current(): bool =
     mmStaAddCurrent(instNbr, vifEpoch, staIdx, stationEpoch) and
       (not keys.boundToConnection or smEnvView().connectInfo == keys.connection)
-  template abortOwned(): uint8 =
-    if mmStaAddCurrent(instNbr, vifEpoch, staIdx, stationEpoch):
+  proc abortStationAdd(vifIndex: uint8; vifGeneration: uint32;
+                       stationIndex: uint8; stationGeneration: uint32): uint8 {.noinline.} =
+    if mmStaAddCurrent(vifIndex, vifGeneration, stationIndex, stationGeneration):
       var removal: StaQueueIdentity
-      if staMgmtBeginRemoval(staIdx, removal) != nil:
+      if staMgmtBeginRemoval(stationIndex, removal) != nil:
         mmStaDelTrackUnpublished(removal)
     1'u8
+  template abortOwned(): uint8 =
+    abortStationAdd(instNbr, vifEpoch, staIdx, stationEpoch)
   if not current():
     return abortOwned()
 
@@ -3078,15 +2912,15 @@ proc mm_sta_add*(param: pointer, staIdxOut: ptr uint8, hwStaIdxOut: ptr uint8): 
     if keys.callback != nil:
       cast[proc(vif, station: uint8) {.cdecl.}](keys.callback)(instNbr, staIdx)
   of 2:
-    keys.wpa.staIdx = staIdx
+    keys.payload.wpa.staIdx = staIdx
     for i in 0 ..< 3:
       vifSecurity(vif).staKeySlots[i] = 0xFF
     # The shim checks the built-in setup without changing the callback ABI.
-    if bl808WpaStaConnectResult(keys.callback, addr keys.wpa) != 0:
+    if bl808WpaStaConnectResult(keys.callback, addr keys.payload.wpa) != 0:
       return abortOwned()
   of 3:
     vifSecurity(vif).staKeySlots[3] = 0xFF
-    let keyIndex = mm_sec_machwkey_wr(addr keys.wep)
+    let keyIndex = mm_sec_machwkey_wr(addr keys.payload.wep)
     if not current():
       return abortOwned()
     if keyIndex == 0xFF:
@@ -3172,10 +3006,13 @@ proc mmStaDelTry(staIdx: uint8; saved: uint32): bool =
           deletion.keyPending[slot] = sec.staKeySlots[slot] != 0xFF
   let owner = deletion.owner
   let sta = staInfoAt(owner.entry)
+  proc ownsStaDeletion(pending: ptr MmStaDeletion;
+                       expected {.byref.}: StaQueueIdentity): bool {.noinline.} =
+    pending.active and pending.owner.entry == expected.entry and
+      pending.owner.stationEpoch == expected.stationEpoch and
+      pending.owner.vifEpoch == expected.vifEpoch
   template sameDeletion(): bool =
-    deletion.active and deletion.owner.entry == owner.entry and
-      deletion.owner.stationEpoch == owner.stationEpoch and
-      deletion.owner.vifEpoch == owner.vifEpoch
+    ownsStaDeletion(deletion, owner)
   defer:
     if sameDeletion(): deletion.running = false
   template current(): bool = sameDeletion() and staRemovalCurrent(owner)
@@ -3196,7 +3033,8 @@ proc mmStaDelTry(staIdx: uint8; saved: uint32): bool =
   let vif = vifChannelForIdx(vifIdx)
   var keysRemoved = true
 
-  if not deletion.staMode and not deletion.apEffectsDone:
+  const HasApVif = not defined(bl808WifiStationOnly)
+  if HasApVif and not deletion.staMode and not deletion.apEffectsDone:
     deletion.apEffectsDone = true
     let connStatus = sta.psMode
     if connStatus == 1:
@@ -3316,7 +3154,18 @@ proc mm_check_rssi*(vifEntry: pointer, newRssi: int8) {.exportc, cdecl.} =
     irqRestore(saved)
     try: body
     finally: discard irqSave()
-  template report(state: uint8; periodic: static bool) =
+  var periodic = oldRssi == 0 or macTime - lastReportTime > 2_000_000'u32
+  while true:
+    var state = previousState
+    if not periodic:
+      if threshold == 0: return
+      let magnitude = cast[int8](hysteresis).int32
+      if previousState == 0:
+        if newRssi < oldRssi:
+          state = (newRssi.int32 < threshold.int32 - magnitude).uint8
+      elif newRssi > oldRssi:
+        state = (newRssi.int32 <= threshold.int32 + magnitude).uint8
+      if state == previousState: return
     var msg: ptr MmRssiStatusIndPayload
     outside:
       msg = cast[ptr MmRssiStatusIndPayload](
@@ -3328,7 +3177,7 @@ proc mm_check_rssi*(vifEntry: pointer, newRssi: int8) {.exportc, cdecl.} =
     msg.vifIdx = identity.index
     msg.thresholdState = state
     msg.rssiDbm = newRssi.uint8
-    when periodic:
+    if periodic:
       # A nested report on another VIF must not move the shared clock back.
       if rssiTimer[] == lastReportTime:
         rssiTimer[] = macTime
@@ -3337,20 +3186,8 @@ proc mm_check_rssi*(vifEntry: pointer, newRssi: int8) {.exportc, cdecl.} =
       vif.rssiState = state
       expectedState = state
     outside: ke_msg_send(msg)
-    if not current(): return
-
-  if oldRssi == 0 or macTime - lastReportTime > 2_000_000'u32:
-    report(previousState, true)
-  if threshold == 0: return
-  var newState = previousState
-  let magnitude = cast[int8](hysteresis).int32
-  if previousState == 0:
-    if newRssi < oldRssi:
-      newState = (newRssi.int32 < threshold.int32 - magnitude).uint8
-  elif newRssi > oldRssi:
-    newState = (newRssi.int32 <= threshold.int32 + magnitude).uint8
-  if newState != previousState:
-    report(newState, false)
+    if not current() or not periodic: return
+    periodic = false
 
 proc mmResetBeaconProbeCount(vif: ptr VifChannelView) =
   let saved = irqSave()
@@ -3359,7 +3196,8 @@ proc mmResetBeaconProbeCount(vif: ptr VifChannelView) =
   if vif.vifIdx < MAX_VIFS.uint8:
     inc mmBeaconProbeEpochs[vif.vifIdx]
 
-proc mmCheckBeaconFrame(param, vifEntry, staEntry, frameData: pointer;
+proc mmCheckBeaconFrame(frameIdentity {.byref.}: RxFrameIdentity;
+                        vifEntry, staEntry, frameData: pointer;
                         timOut: var pointer): uint32 =
   ## Process a received beacon frame (290 instructions in blob).
   ##
@@ -3374,9 +3212,9 @@ proc mmCheckBeaconFrame(param, vifEntry, staEntry, frameData: pointer;
   template rejectBeacon() = return high(uint32)
 
   timOut = nil
+  let param = frameIdentity.header
   if param == nil or vifEntry == nil or staEntry == nil or frameData == nil:
     rejectBeacon()
-  let frameIdentity = rxCaptureFrameHeader(param, vifEntry, staEntry)
   template requireFrame() =
     if not rxFrameCurrent(frameIdentity):
       timOut = nil
@@ -3401,28 +3239,28 @@ proc mmCheckBeaconFrame(param, vifEntry, staEntry, frameData: pointer;
   # Admit the complete IE stream before callbacks can publish beacon state.
   var ieCursor = cast[uint](ieBody)
   if ieBodyLen.uint > high(uint) - ieCursor: rejectBeacon()
+  var dsIe: ptr MacIeView
   var ieRemaining = ieBodyLen
   while ieRemaining != 0:
     if ieRemaining < 2: rejectBeacon()
     let ie = macIeAt(ieCursor)
     let size = ie.len.uint32 + 2'u32
     if size > ieRemaining: rejectBeacon()
-    if (ie.id == 3 and ie.len != 1) or (ie.id == 5 and ie.len < 4):
+    if ie.id == 3:
+      if ie.len != 1: rejectBeacon()
+      if dsIe == nil: dsIe = ie
+    elif ie.id == 5 and ie.len < 4:
       rejectBeacon()
     ieCursor += size.uint
     ieRemaining -= size
 
-  # Step 2: CSA check - if vif_entry[64] (CSA ctx ptr) nonzero, parse DS Param IE (id=3)
+  # Validate the advertised channel against the active context.
   let csaCtxPtr = vif.chanCtxt
   if csaCtxPtr != nil:
-    # Blob calls mac_ie_find(ieBody, ieBodyLen, 3) for DS Parameter Set
-    let dsIe = mac_ie_find(ieBody, ieBodyLen, 3)
     requireFrame()
     if dsIe != nil:
       let csaChan = addr chanCtxtAt(csaCtxPtr).channel
-      let csaCtxFreq = csaChan.primFreq
-      let newFreq = dsParamFreq(csaChan.band, dsParamSetIeAt(dsIe))
-      if csaCtxFreq != newFreq:
+      if csaChan.primFreq != dsParamFreq(csaChan.band, dsParamSetIeAt(dsIe)):
         rejectBeacon()
 
   # Step 3: Increment beacon rx count
@@ -3569,13 +3407,16 @@ proc mm_check_beacon*(param, vifEntry, staEntry: pointer;
   ## contiguous beacon. RXL owns the storage for its split-frame call.
   if timIeAddrOut == nil: return high(uint32)
   timIeAddrOut[] = 0
-  if param == nil: return high(uint32)
+  if param == nil or vifEntry == nil or staEntry == nil: return high(uint32)
   let rx = beaconRxDescView(param)
   if rx.payloadDesc == nil or rx.frameLen > sizeof(RxPayloadBufferView).uint16:
     return high(uint32)
   var tim: pointer
-  result = mmCheckBeaconFrame(param, vifEntry, staEntry,
-    beaconPayloadDescView(rx.payloadDesc).frameData, tim)
+  let frameData = beaconPayloadDescView(rx.payloadDesc).frameData
+  if frameData == nil: return high(uint32)
+  let identity = rxCaptureFrameHeader(param, vifEntry, staEntry)
+  if identity.header == nil: return 0
+  result = mmCheckBeaconFrame(identity, vifEntry, staEntry, frameData, tim)
   timIeAddrOut[] = pointerAddrU32(tim)
 
 proc mmTimerActiveDelivery(timer: pointer): ptr MmTimerMutation =
@@ -3585,16 +3426,16 @@ proc mmTimerActiveDelivery(timer: pointer): ptr MmTimerMutation =
   else:
     nil
 
-proc mmStaOwnerCurrent(identity: MmVifIdentity): bool {.inline.} =
+proc mmStaOwnerCurrent(identity: MmVifIdentity): bool {.inline, raises: [].} =
   ## For an owner that outlives the handler that created it (a queued request
   ## or an armed wake). A TX reset since then does not end it.
   mmVifCurrent(identity) and not txlResetting() and not txlVifIsRetiring(identity.index)
 
-proc mmStaTimerCurrent(identity: MmVifIdentity; resetEpoch: uint32): bool {.inline.} =
+proc mmStaTimerCurrent(identity: MmVifIdentity; resetEpoch: uint32): bool {.inline, raises: [].} =
   ## For re-checks inside one handler: also false once a nested reset ran.
   mmStaOwnerCurrent(identity) and txResetEpoch == resetEpoch
 
-proc mmStaTbttCurrent(identity: MmVifIdentity; resetEpoch, beaconRxCount: uint32): bool {.noinline.} =
+proc mmStaTbttCurrent(identity {.byref.}: MmVifIdentity; resetEpoch, beaconRxCount: uint32): bool {.noinline, raises: [].} =
   if not mmStaTimerCurrent(identity, resetEpoch): return false
   let vif = vifChannelAt(identity.vif)
   let sta = staInfoForIdx(identity.station)
@@ -3726,26 +3567,27 @@ proc mm_tbtt_evt*() {.exportc, cdecl.} =
     irqRestore(saved)
     try: body
     finally: discard irqSave()
-  template currentVif(identity: MmVifIdentity): bool =
-    eventCurrent() and mmVifCurrent(identity) and
-      not txlVifIsRetiring(identity.index) and
-      vifChannelAt(identity.vif).vifType == VIF_TYPE_AP
+  when not defined(bl808WifiStationOnly):
+    template currentVif(identity: MmVifIdentity): bool =
+      eventCurrent() and mmVifCurrent(identity) and
+        not txlVifIsRetiring(identity.index) and
+        vifChannelAt(identity.vif).vifType == VIF_TYPE_AP
 
-  # Freeze list membership before any callback can remove or reuse a VIF.
-  var captured: array[MAX_VIFS, MmVifIdentity]
-  var capturedCount = 0
-  var seen = 0'u32
-  var node = cast[pointer](vifMgmtEnvView().activeList.first)
-  while node != nil:
-    let identity = mmCaptureVif(node)
-    if not identity.captured or capturedCount == MAX_VIFS or
-        (seen and (1'u32 shl identity.index)) != 0:
-      outside: assert_err("valid TBTT VIF list", "mm.c", 0)
-      return
-    captured[capturedCount] = identity
-    inc capturedCount
-    seen = seen or (1'u32 shl identity.index)
-    node = vifChannelAt(node).next
+    # Freeze list membership before any callback can remove or reuse a VIF.
+    var captured: array[MAX_VIFS, MmVifIdentity]
+    var capturedCount = 0
+    var seen = 0'u32
+    var node = cast[pointer](vifMgmtEnvView().activeList.first)
+    while node != nil:
+      let identity = mmCaptureVif(node)
+      if not identity.captured or capturedCount == MAX_VIFS or
+          (seen and (1'u32 shl identity.index)) != 0:
+        outside: assert_err("valid TBTT VIF list", "mm.c", 0)
+        return
+      captured[capturedCount] = identity
+      inc capturedCount
+      seen = seen or (1'u32 shl identity.index)
+      node = vifChannelAt(node).next
 
   # Read ke_env field (event bitmap) and mask TBTT bits
   let keEvtVal = keEnvEventField()[]
@@ -3764,45 +3606,46 @@ proc mm_tbtt_evt*() {.exportc, cdecl.} =
     requireEvent()
   # Clear the TBTT event
   ke_evt_clear(tbttBits)
-  # Halt and flush beacon AC under interrupt protection
-  var cleared: bool
-  outside: cleared = txl_cntrl_clear_bcn_ac()
-  requireEvent()
-  if not cleared: return
-  # Walk VIF list, handling AP VIFs
-  for index in 0 ..< capturedCount:
-    let identity = captured[index]
-    if currentVif(identity):
-      let curVif = identity.vif
-      let vif = vifChannelAt(curVif)
-      # Decrement bcn_tx_next countdown (vif+325)
-      var bcnNext = vif.beaconCountdown
-      bcnNext = bcnNext - 1
-      vif.beaconCountdown = bcnNext
-      if bcnNext == 0:
-        # Reset from bcn_divisor (vif+324)
-        vif.beaconCountdown = vif.beaconDivisor
-        # Reprogram beacon timeout
-        outside: vif_mgmt_bcn_to_prog(curVif)
-        requireEvent()
-        if not currentVif(identity): continue
-        # If vif+64 (chan_ctxt pointer) is nonzero, update TBTT switch
-        if vif.chanCtxt != nil:
-          # Compute TBTT time from MAC timestamp and channel env
-          let macTimeLo = regRead(MACHW_TIMLO_REG)
-          let chanEnvOff = regRead(0x24B08040'u32)  # chan env timer offset from intc
-          let tbttBase = macTimeLo + 0xFFFFF448'u32  # offset constant from blob
-          let tbttShifted = chanEnvOff shl 5
-          let tbttTime = (vif.apBeaconInterval.uint32 shl 10) + tbttShifted + tbttBase
-          outside: chan_tbtt_switch_update(curVif, tbttTime)
-          requireEvent()
-  # A newly registered AP must wait for its own TBTT event.
-  var transmit = false
-  for index in 0 ..< capturedCount:
-    if currentVif(captured[index]): transmit = true
-  if transmit:
-    outside: mm_bcn_transmit(0)
+  when not defined(bl808WifiStationOnly):
+    # Halt and flush beacon AC under interrupt protection
+    var cleared: bool
+    outside: cleared = txl_cntrl_clear_bcn_ac()
     requireEvent()
+    if not cleared: return
+    # Walk VIF list, handling AP VIFs
+    for index in 0 ..< capturedCount:
+      let identity = captured[index]
+      if currentVif(identity):
+        let curVif = identity.vif
+        let vif = vifChannelAt(curVif)
+        # Decrement bcn_tx_next countdown (vif+325)
+        var bcnNext = vif.beaconCountdown
+        bcnNext = bcnNext - 1
+        vif.beaconCountdown = bcnNext
+        if bcnNext == 0:
+          # Reset from bcn_divisor (vif+324)
+          vif.beaconCountdown = vif.beaconDivisor
+          # Reprogram beacon timeout
+          outside: vif_mgmt_bcn_to_prog(curVif)
+          requireEvent()
+          if not currentVif(identity): continue
+          # If vif+64 (chan_ctxt pointer) is nonzero, update TBTT switch
+          if vif.chanCtxt != nil:
+            # Compute TBTT time from MAC timestamp and channel env
+            let macTimeLo = regRead(MACHW_TIMLO_REG)
+            let chanEnvOff = regRead(0x24B08040'u32)  # chan env timer offset from intc
+            let tbttBase = macTimeLo + 0xFFFFF448'u32  # offset constant from blob
+            let tbttShifted = chanEnvOff shl 5
+            let tbttTime = (vif.apBeaconInterval.uint32 shl 10) + tbttShifted + tbttBase
+            outside: chan_tbtt_switch_update(curVif, tbttTime)
+            requireEvent()
+    # A newly registered AP must wait for its own TBTT event.
+    var transmit = false
+    for index in 0 ..< capturedCount:
+      if currentVif(captured[index]): transmit = true
+    if transmit:
+      outside: mm_bcn_transmit(0)
+      requireEvent()
   # Decrement aging counters (.LANCHOR0 = mmTbttAgingCount0, .LANCHOR1 = mmTbttAgingCount1)
   mmTbttAgingCount0 = mmTbttAgingCount0 - 1
   mmTbttAgingCount1 = mmTbttAgingCount1 - 1
@@ -3855,6 +3698,26 @@ proc mm_sta_timer_data_timeout*(param: pointer) {.exportc, cdecl.} =
       1, nil, "mm.c", 611, "data timeout %p\r\n", param)
 
 # MM Security operations
+type MmKeyStationCheck = enum
+  keyStationAddress, keyStationEpoch, keyStationActive
+
+proc mmKeyTargetCurrent(vifIdx, staIdx: uint8; vifEpoch, stationEpoch: uint32;
+                        mac {.byref.}: tuple[lo, hi: uint32];
+                        check: MmKeyStationCheck): bool {.noinline.} =
+  if rxVifEpochs[vifIdx] != vifEpoch:
+    return false
+  if staIdx == 0xFF'u8:
+    return true
+  let station = staInfoForIdx(staIdx)
+  if station.instNbr != vifIdx:
+    return false
+  if check == keyStationActive and station.valid == 0:
+    return false
+  if check != keyStationAddress and staDeleteEpoch(staIdx) != stationEpoch:
+    return false
+  let live = staMacWords(station)
+  live.lo == mac.lo and live.hi == mac.hi
+
 proc mm_sec_machwaddr_wr*(staIdx: uint8, keySlotRaw: pointer,
                           unusedCompatArg: uint8): uint8 {.exportc, cdecl, discardable.} =
   ## Write MAC address to HW address table (53 instructions in blob).
@@ -3883,11 +3746,9 @@ proc mm_sec_machwaddr_wr*(staIdx: uint8, keySlotRaw: pointer,
   let vifEpoch = rxVifEpochs[vifIdx]
   let stationEpoch = staDeleteEpoch(staIdx)
   let mac = staMacWords(staInfoForIdx(staIdx))
+  let stationCheck = if ordinaryStation: keyStationActive else: keyStationAddress
   template current(): bool =
-    rxVifEpochs[vifIdx] == vifEpoch and sta.instNbr == vifIdx and
-      (not ordinaryStation or
-        (sta.valid != 0 and staDeleteEpoch(staIdx) == stationEpoch)) and
-      staMacWords(sta) == mac
+    mmKeyTargetCurrent(vifIdx, staIdx, vifEpoch, stationEpoch, mac, stationCheck)
 
   # Compute HW station index: (staIdx + 8) & 0xFF
   let hwStaIdx = ((staIdx.uint32 + 8) and 0xFF)
@@ -3948,7 +3809,7 @@ proc mm_sec_macrx_ind*(staIdx: uint8, payload: pointer, length: uint16) {.export
   ## Forward EAPOL/security frame to host via IPC. Uses platform alloc/free
   ## at g_bl_ops_funcs[0xB8] / [0xBC] (not the never-populated keAllocFunc /
   ## keFreeFunc Nim-only globals).
-  let allocFn = cast[proc(sz: uint32): pointer {.cdecl.}](
+  let allocFn = cast[proc(sz: uint32): pointer {.cdecl, raises: [].}](
     blOpsFunc(0xB8))
   let securityIndicationMsg = allocFn(length.uint32 + 16)
   if securityIndicationMsg != nil:
@@ -3976,6 +3837,12 @@ proc recordKeyWriteTiming(groupKey: bool; enteredAt, idleUs, triggerUs,
     row[3] = max(row[3], totalUs)
     row[4] += timeouts and 1
     row[5] += timeouts shr 1
+
+proc mmRequireProtectedPort(vifIdx: uint8) {.noinline.} =
+  for index in 0 ..< STA_INFO_TAB_ENTRIES:
+    let station = staInfoForIdx(index.uint8)
+    if station.instNbr == vifIdx:
+      station.controlPortState = 1
 
 proc mm_sec_machwkey_wr*(param: pointer): uint8 {.exportc, cdecl, discardable.} =
   ## Write encryption key to MAC HW key table (143 instructions).
@@ -4011,13 +3878,13 @@ proc mm_sec_machwkey_wr*(param: pointer): uint8 {.exportc, cdecl, discardable.} 
   let cipherType = req.cipherType
   if keyIdx >= MAX_VIFS.uint8 or req.spp > 3 or req.macLen > 8:
     return 0xFF
-  let expectedLength =
-    case cipherType
-    of 0: 5'u8
-    of 1: 32'u8
-    of 2, 5: 16'u8
-    of 3: 13'u8
-    else: 0'u8
+  # The low byte is the wire key length. Bits 11 and 9:8 are MAC fields.
+  const cipherParams = [
+    0x0105'u16, 0x0A20, 0x0310, 0x090D, 0, 0x0010]
+  if cipherType >= cipherParams.len.uint8:
+    return 0xFF
+  let cipher = cipherParams[cipherType]
+  let expectedLength = (cipher and 0xFF).uint8
   if expectedLength == 0 or req.keyLen != expectedLength:
     return 0xFF
   # The on-wire TKIP/CCMP PN and BIP IPN are six bytes, even when the host
@@ -4035,7 +3902,7 @@ proc mm_sec_machwkey_wr*(param: pointer): uint8 {.exportc, cdecl, discardable.} 
     return 0xFF
   let vifEpoch = rxVifEpochs[keyIdx]
   var stationEpoch: uint32
-  var mac: tuple[lo, hi: uint32]
+  var mac = (lo: 0xFFFFFFFF'u32, hi: 0xFFFFFFFF'u32)
   let ordinaryStation = keyType < STA_MGMT_FREE_STAS.uint8
   if not groupKey:
     let sta = staInfoForIdx(keyType)
@@ -4045,14 +3912,9 @@ proc mm_sec_machwkey_wr*(param: pointer): uint8 {.exportc, cdecl, discardable.} 
       return 0xFF
     stationEpoch = staDeleteEpoch(keyType)
     mac = staMacWords(sta)
+  let stationCheck = if ordinaryStation: keyStationActive else: keyStationAddress
   template current(): bool =
-    rxVifEpochs[keyIdx] == vifEpoch and
-      (groupKey or
-        (staInfoForIdx(keyType).instNbr == keyIdx and
-          (not ordinaryStation or
-            (staInfoForIdx(keyType).valid != 0 and
-              staDeleteEpoch(keyType) == stationEpoch)) and
-          staMacWords(staInfoForIdx(keyType)) == mac))
+    mmKeyTargetCurrent(keyIdx, keyType, vifEpoch, stationEpoch, mac, stationCheck)
 
   inc nimFwDbgMachwKeyWrCalls
   nimFwDbgMachwKeyWrLast0 = req.addrIdx.uint32 or (keyType.uint32 shl 8) or
@@ -4102,24 +3964,6 @@ proc mm_sec_machwkey_wr*(param: pointer): uint8 {.exportc, cdecl, discardable.} 
     hwIdx = cast[uint8]((keyType.uint32 + 8) and 0xFF)
     # Blob does NOT call mm_sec_machwaddr_wr here.
 
-  # Keep the vendor's switch-table encoding, but reject unsupported ciphers
-  # before touching the shared command registers or software key state.
-  let keyTypeForCtrl =
-    case cipherType
-    of 0: 0'u32
-    of 1: 1'u32
-    of 2: 0'u32
-    of 3: 1'u32
-    else: 0'u32
-
-  let hwCipherType =
-    case cipherType
-    of 0: 1'u32
-    of 1: 2'u32
-    of 2: 3'u32
-    of 3: 1'u32
-    else: 0'u32
-
   let topCount = (machwSecurityKeyCount() shr 24).uint8
   if hwIdx > topCount:
     return 0xFF
@@ -4138,15 +3982,9 @@ proc mm_sec_machwkey_wr*(param: pointer): uint8 {.exportc, cdecl, discardable.} 
     if not idleReady: recordKeyWriteTiming(groupKey, enteredAt, idleUs, 0, 1)
   if not idleReady or not current():
     return 0xFF
-  if groupKey:
-    rxKeyChange(cast[pointer](vifKeySlotPtr(vifChannelForIdx(keyIdx), req.addrIdx.uint)))
-  else:
-    rxKeyChange(cast[pointer](addr staInfoForIdx(keyType).keyArea[0]))
+  rxKeyChange(updateKey)
   if not current(): return 0xFF
-  if groupKey:
-    machwSecurityWriteAddress(0xFFFFFFFF'u32, 0xFFFFFFFF'u32)
-  else:
-    machwSecurityWriteAddress(mac.lo, mac.hi)
+  machwSecurityWriteAddress(mac.lo, mac.hi)
   machwSecurityWriteKeyMaterial(req.keyWords)
   nimFwDbgMachwKeyWrPre0 = volatileLoad(addr machwSecurityRegs().keyMaterial[0])
   nimFwDbgMachwKeyWrPre1 = volatileLoad(addr machwSecurityRegs().keyMaterial[1])
@@ -4160,9 +3998,8 @@ proc mm_sec_machwkey_wr*(param: pointer): uint8 {.exportc, cdecl, discardable.} 
   #   keyIdx<<4 | spp<<2 | keyType<<11 | hwIdx<<16 |
   #   hwCipherType<<8 | 0x40000000
   let ctrlWord = keyIdxField or sppField or
-                 (keyTypeForCtrl shl 11) or
+                 ((cipher and 0xFF00'u16).uint32) or
                  (hwIdx.uint32 shl 16) or
-                 (hwCipherType shl 8) or
                  0x40000000'u32
   if keyType != 0xFF'u8:
     nimFwDbgMachwKeyWrPairCtrl = ctrlWord
@@ -4193,10 +4030,7 @@ proc mm_sec_machwkey_wr*(param: pointer): uint8 {.exportc, cdecl, discardable.} 
     if groupKey:
       vif_mgmt_del_key(cast[pointer](vifChannelForIdx(keyIdx)), req.addrIdx)
       # Without a GTK, later broadcast TX must not fall back to plaintext.
-      for staIdx in 0 ..< STA_INFO_TAB_ENTRIES:
-        let station = staInfoForIdx(staIdx.uint8)
-        if station.instNbr == keyIdx:
-          station.controlPortState = 1
+      mmRequireProtectedPort(keyIdx)
     else:
       sta_mgmt_del_key(cast[pointer](staInfoForIdx(keyType)))
     return 0xFF
@@ -4267,11 +4101,7 @@ proc mmDeleteSecurityKey(keyIdx: uint8): bool =
 
   let vifEpoch = rxVifEpochs[vifIdx]
   template current(): bool =
-    rxVifEpochs[vifIdx] == vifEpoch and
-      (groupKey or
-        (staInfoForIdx(staIdx).instNbr == vifIdx and
-          staDeleteEpoch(staIdx) == stationEpoch and
-          staMacWords(staInfoForIdx(staIdx)) == mac))
+    mmKeyTargetCurrent(vifIdx, staIdx, vifEpoch, stationEpoch, mac, keyStationEpoch)
   if not txSecurityBeginUpdate(updateKey):
     return false
   defer: txSecurityEndUpdate(updateKey)
@@ -4283,10 +4113,7 @@ proc mmDeleteSecurityKey(keyIdx: uint8): bool =
       vifKeySlotPtr(vif, vifSlot.uint)
     vif_mgmt_del_key(cast[pointer](vif), vifSlot)
     if activeDefault and vifKeyPointers(vif).defaultKeyPtr == 0:
-      for index in 0 ..< STA_INFO_TAB_ENTRIES:
-        let station = staInfoForIdx(index.uint8)
-        if station.instNbr == vifIdx:
-          station.controlPortState = 1
+      mmRequireProtectedPort(vifIdx)
   else:
     sta_mgmt_del_key(cast[pointer](staInfoForIdx(staIdx)))
   if not waitMachwSecurityControlClear(0xE0000000'u32) or not current():
@@ -4999,10 +4826,15 @@ proc mm_bcn_transmit*(vifIdx: uint8) {.exportc, cdecl.} =
   defer:
     if mmBcnOwnerCurrent(staHwIdx, vifEpoch, poolEpoch):
       env.active = 0
+  proc beaconPreparationCurrent(index: uint8; vifGeneration, poolGeneration: uint32;
+                                interfaceEntry: typeof(vif); txDescriptor: typeof(txDescPtr);
+                                hardware: typeof(hwDesc); payloadStart: typeof(frameStart)): bool
+      {.noinline.} =
+    mmBcnOwnerCurrent(index, vifGeneration, poolGeneration) and
+      not mmBcnStopping and interfaceEntry.beaconEnabled != 0 and
+      interfaceEntry.beaconTxDesc == txDescriptor and hardware.payloadStart == payloadStart
   template ownsPreparation(): bool =
-    mmBcnOwnerCurrent(staHwIdx, vifEpoch, poolEpoch) and
-      not mmBcnStopping and vif.beaconEnabled != 0 and
-      vif.beaconTxDesc == txDescPtr and hwDesc.payloadStart == frameStart
+    beaconPreparationCurrent(staHwIdx, vifEpoch, poolEpoch, vif, txDescPtr, hwDesc, frameStart)
   template current(): bool =
     resetEpoch == txResetEpoch and ownsPreparation()
 
@@ -5135,8 +4967,7 @@ proc mm_tim_update*(msgBody: pointer) {.exportc, cdecl, noinline.} =
 #   offset 12: uint32 time         (absolute MAC HW timestamp for expiry)
 
 proc mmTimerCancelMutations(timer: pointer = nil; all = false) =
-  let saved = irqSave()
-  defer: irqRestore(saved)
+  # The caller holds the MM timer IRQ guard.
   inc mmTimerRevision
   var operation = mmTimerMutationTop
   while operation != nil:
@@ -5195,8 +5026,9 @@ proc mmTimerSetLocked(timer: pointer; targetTime, saved: uint32) =
   let macTime = regRead(MACHW_TIMLO_REG)
   if operation.cancelled: return
   var expiry = targetTime
-  outside: nimFwTrace2U32("[WIFI-NIMFW] mm_timer_set in ", macTime, targetTime)
-  if operation.cancelled: return
+  when NimFwTraceEnabled:
+    outside: nimFwTrace2U32("[WIFI-NIMFW] mm_timer_set in ", macTime, targetTime)
+    if operation.cancelled: return
   let diff = cast[int32](targetTime - macTime)
   if diff < 0:
     # Timer already past: clamp to now + 3000 ticks (~3ms)
@@ -5216,8 +5048,9 @@ proc mmTimerSetLocked(timer: pointer; targetTime, saved: uint32) =
     co_list_extract(addr mm_timer_list, timerHdr)
 
   timerView.expiry = expiry
-  outside: nimFwTrace2U32("[WIFI-NIMFW] mm_timer_set timer ", cast[uint32](cast[uint](timer)), expiry)
-  if operation.cancelled: return
+  when NimFwTraceEnabled:
+    outside: nimFwTrace2U32("[WIFI-NIMFW] mm_timer_set timer ", cast[uint32](cast[uint](timer)), expiry)
+    if operation.cancelled: return
 
   # Sorted insert by time
   co_list_insert(addr mm_timer_list, timerHdr, cmp_mm_timer_time)
@@ -5687,14 +5520,18 @@ proc chan_ctxt_update*(param: pointer) {.exportc, cdecl.} =
   let thisCtxt = cast[pointer](ctxt)
   if env.currentCtxt != thisCtxt:
     return
+  proc channelUpdateCurrent(index: uint8; generation: uint32;
+                            context: typeof(ctxt); manager: typeof(env);
+                            expected: typeof(channel)): bool {.noinline.} =
+    chanCtxtEpochs[index] == generation and context.contextIndexOrMarker == index and
+      manager.currentCtxt == cast[pointer](context) and
+      context.channel.band == expected.band and context.channel.chanType == expected.chanType and
+      context.channel.primFreq == expected.primFreq and
+      context.channel.centerFreq1 == expected.centerFreq1 and
+      context.channel.centerFreq2 == expected.centerFreq2 and
+      context.channel.phyEnvFlags == expected.phyEnvFlags
   template current(): bool =
-    chanCtxtEpochs[ctxtIdx] == epoch and ctxt.contextIndexOrMarker == ctxtIdx and
-      env.currentCtxt == thisCtxt and ctxt.channel.band == channel.band and
-      ctxt.channel.chanType == channel.chanType and
-      ctxt.channel.primFreq == channel.primFreq and
-      ctxt.channel.centerFreq1 == channel.centerFreq1 and
-      ctxt.channel.centerFreq2 == channel.centerFreq2 and
-      ctxt.channel.phyEnvFlags == channel.phyEnvFlags
+    channelUpdateCurrent(ctxtIdx, epoch, ctxt, env, channel)
   rxl_timer_int_handler()
   if not current():
     return
@@ -5833,7 +5670,7 @@ proc chan_scan_req*(param: pointer) {.exportc, cdecl.} =
   ## its code or retire slot 3, so nothing is re-checked after one.
   if param == nil: return
   let reqType = cast[ptr uint8](param)[]
-  var request: ChanScanReqPayload
+  var request {.align: alignof(ChanCtxtDefView).}: ChanScanReqPayload
   if reqType == 0: request = cast[ptr ChanScanReqPayload](param)[]
   else: request.reqType = reqType
   let scanReq = addr request
@@ -5843,8 +5680,9 @@ proc chan_scan_req*(param: pointer) {.exportc, cdecl.} =
     irqRestore(saved)
     try: body
     finally: discard irqSave()
-  outside:
-    nimFwTrace2U32("[WIFI-NIMFW] chan_scan_req ", reqType.uint32, encodedArgU32(param))
+  when NimFwTraceEnabled:
+    outside:
+      nimFwTrace2U32("[WIFI-NIMFW] chan_scan_req ", reqType.uint32, encodedArgU32(param))
   if reqType != 0 and reqType != 1:
     return
   let env = chanEnvView()
@@ -5858,22 +5696,25 @@ proc chan_scan_req*(param: pointer) {.exportc, cdecl.} =
     scan.vifIdx = 0xFF
     scan.requestVifIdx = scanReq.vifIdx
     scan.active = 1
-    outside:
-      nimFwTrace2U32("[WIFI-NIMFW] chan_scan_req duration ",
-                     scan.requestVifIdx.uint32, scanReq.duration)
+    when NimFwTraceEnabled:
+      outside:
+        nimFwTrace2U32("[WIFI-NIMFW] chan_scan_req duration ",
+                       scan.requestVifIdx.uint32, scanReq.duration)
     scan.durationTicks = chanScanDurationTicks(scanReq)
     discard c_memcpy(addr scan.channel, chanScanChannel(scanReq),
                      sizeof(ChanCtxtDefView).csize_t)
     nimFwDbgChanScanChanMeta = packChannelMeta(addr scan.channel)
     nimFwDbgChanScanChanFreq = packChannelFreq(addr scan.channel)
-    outside:
-      nimFwTrace2U32("[WIFI-NIMFW] chan_scan_req channel ",
-                     scan.channel.band.uint32,
-                     scan.channel.primFreq.uint32)
+    when NimFwTraceEnabled:
+      outside:
+        nimFwTrace2U32("[WIFI-NIMFW] chan_scan_req channel ",
+                       scan.channel.band.uint32,
+                       scan.channel.primFreq.uint32)
     let chanFlags = env.flags
     env.flags = chanFlags or 0x02
-    outside:
-      nimFwTrace2U32("[WIFI-NIMFW] chan_scan_req flags ", chanFlags.uint32, env.flags.uint32)
+    when NimFwTraceEnabled:
+      outside:
+        nimFwTrace2U32("[WIFI-NIMFW] chan_scan_req flags ", chanFlags.uint32, env.flags.uint32)
     when defined(bl808WifiDiagWarmScan): inc nimFwDbgWarmScan.slot_admitted
     outside: chan_conn_less_delay_prog()
     return
@@ -6391,30 +6232,43 @@ proc chan_cde_evt*(param: pointer) {.exportc, cdecl.} =
   inc chanCdeGeneration
   let generation = chanCdeGeneration
   let resetEpoch = txResetEpoch
-  let allocations = chanCtxtEpochs
-  let bindings = chanCtxtLinkEpochs
   let currentCtxt = env.currentCtxt
   let scheduledCtxt = env.scheduledCtxt
   let currentView = if activeContext(currentCtxt): chanCtxtAt(currentCtxt) else: nil
   let scheduledView = if activeContext(scheduledCtxt): chanCtxtAt(scheduledCtxt) else: nil
-  let currentStatus = if currentView != nil: currentView.status else: 0'u8
-  let scheduledStatus = if scheduledView != nil: scheduledView.status else: 0'u8
-  let currentIndex = if currentView != nil: currentView.contextIndexOrMarker else: 0xFF'u8
-  let scheduledIndex = if scheduledView != nil: scheduledView.contextIndexOrMarker else: 0xFF'u8
-  let period = env.slotPeriod
-  var started = env.cdeStarted
-  var lastTime = env.lastMacTime
+  type TimingSnapshot = tuple[
+    allocations: typeof(chanCtxtEpochs), bindings: typeof(chanCtxtLinkEpochs),
+    currentCtxt, scheduledCtxt: pointer, currentView, scheduledView: typeof(currentView),
+    generation, resetEpoch, period, lastTime: uint32, ctxtCnt: typeof(ctxtCnt),
+    flags: typeof(flags),
+    started: typeof(env.cdeStarted), currentStatus, scheduledStatus, currentIndex, scheduledIndex: uint8]
+  var expected: TimingSnapshot = (
+    allocations: chanCtxtEpochs, bindings: chanCtxtLinkEpochs,
+    currentCtxt: currentCtxt, scheduledCtxt: scheduledCtxt,
+    currentView: currentView, scheduledView: scheduledView,
+    generation: generation, resetEpoch: resetEpoch,
+    period: env.slotPeriod, lastTime: env.lastMacTime,
+    ctxtCnt: ctxtCnt, flags: flags, started: env.cdeStarted,
+    currentStatus: (if currentView != nil: currentView.status else: 0'u8),
+    scheduledStatus: (if scheduledView != nil: scheduledView.status else: 0'u8),
+    currentIndex: (if currentView != nil: currentView.contextIndexOrMarker else: 0xFF'u8),
+    scheduledIndex: (if scheduledView != nil: scheduledView.contextIndexOrMarker else: 0xFF'u8))
+
+  proc channelTimingCurrent(manager: typeof(env);
+                            snapshot {.byref.}: TimingSnapshot): bool {.noinline.} =
+    chanCdeGeneration == snapshot.generation and txResetEpoch == snapshot.resetEpoch and
+      equalMem(addr chanCtxtEpochs, unsafeAddr snapshot.allocations, sizeof(snapshot.allocations)) and
+      equalMem(addr chanCtxtLinkEpochs, unsafeAddr snapshot.bindings, sizeof(snapshot.bindings)) and
+      manager.ctxtCount == snapshot.ctxtCnt and manager.flags == snapshot.flags and
+      manager.slotPeriod == snapshot.period and manager.currentCtxt == snapshot.currentCtxt and
+      manager.scheduledCtxt == snapshot.scheduledCtxt and
+      manager.cdeStarted == snapshot.started and manager.lastMacTime == snapshot.lastTime and
+      (snapshot.currentView == nil or (snapshot.currentView.status == snapshot.currentStatus and
+        snapshot.currentView.contextIndexOrMarker == snapshot.currentIndex)) and
+      (snapshot.scheduledView == nil or (snapshot.scheduledView.status == snapshot.scheduledStatus and
+        snapshot.scheduledView.contextIndexOrMarker == snapshot.scheduledIndex))
   template current(): bool =
-    chanCdeGeneration == generation and txResetEpoch == resetEpoch and
-      equalMem(addr chanCtxtEpochs, unsafeAddr allocations, sizeof(allocations)) and
-      equalMem(addr chanCtxtLinkEpochs, unsafeAddr bindings, sizeof(bindings)) and
-      env.ctxtCount == ctxtCnt and env.flags == flags and env.slotPeriod == period and
-      env.currentCtxt == currentCtxt and env.scheduledCtxt == scheduledCtxt and
-      env.cdeStarted == started and env.lastMacTime == lastTime and
-      (currentView == nil or (currentView.status == currentStatus and
-        currentView.contextIndexOrMarker == currentIndex)) and
-      (scheduledView == nil or (scheduledView.status == scheduledStatus and
-        scheduledView.contextIndexOrMarker == scheduledIndex))
+    channelTimingCurrent(env, expected)
   template outside(body: untyped) =
     irqRestore(saved)
     try: body
@@ -6422,17 +6276,17 @@ proc chan_cde_evt*(param: pointer) {.exportc, cdecl.} =
   let macTime = regRead(MACHW_TIMLO_REG)
   if not current(): return
   if state == 0:
-    outside: mm_timer_set(chanCdeTimer(), macTime + period)
+    outside: mm_timer_set(chanCdeTimer(), macTime + expected.period)
     if current():
       outside: chan_distribute_slots()
     return
-  if started == 0:
-    started = 1
-    env.cdeStarted = started
-    outside: mm_timer_set(chanCdeTimer(), macTime + period)
+  if expected.started == 0:
+    expected.started = 1
+    env.cdeStarted = expected.started
+    outside: mm_timer_set(chanCdeTimer(), macTime + expected.period)
     if not current(): return
-  lastTime = macTime
-  env.lastMacTime = lastTime
+  expected.lastTime = macTime
+  env.lastMacTime = expected.lastTime
   outside: chan_distribute_slots()
   if not current(): return
   var nextChan: pointer
@@ -6466,19 +6320,24 @@ proc chanCtxtOpEvent(ctxtPtr: pointer; saved: uint32) =
   let ctxt = chanCtxtAt(ctxtPtr)
   if ctxt.contextIndexOrMarker != index: return
   let status = ctxt.status
-  var expectedStatus = status
+  type ContextSnapshot = tuple[
+    current, scheduled: pointer, channel: typeof(ctxt.channel),
+    allocation: uint32, status: uint8, retired: bool]
+  var expected: ContextSnapshot =
+    (current: env.currentCtxt, scheduled: env.scheduledCtxt, channel: ctxt.channel,
+     allocation: chanCtxtEpochs[index], status: status, retired: false)
   let resetEpoch = txResetEpoch
-  var allocation = chanCtxtEpochs[index]
-  let definition = ctxt.channel
-  var expectedCurrent = env.currentCtxt
-  var expectedScheduled = env.scheduledCtxt
-  var retired = false
+
+  proc contextOperationCurrent(context: typeof(ctxt); manager: typeof(env);
+                               slot: uint8; reset: uint32;
+                               savedContext {.byref.}: ContextSnapshot): bool {.noinline.} =
+    txResetEpoch == reset and chanCtxtEpochs[slot] == savedContext.allocation and
+      context.contextIndexOrMarker == (if savedContext.retired: 0xFF'u8 else: slot) and
+      context.status == savedContext.status and
+      equalMem(addr context.channel, unsafeAddr savedContext.channel, sizeof(savedContext.channel)) and
+      manager.currentCtxt == savedContext.current and manager.scheduledCtxt == savedContext.scheduled
   template current(expectedResetEpoch: uint32 = resetEpoch): bool =
-    txResetEpoch == expectedResetEpoch and chanCtxtEpochs[index] == allocation and
-      ctxt.contextIndexOrMarker == (if retired: 0xFF'u8 else: index) and
-      ctxt.status == expectedStatus and
-      equalMem(addr ctxt.channel, unsafeAddr definition, sizeof(definition)) and
-      env.currentCtxt == expectedCurrent and env.scheduledCtxt == expectedScheduled
+    contextOperationCurrent(ctxt, env, index, expectedResetEpoch, expected)
   template outside(body: untyped) =
     irqRestore(saved)
     try: body
@@ -6515,7 +6374,7 @@ proc chanCtxtOpEvent(ctxtPtr: pointer; saved: uint32) =
   if contextIndexOrMarker <= 2:
     # sub 0-2: Set status=1, then switch channel
     ctxt.status = 1
-    expectedStatus = 1
+    expected.status = 1
     let ctxtCnt = env.ctxtCount
     if ctxtCnt <= 1:
       # Zero or one context: tail-call chan_switch_start(chan_env[8]).
@@ -6568,7 +6427,7 @@ proc chanCtxtOpEvent(ctxtPtr: pointer; saved: uint32) =
   # next scan reuses the scan context pointer and chan_switch_start can treat
   # the new channel as already current.
   env.currentCtxt = nil
-  expectedCurrent = nil
+  expected.current = nil
 
   if contextIndexOrMarker == 4:
     if ctxt.invalidMarker == 0:
@@ -6579,12 +6438,12 @@ proc chanCtxtOpEvent(ctxtPtr: pointer; saved: uint32) =
     scanDwellPost(MM_SCAN_CHANNEL_END_IND)
   # A switch to the slot (none is expected while it is current) is redirected.
   outside: chanSwitchRetire(ctxtPtr)
-  expectedScheduled = env.scheduledCtxt
+  expected.scheduled = env.scheduledCtxt
   if not current(): return
   ctxt.contextIndexOrMarker = 0xFF
   inc chanCtxtEpochs[index]
-  allocation = chanCtxtEpochs[index]
-  retired = true
+  expected.allocation = chanCtxtEpochs[index]
+  expected.retired = true
   let curFlags = env.flags
   env.flags = curFlags and not 0x10'u8
   if (curFlags and 0x03) != 0:
@@ -6917,7 +6776,7 @@ proc chan_upd_ctxt_status*(chanCtxtPtr: pointer, newStatus: uint8) {.exportc, cd
 #                     PHY / IE Helpers
 # ###########################################################################
 
-proc phy_channel_to_freq*(band: uint8, channel: uint8): uint16 {.weakExport, cdecl, noinline.} =
+proc phy_channel_to_freq*(band: uint8; channel: cint): uint16 {.weakExport, cdecl, noinline.} =
   ## noinline: blob calls this from me_extract_csa (gap target).
   {.emit: "__asm__ volatile(\"\" ::: \"memory\");".}
   if band == 0:

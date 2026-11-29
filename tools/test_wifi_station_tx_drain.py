@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from test_wifi_disconnect_tx import procedure
+from test_wifi_disconnect_tx import procedure, tx_host_completion_source
 from test_wifi_tx_flush_lifetime import PLATFORM as TX_PLATFORM
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -372,11 +372,12 @@ def run_program(tmp_path: Path, mode: str, checks: str) -> None:
     tx = (FW / "tx_layer.nim").read_text()
     sta = (FW / "sta_management.nim").read_text()
     bodies = procedure((FW / "tx_upper.nim").read_text(), "txu_cntrl_cfm")
+    bodies += tx_host_completion_source(tx)
     for name in ["txlStationAdmits", "txl_frame_release", "txl_frame_cfm",
                  "txlFrameConfirmPending", "txl_frame_evt", "txl_cfm_flush",
-                 "txl_cntrl_halt_ac", "txlDetachAc", "txl_cntrl_flush_ac", "txlQueueReferencesStation",
+                 "txl_cntrl_halt_ac", "txlDetachAc", "txl_cntrl_flush_ac", "txlQueueReferencesPeer", "txlHaltPeerQueues",
                  "txlDrainRetiredPostponed", "txlHaltStationQueues",
-                 "txl_retire_station", "txl_cntrl_push_int_force"]:
+                 "txlRetirePeer", "txl_retire_station", "txl_cntrl_push_int_force"]:
         bodies += procedure(tx, name)
     for name in ["staPostponedOwner", "staPostponedOwnerCurrent", "staRemovalCurrent",
                  "staMgmtBeginRemoval", "staMgmtFinishRemoval", "sta_mgmt_unregister"]:

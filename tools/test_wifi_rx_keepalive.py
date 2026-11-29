@@ -54,7 +54,7 @@ def receiver_source() -> str:
     code = rx.dispatch_source()
     for name in ["mm_cfg_element_keepalive_timestamp_update", "irqSave", "irqRestore", "blOpsFunc"]:
         code = code.replace(procedure(code, name), "")
-    before, receiver = code.split("proc rxu_cntrl_frame_handle*", 1)
+    before, receiver = code.split("proc rxuDispatchMpdu(", 1)
     setup = rx.CHECKS.split("proc checkFrame(", 1)[0]
     return "{.define: bl808WifiConnectTrace.}\n" + before + PLATFORM + helper() + r'''
 var onNullTrace: proc()
@@ -67,7 +67,7 @@ proc nimFwConnectTrace2U32(prefix: string; a, b: uint32) =
     onNullTrace()
 proc nimFwConnectTraceBytes(prefix: string; p: pointer; length, limit: uint32) =
   if prefix == traceStage and onNullTrace != nil: onNullTrace()
-''' + setup + "proc rxu_cntrl_frame_handle*" + receiver
+''' + setup + "proc rxuDispatchMpdu(" + receiver
 
 
 UNIT_CASES = {

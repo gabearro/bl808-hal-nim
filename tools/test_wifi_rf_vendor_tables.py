@@ -67,7 +67,7 @@ def nim_flat_table(name: str, suffix: str | None, count: int) -> list[int]:
 def nim_exported_array(name: str, suffix: str, count: int) -> list[int]:
     source = RF_SOURCE.read_text()
     match = re.search(
-        rf"(?s)^var {re.escape(name)}\* .*?: array\[{count}, [^\]]+\] = \[(.*?)\]",
+        rf"(?s)^(?:var|const) {re.escape(name)}(?:\* \{{\.[^\n]+?\.\}})?: array\[{count}, [^\]]+\] = \[(.*?)\]",
         source,
         re.MULTILINE,
     )
@@ -180,7 +180,7 @@ def test_rfc_xtal_config_rows_match_vendor(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "nim_name,object_name,symbol,count,suffix,format_char",
     [
-        ("agcmem", "agcmem.c.o", "agcmem", 512, "u32", "I"),
+        ("WifiAgcImage", "agcmem.c.o", "agcmem", 512, "u32", "I"),
         ("trpcTxpwrVsRateTable", "phy_trpc.c.o", "txpwr_vs_rate_table",
          50, "u8", "B"),
     ],

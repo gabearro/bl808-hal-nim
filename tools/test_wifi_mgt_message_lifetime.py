@@ -6,7 +6,7 @@ import re
 import pytest
 
 from test_wifi_disconnect_tx import procedure
-from test_wifi_message_allocation import TIM_METADATA_STUBS, run_program
+from test_wifi_message_allocation import AP_CONTROL_RESERVE_STUB, TIM_METADATA_STUBS, run_program
 
 ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "src/bl808/wifi/fw"
@@ -47,14 +47,12 @@ type
   RxStationIdentity = object
     epoch: uint32
     vifEpochs: array[MAX_VIFS, uint32]
-    keyRevision: uint64
     station, vif: uint8
     captured, associated: bool
     when defined(bl808WifiDiagPeerRxAdmission):
       mgmtProtection: RxMgtProtection
   RxMgtIdentityNode = object
-    next: ptr RxMgtIdentityNode
-    message: pointer
+    link: KeMsgIdentity
     identity: RxStationIdentity
   Sta = object
     valid, instNbr: uint8
@@ -63,9 +61,11 @@ var
   keMsgQueueSent, keMsgQueueSaved: CoList
   keTaskDescs: array[11, KeTaskDesc]
   taskStates: array[11, uint16]
-  rxMgtIdentities: ptr RxMgtIdentityNode
+  rxMgtIdentities: ptr KeMsgIdentity
   rxStationIdentities: array[41, RxStationIdentity]
+  rxHarvestKeyRevisions: array[41, uint64]
   rxUploadEpochs: array[41, uint32]
+  rxCapturedChannels: array[41, bool]
   rxVifEpochs: array[MAX_VIFS, uint32]
   rxKeyRevision = 1'u64
   stations: array[7, Sta]
@@ -81,6 +81,7 @@ var
   onAlloc: proc()
   table: KeMsgHandlerDesc
   nimFwDbgSmOrphanDrained: uint32
+proc keTaskDescriptor(task: uint8): ptr KeTaskDesc = addr keTaskDescs[task]
 proc malloc(n: csize_t): pointer {.importc, header: "<stdlib.h>".}
 proc free(p: pointer) {.importc, header: "<stdlib.h>".}
 proc keMsgPayload(h: ptr KeMsgHdr): pointer = cast[pointer](cast[uint](h) + KeMsgHdrSize)
@@ -102,7 +103,7 @@ proc heapFree(p: pointer) {.cdecl.} =
   doAssert found >= 0, "double free"
   var node = rxMgtIdentities
   while node != nil:
-    doAssert node.message != p, "freed message retained generation metadata"
+    doAssert node.header != p, "freed message retained generation metadata"
     node = node.next
   live.delete(found)
   inc frees
@@ -202,10 +203,11 @@ for size in [0'u32, 1, 3, 4, 67, 68, 69, 256, 2304]:
   doAssert cast[uint](rxMgtIdentities) >= cast[uint](p) + size.uint + KeMsgTailSlack.uint
   doAssert cast[uint](rxMgtIdentities) + sizeof(RxMgtIdentityNode).uint <=
     cast[uint](keMsgHdrFromPayload(p)) + lastSize.uint
-  let identity = rxMgtIdentities.identity
+  let node = cast[ptr RxMgtIdentityNode](rxMgtIdentities)
+  let identity = node.identity
   let bytes = cast[ptr UncheckedArray[uint8]](p)
   for i in 0 ..< size.int + 4: bytes[i] = 0xA5
-  doAssert rxMgtIdentities.identity == identity
+  doAssert node.identity == identity
   when declared(rxMgtMessageCurrent):
     doAssert rxMgtMessageCurrent(keMsgHdrFromPayload(p))
   ke_msg_send(p)
@@ -371,7 +373,8 @@ interrupts = true
 def run_lifetime(tmp_path: Path, mode: str, checks: str, *, rx_admission: bool = False) -> None:
     kernel = (FW / "kernel_mac_channel.nim").read_text()
     rx = (FW / "rx_layer.nim").read_text()
-    source = ("{.define: bl808WifiDiagPeerRxAdmission.}\n" if rx_admission else "") + PLATFORM
+    source = (("{.define: bl808WifiDiagPeerRxAdmission.}\n" if rx_admission else "")
+              + (FW / "message_identity.nim").read_text() + PLATFORM)
     for name in ["ke_msg_try_alloc", "ke_msg_alloc"]:
         source += procedure(kernel, name)
     for name in ["rxInvalidateQuiescentVif", "rxInvalidateVif", "rxUploadGeneration", "rxUploadCurrent", "rxCaptureStation", "rxIdentityCurrent", "rxStationCurrent", "rxBindVif",
@@ -383,6 +386,7 @@ def run_lifetime(tmp_path: Path, mode: str, checks: str, *, rx_admission: bool =
         source += "\nproc rxInvalidateVif(vif: uint8) =\n  if vif < MAX_VIFS: inc rxVifEpochs[vif]\n"
     if "proc rxBindVif(" not in rx:
         source += "\nproc rxBindVif(frame: pointer; vif: uint8): bool =\n  rxStationIdentities[0].vif = vif\n  rxStationCurrent(frame)\n"
+    source += AP_CONTROL_RESERVE_STUB
     source += procedure(kernel, "ke_msg_free")
     if "proc rxMgtAllocMessage(" in rx:
         source += procedure(rx, "rxMgtAllocMessage")

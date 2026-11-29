@@ -91,6 +91,15 @@ def main() -> int:
                     "ACTIVE_SYMBOL": symbol("rxlControlActive", "BCD"),
                     "CAPTURE_SYMBOL": symbol("rxCaptureStation"), "AP_SYMBOL": symbol("rxlHandleApPowerSave")}
         modeled = MODELED + [bindings["AP_SYMBOL"]]
+        if re.search(r"\bT rxuDispatchMpdu__\w+$", symbols, re.M):
+            bindings["RX_DISPATCH_SYMBOL"] = symbol("rxuDispatchMpdu")
+            modeled.append(bindings["RX_DISPATCH_SYMBOL"])
+        if re.search(r"\bT mmCheckBeaconFrame__\w+$", symbols, re.M):
+            bindings["BEACON_SYMBOL"] = symbol("mmCheckBeaconFrame")
+            modeled.append(bindings["BEACON_SYMBOL"])
+        if re.search(r"\bT rxlObserveStaWmm__\w+$", symbols, re.M):
+            bindings["WMM_SYMBOL"] = symbol("rxlObserveStaWmm")
+            modeled.append(bindings["WMM_SYMBOL"])
         for name in ["rxl_cntrl_evt", "rx_swdesc_init", *MODELED]:
             if re.search(r"\bT " + re.escape(name) + "$", symbols, re.M) is None:
                 raise ValueError(f"missing compiled function: {name}")

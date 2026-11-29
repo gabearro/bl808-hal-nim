@@ -1,16 +1,15 @@
 # Request identity is private to the allocation, not part of the MM payload.
 type
   ChanUpdateTag = object
-    next: ptr ChanUpdateTag
-    header: ptr KeMsgHdr
+    link: KeMsgIdentity
     request: MmChanCtxtUpdatePayload
     contextEpoch, vifEpoch, bindingEpoch, wireLength: uint32
     source, vifIndex: uint8
     captured, valid, vifBound: bool
 
-var chanUpdateTags {.wifiCtrl.}: ptr ChanUpdateTag
+var chanUpdateTags {.wifiCtrl.}: ptr KeMsgIdentity
 
-proc chanUpdateStorageLength(id: uint16; destination: uint8; length: uint32): uint32 =
+proc chanUpdateStorageLength(id: uint16; destination: uint8; length: uint32): uint32 {.raises: [].} =
   if id != MM_CHAN_CTXT_UPDATE_REQ or destination != TASK_MM:
     return length
   const alignment = alignof(ChanUpdateTag).uint32
@@ -20,33 +19,22 @@ proc chanUpdateStorageLength(id: uint16; destination: uint8; length: uint32): ui
   ((length + KeMsgTailSlack + alignment - 1) and not (alignment - 1)) +
     sizeof(ChanUpdateTag).uint32
 
-proc chanUpdateRegister(header: ptr KeMsgHdr) =
+proc chanUpdateRegister(header: ptr KeMsgHdr) {.raises: [].} =
   if header.id != MM_CHAN_CTXT_UPDATE_REQ or header.destId != TASK_MM:
     return
   const alignment = alignof(ChanUpdateTag).uint32
   let offset = (header.paramLen + KeMsgTailSlack + alignment - 1) and not (alignment - 1)
   let tag = cast[ptr ChanUpdateTag](cast[uint](keMsgPayload(header)) + offset.uint)
   let saved = irqSave()
-  tag[] = ChanUpdateTag(next: chanUpdateTags, header: header)
-  chanUpdateTags = tag
+  tag[] = ChanUpdateTag(link: KeMsgIdentity(next: chanUpdateTags, header: header))
+  chanUpdateTags = addr tag.link
   irqRestore(saved)
 
 proc chanUpdateTagFor(header: ptr KeMsgHdr): ptr ChanUpdateTag =
-  var tag = chanUpdateTags
-  while tag != nil:
-    if tag.header == header:
-      return tag
-    tag = tag.next
+  cast[ptr ChanUpdateTag](keMsgFindIdentity(chanUpdateTags, header))
 
 proc chanUpdateForget(header: pointer) =
-  let saved = irqSave()
-  defer: irqRestore(saved)
-  var link = addr chanUpdateTags
-  while link[] != nil:
-    if link[].header == header:
-      link[] = link[].next
-      return
-    link = addr link[].next
+  discard keMsgRemoveIdentity(chanUpdateTags, header)
 
 proc chanUpdateCaptureMessage(header: ptr KeMsgHdr) =
   let saved = irqSave()

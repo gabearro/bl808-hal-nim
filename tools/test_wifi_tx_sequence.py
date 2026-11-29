@@ -349,7 +349,8 @@ def program_source() -> str:
         for name in sorted(set(re.findall(r"\bnimFwDbg\w+", frame_build + push)))
     )
     constants = tx.split("const\n", 1)[1].split("\nproc txu_cntrl_init", 1)[0]
-    return (PLATFORM + "\nconst\n" + constants + "\ntype\n" + types
+    identities = (base / "message_identity.nim").read_text()
+    return (PLATFORM + identities + "\nconst\n" + constants + "\ntype\n" + types
             + debug_vars + helpers + "\n" + frame_build + "\n" + push)
 
 

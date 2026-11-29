@@ -30,11 +30,12 @@ proc noteDhcpTx(txPbufView: ptr PbufView; ethernetHeader: ptr EthernetHeaderView
   if msgType.int < nimFwDbgDhcpTxMsgHist.len:
     inc nimFwDbgDhcpTxMsgHist[msgType]
   nimFwDbgDhcpTxMsg = msgType.uint32 or (dhcp.xid shl 8)
-  if msgType == 3'u8 or nimFwDbgDhcpTxRawLen == 0'u32:
-    nimFwDbgDhcpTxRawLen = min(txPbufView.len.uint32, nimFwDbgDhcpTxRaw.len.uint32)
-    for dhcpTxRawByteIndex in 0 ..< nimFwDbgDhcpTxRawLen.int:
-      nimFwDbgDhcpTxRaw[dhcpTxRawByteIndex] =
-        ethernetFrameBytes[dhcpTxRawByteIndex]
+  when defined(bl808WifiDiagDhcpTxFinalSnapshot):
+    if msgType == 3'u8 or nimFwDbgDhcpTxRawLen == 0'u32:
+      nimFwDbgDhcpTxRawLen = min(txPbufView.len.uint32, nimFwDbgDhcpTxRaw.len.uint32)
+      for dhcpTxRawByteIndex in 0 ..< nimFwDbgDhcpTxRawLen.int:
+        nimFwDbgDhcpTxRaw[dhcpTxRawByteIndex] =
+          ethernetFrameBytes[dhcpTxRawByteIndex]
   if msgType == 3'u8:
     nimFwDbgDhcpRequestTxBreakpoint()
   nimFwDbgDhcpTxBreakpoint()

@@ -52,16 +52,17 @@ proc beginBl808Txcal(): Bl808RfCalibrationSnapshot =
   updateReg32(addr rf.rxMode220, not 0'u32, 0x21'u32)
   updateReg32(addr rf.rxMode220, not 0'u32, 0x40'u32)
   rfPriConfigChannelForCal(9)
-  updateReg32(addr rf.calCtrl1c, not 0'u32, 0x00003000'u32)
-  updateReg32(addr rf.rccalReplay84, not 0'u32, 0x80000000'u32)
-  updateReg32(addr rf.txcalGain64, not 0'u32, 0x00400000'u32)
-  updateReg32(addr rf.txcalDc6c, not 7'u32, 4'u32)
-  updateReg32(addr rf.calSingenCtrl20c, 0xFC00FFFF'u32, 0x000B0000'u32)
-  updateReg32(addr rf.calSingenAmpLo214, 0x003FFFFF'u32, 0'u32)
-  updateReg32(addr rf.calSingenAmpHi218, 0x003FFFFF'u32, 0xC0000000'u32)
-  updateReg32(addr rf.txcalGain64, 0x0FC3FFFF'u32, 0x50000000'u32)
-  updateReg32(addr rf.txcalBias58, 0xFFF8FFFF'u32, 0x00040000'u32)
-  updateReg32(addr rf.rccalTone48, 0xCE08FFFF'u32, 0x00870000'u32)
+  applyRfRegisterProgram([
+    rfRmwStep(calCtrl1c, not 0'u32, 0x00003000'u32),
+    rfRmwStep(rccalReplay84, not 0'u32, 0x80000000'u32),
+    rfRmwStep(txcalGain64, not 0'u32, 0x00400000'u32),
+    rfRmwStep(txcalDc6c, not 7'u32, 4'u32),
+    rfRmwStep(calSingenCtrl20c, 0xFC00FFFF'u32, 0x000B0000'u32),
+    rfRmwStep(calSingenAmpLo214, 0x003FFFFF'u32, 0'u32),
+    rfRmwStep(calSingenAmpHi218, 0x003FFFFF'u32, 0xC0000000'u32),
+    rfRmwStep(txcalGain64, 0x0FC3FFFF'u32, 0x50000000'u32),
+    rfRmwStep(txcalBias58, 0xFFF8FFFF'u32, 0x00040000'u32),
+    rfRmwStep(rccalTone48, 0xCE08FFFF'u32, 0x00870000'u32)])
   tuneBl808TxcalAmplitude(128'u32, 128'i32, 64'i32)
   calibrateBl808TxcalMixer()
 
@@ -78,40 +79,18 @@ proc writeBl808TxcalParam(param: Bl808TxcalParam; value: int32) =
   of bl808TxcalOffsetI, bl808TxcalOffsetQ:
     writeRfTxcalParam(ord(param).uint32, value)
 
-proc measureBl808TxcalCandidate(param: Bl808TxcalParam; value: int32;
-                                first = false): uint32 =
-  writeBl808TxcalParam(param, value)
+proc sampleBl808TxcalSearch(parameter: uint32; value: int32;
+                            frequency: uint32; first: bool): uint32 =
+  writeBl808TxcalParam(Bl808TxcalParam(parameter), value)
   waitBl808RfCalUs(10'u32)
   if first:
-    # Demo rf_pri_txcal_search_core+0x56..0x66 and the caller's a3 values.
-    let frequency = if param <= bl808TxcalIqQ: 0x3D'u32 else: 0x7A'u32
     updateReg32(addr rfRegs().measureCtrl618, 0xFFF00000'u32, frequency shl 10)
   sampleRfTxcalPower(0'u32).power
 
 proc searchBl808TxcalParam(param: Bl808TxcalParam; center, delta: int32): int32 =
-  ## The row coordinator writes the returned winner; the last sample may differ.
-  let (minimum, maximum) = case param
-    of bl808TxcalIqI, bl808TxcalIqQ: (0'i32, 63'i32)
-    of bl808TxcalOffsetI: (0'i32, 2047'i32)
-    of bl808TxcalOffsetQ: (-512'i32, 511'i32)
-  result = center
-  var bestPower = measureBl808TxcalCandidate(param, center, true)
-  var step = delta
-  while true:
-    let left = max(minimum, result - step)
-    let right = min(maximum, result + step)
-    step = ashr(step, 1)
-    let leftPower = measureBl808TxcalCandidate(param, left)
-    if leftPower < bestPower:
-      result = left
-      bestPower = leftPower
-    else:
-      let rightPower = measureBl808TxcalCandidate(param, right)
-      if rightPower < bestPower:
-        result = right
-        bestPower = rightPower
-    if step == 0:
-      return
+  # Demo rf_pri_txcal_search_core+0x56..0x66 and the caller's a3 values.
+  let frequency = if param <= bl808TxcalIqQ: 0x3D'u32 else: 0x7A'u32
+  searchTxcalParam(sampleBl808TxcalSearch, param.uint32, center, delta, frequency).value
 
 const Bl808TxcalRecordCount = 8
 
@@ -121,14 +100,14 @@ type
 
 proc prepareBl808TxcalRows() =
   # rf_pri_txcal+0x3c2..0x44e switches from mixer averaging to the I/Q tone.
-  let rf = rfRegs()
-  updateReg32(addr rf.calSingenCtrl20c, 0xFC00FFFF'u32, 0x003D0000'u32)
-  updateReg32(addr rf.calSingenAmpLo214, 0x003FFFFF'u32, 0'u32)
-  updateReg32(addr rf.calSingenAmpHi218, 0x003FFFFF'u32, 0xC0000000'u32)
-  updateReg32(addr rf.txcalGain64, 0x0FC3FFFF'u32, 0x90300000'u32)
-  updateReg32(addr rf.txcalBias58, 0xFFF8FFFF'u32, 0x00040000'u32)
-  updateReg32(addr rf.rccalTone48, 0xCE0FFFFF'u32, 0x00770000'u32)
-  updateReg32(addr rf.calPathConfig8c, 0xFFFFFFCF'u32, 0x00000010'u32)
+  applyRfRegisterProgram([
+    rfRmwStep(calSingenCtrl20c, 0xFC00FFFF'u32, 0x003D0000'u32),
+    rfRmwStep(calSingenAmpLo214, 0x003FFFFF'u32, 0'u32),
+    rfRmwStep(calSingenAmpHi218, 0x003FFFFF'u32, 0xC0000000'u32),
+    rfRmwStep(txcalGain64, 0x0FC3FFFF'u32, 0x90300000'u32),
+    rfRmwStep(txcalBias58, 0xFFF8FFFF'u32, 0x00040000'u32),
+    rfRmwStep(rccalTone48, 0xCE0FFFFF'u32, 0x00770000'u32),
+    rfRmwStep(calPathConfig8c, 0xFFFFFFCF'u32, 0x00000010'u32)])
 
 proc prepareBl808TxcalRow(slot: Bl808TxcalSlot; mixerGain, toneGain: int16) =
   # rf_pri_txcal+0x486..0x50c. Only the tone route (txcal_para[][4])
@@ -147,17 +126,13 @@ proc searchBl808TxcalRow(): Bl808TxcalResult =
   # rf_pri_txcal+0x514..0x700: prime, then program each winner before the
   # next search. The final sample from a search is not necessarily its winner.
   discard sampleRfTxcalAverage()
-  template refine(param: Bl808TxcalParam; center, step: int32) =
-    result[param] = searchBl808TxcalParam(param, center, step)
-    writeBl808TxcalParam(param, result[param])
-  refine(bl808TxcalIqI, 0x20, 0x10)
-  refine(bl808TxcalIqQ, 0x20, 0x10)
-  refine(bl808TxcalIqI, result[bl808TxcalIqI], 0x08)
-  refine(bl808TxcalIqQ, result[bl808TxcalIqQ], 0x08)
-  refine(bl808TxcalOffsetI, 0x400, 0x80)
-  refine(bl808TxcalOffsetQ, 0, 0x40)
-  refine(bl808TxcalOffsetI, result[bl808TxcalOffsetI], 0x40)
-  refine(bl808TxcalOffsetQ, result[bl808TxcalOffsetQ], 0x20)
+  for param in Bl808TxcalParam:
+    result[param] = TxcalRowCenters[param.int]
+  for (parameter, delta) in TxcalRowPasses:
+    let param = Bl808TxcalParam(parameter)
+    let winner = searchBl808TxcalParam(param, result[param], delta.int32)
+    writeBl808TxcalParam(param, winner)
+    result[param] = winner
 
 proc bl808TxcalRecord(slot: Bl808TxcalSlot): ptr UncheckedArray[uint32] {.inline.} =
   let words = cast[ptr UncheckedArray[uint32]](rfCalibDataGlobal)
@@ -229,7 +204,7 @@ proc runBl808Txcal() =
   let saved = beginBl808Txcal()
   prepareBl808TxcalRows()
   for slot in low(Bl808TxcalSlot) .. high(Bl808TxcalSlot):
-    let gain = bl808TxGainRow(slot.int)
-    prepareBl808TxcalRow(slot, gain[0], gain[3])
+    let gain = Bl808TxcalGains[slot.int]
+    prepareBl808TxcalRow(slot, gain.mixer, gain.tone)
     storeBl808TxcalRecord(slot, searchBl808TxcalRow())
   finishBl808Txcal(saved)

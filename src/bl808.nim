@@ -60,8 +60,13 @@ import bl808/psram;   export psram
 # Connectivity
 import bl808/usb;     export usb
 import bl808/emac;    export emac
-import bl808/wifi;    export wifi
-import bl808/ble;     export ble
+when not defined(bl808m0) or defined(bl808WifiNimFw):
+  # Importing the full HAL must not require Wi-Fi firmware in unrelated M0
+  # programs. M0 users of the Wi-Fi API enable its native implementation.
+  import bl808/wifi;  export wifi
+when defined(bl808m0) and defined(bl808BleNimSchProg):
+  # The controller is an M0 service and requires its native scheduler.
+  import bl808/ble;   export ble
 
 # Security
 import bl808/sec;     export sec
@@ -78,9 +83,11 @@ import bl808/h264;    export h264
 import bl808/npu;     export npu
 import bl808/lz4;     export lz4
 
-# Radio blobs (reimplemented from objdump disassembly)
-import bl808/blecontroller; export blecontroller
-import bl808/wifi_fw;       export wifi_fw
+# Native radio firmware; explicit module imports also remain available.
+when defined(bl808m0) and defined(bl808BleNimSchProg):
+  import bl808/blecontroller; export blecontroller
+when defined(bl808m0) and defined(bl808WifiNimFw):
+  import bl808/wifi_fw;     export wifi_fw
 
 # Startup (must be last — references irq)
 import bl808/startup; export startup

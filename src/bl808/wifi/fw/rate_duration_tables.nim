@@ -15,3 +15,16 @@ const
     147750, 133025, 71250, 64175, 33000, 29750, 16500, 14900,
     123250, 110975, 59500, 53600, 27500, 24800, 13750, 12425,
     111000, 99950, 53500, 48200, 24750, 22325, 12500, 11300]
+
+func scaleDurationTable[N: static[int]](durations: array[N, uint32];
+                                        quantum: uint32): array[N, uint16] =
+  for i, duration in durations:
+    doAssert duration mod quantum == 0 and duration div quantum <= high(uint16).uint32
+    result[i] = (duration div quantum).uint16
+
+const
+  LegacyDurationQuantum = 1000'u32
+  HtDurationQuantum = 25'u32
+  RcDurationCckScaled = scaleDurationTable(RcDurationCck, LegacyDurationQuantum)
+  RcDurationNonHtScaled = scaleDurationTable(RcDurationNonHt, LegacyDurationQuantum)
+  RcDurationHtAmpduScaled = scaleDurationTable(RcDurationHtAmpdu, HtDurationQuantum)

@@ -39,6 +39,7 @@ def main() -> int:
                 *(f"-I{path}" for path in includes), dead_strip, "-o", binary,
                 str(ROOT / "tools/wifi_wpa_key_completion_oracle.c"),
                 str(ROOT / "src/bl808/wifi_supplicant_wpa_overlay.c"),
+                str(SUPPLICANT / "src/bl_supplicant/bl_hostap.c"),
                 str(SUPPLICANT / "src/bl_supplicant/bl_wpa_main.c"),
                 str(SUPPLICANT / "src/bl_supplicant/bl_wpas_glue.c"),
                 str(SUPPLICANT / "src/utils/common.c"),

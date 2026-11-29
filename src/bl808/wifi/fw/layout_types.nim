@@ -55,6 +55,13 @@ const
   RCS_SAMPLE_IDX     = 198   # u16: fixed_rate_cfg, 0xFFFF=automatic (0xC6)
 
 # Linked list node
+# These views use aligned firmware tables, DMA descriptors or message payloads.
+# Keep the packed layout in host fixtures, where pointer width and alignment differ.
+when defined(bl808m0):
+  {.pragma: wifiWordLayout.}
+else:
+  {.pragma: wifiWordLayout, packed.}
+
 type
   BlOpsFuncs {.importc: "bl_ops_funcs_t", header: "bl_os_adapter.h".} = object
 
@@ -112,8 +119,7 @@ type
     captured: bool
 
   MmTimIdentityNode = object
-    next: ptr MmTimIdentityNode
-    message: pointer
+    link: KeMsgIdentity
     vifEpoch, stationEpoch: uint32
     aid: uint16
     vif, station, setFlag: uint8
@@ -152,13 +158,13 @@ type
     otherPending*: uint8
     staPending*: uint8
 
-  TxControlAcView {.packed.} = object
+  TxControlAcView {.wifiWordLayout.} = object
     current*: pointer
     pending*: CoList
     packetCount*: uint16
     busyFlag*: uint16
 
-  TxControlEnvView {.packed.} = object
+  TxControlEnvView {.wifiWordLayout.} = object
     ac*: array[5, TxControlAcView]
     packetCounter*: uint32
     seqCounter*: uint16
@@ -166,7 +172,7 @@ type
     resetInProgress*: uint8
     resetTailPadding*: array[3, uint8]
 
-  TxCfmEnvView {.packed.} = object
+  TxCfmEnvView {.wifiWordLayout.} = object
     lists*: array[5, CoList]
 
   MachwTxQueueRegsView {.packed.} = object
@@ -222,14 +228,14 @@ type
     mirrorToClearPadding*: array[0x20, uint8]
     clear*: uint32
 
-  RcRateEntryView {.packed.} = object
+  RcRateEntryView {.wifiWordLayout.} = object
     rateEntryBaseToAttemptCountersPadding*: array[4, uint8]
     attempts*: uint16
     successes*: uint16
     probEwma*: uint16
     rateConfig*: uint16
 
-  RcRateStatsView {.packed.} = object
+  RcRateStatsView {.wifiWordLayout.} = object
     attempts*: uint16
     successes*: uint16
     probability*: uint16
@@ -239,12 +245,12 @@ type
     retryCount*: uint8
     rateAllowed*: uint8
 
-  RcRetryStepView {.packed.} = object
+  RcRetryStepView {.wifiWordLayout.} = object
     throughput*: uint32
     rateIdx*: uint16
     retryStepTailPadding*: array[2, uint8]
 
-  RcAmpduStatsView {.packed.} = object
+  RcAmpduStatsView {.wifiWordLayout.} = object
     ampduLength*: uint16
     ampduPackets*: uint16
     averageLengthQ16*: uint32
@@ -256,7 +262,10 @@ type
     info*: uint8
     softwareRetryStep*: uint8
 
-  RcRateCapabilitiesView {.packed.} = object
+  RcRateCapabilitiesView {.wifiWordLayout.} = object
+    # Stats start on a word boundary. The overlay starts one byte before
+    # formatMod so all of its uint16 fields can use aligned loads.
+    precedingStatusByte: uint8
     formatMod*: uint8
     mcsBitmaps*: array[4, uint8]
     legacyRateMap*: uint16
@@ -273,11 +282,11 @@ type
     currentAmsduLength*: uint16
     fixedRate*: uint16
 
-  RcRetrySlotView {.packed.} = object
+  RcRetrySlotView {.wifiWordLayout.} = object
     rateIdx*: uint16
     retrySlotTailPadding*: array[6, uint8]
 
-  RcStatsCounterView {.packed.} = object
+  RcStatsCounterView {.wifiWordLayout.} = object
     rateTableToRetrySlotsPadding*: array[128, uint8]
     retrySlots*: array[4, RcRetrySlotView]
     sampleCandidate*: uint16
@@ -298,12 +307,12 @@ type
     currentAmsduLen*: uint16
     fixedRate*: uint16
 
-  TxFrameEnvView {.packed.} = object
+  TxFrameEnvView {.wifiWordLayout.} = object
     freeList*: CoList
     usedList*: CoList
     postponedCount*: uint32
 
-  MeEnvView {.packed.} = object
+  MeEnvView {.wifiWordLayout.} = object
     activeMask*: uint32
     psDisableMask*: uint32
     htCaps*: array[32, uint8]
@@ -317,23 +326,23 @@ type
     psOn*: uint8
     htCapabilityTailPadding*: array[2, uint8]
 
-  MeChannelConfigEntry {.packed.} = object
+  MeChannelConfigEntry {.wifiWordLayout.} = object
     freq*: uint16
     band*: uint8
     flags*: uint8
     txPower*: int8
     txPowerTailPadding*: uint8
 
-  MeChannelConfigView {.packed.} = object
+  MeChannelConfigView {.wifiWordLayout.} = object
     entries*: array[14, MeChannelConfigEntry]
     count*: uint8
     countTailPadding*: uint8
 
-  MeBeaconSequenceOverlay {.packed.} = object
+  MeBeaconSequenceOverlay {.wifiWordLayout.} = object
     meEnvBaseToSeqCounterPadding*: array[84, uint8]
     seqCounter*: uint16
 
-  MmEnvView {.packed.} = object
+  MmEnvView {.wifiWordLayout.} = object
     rxFilterBase*: uint32
     rxFilterExtra*: uint32
     edcaBkDur*: uint16
@@ -365,7 +374,7 @@ type
     idlePeriod*: uint16
     idleOptions*: uint8
 
-  MmBcnEnvView {.packed.} = object
+  MmBcnEnvView {.wifiWordLayout.} = object
     templatePtr*: pointer
     pendingCount*: uint32
     transmitRequested*: uint8
@@ -383,14 +392,14 @@ type
     vifIdxFrameDataPadding*: array[2, uint8]
     frameData*: UncheckedArray[uint8]
 
-  BeaconEndDescView {.packed.} = object
+  BeaconEndDescView {.wifiWordLayout.} = object
     magic*: uint32
     next*: uint32
     payloadStart*: uint32
     payloadEnd*: uint32
     status*: uint32
 
-  TimDescView {.packed.} = object
+  TimDescView {.wifiWordLayout.} = object
     magic*: uint32
     next*: pointer
     payloadStart*: pointer
@@ -401,7 +410,7 @@ type
     bitmapStart*: pointer
     bitmapEnd*: pointer
 
-  VifMgmtEnvView {.packed.} = object
+  VifMgmtEnvView {.wifiWordLayout.} = object
     freeList*: CoList
     activeList*: CoList
     staCount*: uint8
@@ -427,7 +436,7 @@ type
     opsBaseToEapolRxPadding*: array[44, uint8]
     eapolRx*: pointer
 
-  PsEnvView {.packed.} = object
+  PsEnvView {.wifiWordLayout.} = object
     enabled*: uint8
     mode*: uint8
     modeStatusPadding*: array[2, uint8]
@@ -462,7 +471,7 @@ type
     preStateTailPadding*: array[3, uint8]
     dozeInProgress*: uint32
 
-  SmEnvView {.packed.} = object
+  SmEnvView {.wifiWordLayout.} = object
     connectInfo*: pointer
     connectIndMsg*: pointer
     pendingBssParams*: CoList
@@ -488,7 +497,7 @@ type
     vendorIeLen*: uint16
     vendorIeLenTailPadding*: array[2, uint8]
 
-  ApmEnvView {.packed.} = object
+  ApmEnvView {.wifiWordLayout.} = object
     connectInfo*: pointer
     pendingBssParams*: CoList
     pendingBssParamsToBeaconPadding*: array[4, uint8]
@@ -547,7 +556,7 @@ type
     credentialsToChannelTypePadding*: array[289, uint8]
     chanType*: uint8
 
-  ApmStartInfoView {.packed.} = object
+  ApmStartInfoView {.wifiWordLayout.} = object
     staRateSeed*: array[13, uint8]
     staRateSeedToBeaconTemplatePadding*: array[19, uint8]
     beaconTemplate*: pointer
@@ -560,14 +569,14 @@ type
     timLength*: uint8
     vifIdx*: uint8
 
-  ApmStartChannelView {.packed.} = object
+  ApmStartChannelView {.wifiWordLayout.} = object
     freq*: uint16
     band*: uint8
     flags*: uint8
     txPower*: int8
     channelTailPadding*: uint8
 
-  ApmStartReqView {.packed.} = object
+  ApmStartReqView {.wifiWordLayout.} = object
     staRateSeed*: array[13, uint8]
     staRateSeedToChannelPadding*: uint8
     channel*: ApmStartChannelView
@@ -597,7 +606,7 @@ type
     extraIes*: array[64, uint8]
     requestTailPadding*: array[3, uint8]
 
-  MmBcnChangeReqPayload {.packed.} = object
+  MmBcnChangeReqPayload {.wifiWordLayout.} = object
     beaconTemplate*: pointer
     beaconLength*: uint16
     timOffset*: uint16
@@ -628,7 +637,7 @@ type
     bodyPrefix*: array[7, uint8]
 
   # ME_STA_ADD_REQ retained until the association response is acknowledged.
-  ApmAssocStaAddIndPayload {.packed.} = object
+  ApmAssocStaAddIndPayload {.wifiWordLayout.} = object
     macAddr*: array[6, uint8]
     rateCount*: uint8
     rateBytes*: array[12, uint8]
@@ -657,13 +666,13 @@ type
     txBfCap*: uint32
     aselCap*: uint8
 
-  MmTimerView {.packed.} = object
+  MmTimerView {.wifiWordLayout.} = object
     link*: CoListHdr
     callback*: pointer
     env*: uint32
     expiry*: uint32
 
-  ChanCtxtDefView {.packed.} = object
+  ChanCtxtDefView {.wifiWordLayout.} = object
     band*: uint8
     chanType*: uint8
     primFreq*: uint16
@@ -672,7 +681,7 @@ type
     txPower*: uint8
     phyEnvFlags*: uint8
 
-  ChanCtxtView {.packed.} = object
+  ChanCtxtView {.wifiWordLayout.} = object
     link*: CoListHdr
     channel*: ChanCtxtDefView
     invalidMarker*: uint8
@@ -686,7 +695,7 @@ type
     altIdx*: uint8
     altIdxTailPadding*: array[2, uint8]
 
-  ChanScanPoolOverlay {.packed.} = object
+  ChanScanPoolOverlay {.wifiWordLayout.} = object
     channel*: ChanCtxtDefView
     vifIdx*: uint8
     vifIdxToDurationPadding*: array[3, uint8]
@@ -697,7 +706,7 @@ type
     slotToRequestVifPadding*: uint8
     requestVifIdx*: uint8
 
-  ChanRocOverlay {.packed.} = object
+  ChanRocOverlay {.wifiWordLayout.} = object
     channel*: ChanCtxtDefView
     vifIdx*: uint8
     vifIdxToDurationPadding*: array[3, uint8]
@@ -708,7 +717,7 @@ type
     slotToBandPadding*: uint8
     requestVifIdx*: uint8
 
-  ChanTbttNodeView {.packed.} = object
+  ChanTbttNodeView {.wifiWordLayout.} = object
     link*: CoListHdr
     targetTime*: uint32
     vifIdx*: uint8
@@ -716,7 +725,7 @@ type
     state*: uint8
     stateTailPadding*: uint8
 
-  VifChannelView {.packed.} = object
+  VifChannelView {.wifiWordLayout.} = object
     next*: pointer
     flags*: uint32
     edcaRegs*: array[4, uint32]
@@ -799,7 +808,7 @@ type
     wmmFlagsToEdcaParamsPadding*: array[2, uint8]
     edcaParams*: array[128, uint8]
 
-  VifSecurityOverlay {.packed.} = object
+  VifSecurityOverlay {.wifiWordLayout.} = object
     connected*: uint8
     connectedToRsnIePadding*: array[3, uint8]
     rsnIePtr*: uint32
@@ -820,7 +829,7 @@ type
     group*: uint8
     management*: uint8
 
-  VifHtCapabilitiesOverlay {.packed.} = object
+  VifHtCapabilitiesOverlay {.wifiWordLayout.} = object
     capInfo*: uint16
     ampduParams*: uint8
     mcsSet*: array[16, uint8]
@@ -830,13 +839,13 @@ type
     txBfCaps*: uint32
     aselCap*: uint8
 
-  VifBssStatusOverlay {.packed.} = object
+  VifBssStatusOverlay {.wifiWordLayout.} = object
     protectionFlags*: uint16
     bandwidth*: uint8
     phyBandwidth*: uint8
     powerConstraint*: uint8
 
-  VifApConfigOverlay {.packed.} = object
+  VifApConfigOverlay {.wifiWordLayout.} = object
     edcaParams*: array[17, uint8]
     noiseFloor1*: int8
     noiseFloor2*: int8
@@ -853,14 +862,14 @@ type
     privacyFlag*: uint8
     ssidData*: UncheckedArray[uint8]
 
-  KeyReplayCounterView {.packed.} = object
+  KeyReplayCounterView {.wifiWordLayout.} = object
     pnLow*: uint32
     pnHigh*: uint32
     bitmap*: array[2, uint32]
 
   ReplayCounterStateView = KeyReplayCounterView
 
-  VifKeySlotView {.packed.} = object
+  VifKeySlotView {.wifiWordLayout.} = object
     replayCounters*: array[8, KeyReplayCounterView]
     pnLow*: uint32
     pnHigh*: uint32
@@ -876,7 +885,7 @@ type
     lo*: uint32
     hi*: uint32
 
-  VifKeyPointersView {.packed.} = object
+  VifKeyPointersView {.wifiWordLayout.} = object
     defaultKeyPtr*: uint32
     groupKeyPtr*: uint32
     flags*: uint32
@@ -911,7 +920,7 @@ type
     length*: uint16
     payload*: UncheckedArray[uint8]
 
-  ApmTxDescPsView {.packed.} = object
+  ApmTxDescPsView {.wifiWordLayout.} = object
     descBaseToPbufPadding*: array[4, uint8]
     pbufAddr*: uint32
     pbufToEtherTypePadding*: array[24, uint8]
@@ -927,7 +936,7 @@ type
     pendingCountToLinkDescPadding*: array[38, uint8]
     linkDesc*: pointer
 
-  HostTxDescView {.packed.} = object
+  HostTxDescView {.wifiWordLayout.} = object
     link*: CoListHdr
     descriptorStatus*: uint32
     queueFirst*: pointer
@@ -974,8 +983,11 @@ type
     usedFlag*: uint8
     postponeFlag*: uint8
     retryFlag*: uint8
+    when defined(bl808m0):
+      # The M0 descriptor includes byte 219 of the 220-byte slot.
+      descTailPadding: uint8
 
-  HostTxHwDescView {.packed.} = object
+  HostTxHwDescView {.wifiWordLayout.} = object
     txConfirmDescPtr*: uint32
     magic*: uint32
     secondaryTxHwDescPtr*: uint32
@@ -994,18 +1006,18 @@ type
     controlFlags*: uint32
     confirmStatus*: uint32
 
-  TxDumpHwDescView {.packed.} = object
+  TxDumpHwDescView {.wifiWordLayout.} = object
     hardware*: HostTxHwDescView
     mediumTimeUsed*: uint32
 
-  HostTxThdEntryView {.packed.} = object
+  HostTxThdEntryView {.wifiWordLayout.} = object
     magic*: uint32
     next*: pointer
     payloadStart*: uint32
     payloadEnd*: uint32
     flags*: uint32
 
-  HostTxThdConfirmView {.packed.} = object
+  HostTxThdConfirmView {.wifiWordLayout.} = object
     magic*: uint32
     next*: pointer
     payloadStart*: uint32
@@ -1029,7 +1041,7 @@ type
     dataEnd*: uint32
     control*: uint32
 
-  HostTxMicScratchView {.packed.} = object
+  HostTxMicScratchView {.wifiWordLayout.} = object
     magic*: uint32
     initialLeftWord*: uint32
     micInputCursor*: pointer
@@ -1047,7 +1059,7 @@ type
     getHandler*: pointer
     notifyHandler*: pointer
 
-  HostTxLinkDescView {.packed.} = object
+  HostTxLinkDescView {.wifiWordLayout.} = object
     linkDescBaseToHeaderLenPadding*: uint32
     headerLen*: uint32
     headerLenToHeaderThdPadding*: array[64, uint8]
@@ -1060,7 +1072,7 @@ type
     micScratch*: HostTxMicScratchView
     macHeader*: UncheckedArray[uint8]
 
-  HostTxInternalLinkNodeView {.packed.} = object
+  HostTxInternalLinkNodeView {.wifiWordLayout.} = object
     internalLinkBaseToHeaderLenPadding*: uint32
     headerLen*: uint32
     headerLenToQueueLinksPadding*: array[8, uint8]
@@ -1076,7 +1088,7 @@ type
     micScratch*: HostTxMicScratchView
     macHeader*: UncheckedArray[uint8]
 
-  HostTxBufferedLinkView {.packed.} = object
+  HostTxBufferedLinkView {.wifiWordLayout.} = object
     bufferedLinkBaseToHeaderLenPadding*: uint32
     headerLen*: uint32
     padLen*: uint32
@@ -1095,11 +1107,11 @@ type
     micScratch*: HostTxMicScratchView
     macHeader*: UncheckedArray[uint8]
 
-  HostTxAuxWordsView {.packed.} = object
+  HostTxAuxWordsView {.wifiWordLayout.} = object
     rateConfig*: uint32
     navValue*: uint32
 
-  HostTxRateTemplateView {.packed.} = object
+  HostTxRateTemplateView {.wifiWordLayout.} = object
     magic*: uint32
     ntxConfig*: uint32
     bwMask*: uint32
@@ -1114,7 +1126,7 @@ type
     retryTxPowerControl1*: uint32
     retryTxPowerControl2*: uint32
 
-  TxBufferControlView {.packed.} = object
+  TxBufferControlView {.wifiWordLayout.} = object
     magic*: uint32
     ntxConfig*: uint32
     bwMask*: uint32
@@ -1131,9 +1143,10 @@ type
     ackPolicyControl*: uint32
     retryLimitControl*: uint32
 
-  TxlFrameDescSlotView {.packed.} = object
+  TxlFrameDescSlotView {.wifiWordLayout.} = object
     desc*: HostTxDescView
-    descTailPadding*: uint8
+    when not defined(bl808m0):
+      descTailPadding*: uint8
 
   TxlFrameLinkSlotView {.packed.} = object
     linkDescriptorBytes*: array[860, uint8]
@@ -1145,14 +1158,14 @@ type
   TxlFrameHwCfmSlotView {.packed.} = object
     confirmWords*: array[5, uint32]
 
-  TxlFramePayloadSlotView {.packed.} = object
+  TxlFramePayloadSlotView {.wifiWordLayout.} = object
     desc*: TxBufferControlView
 
-  TxlBackupQueueView {.packed.} = object
+  TxlBackupQueueView {.wifiWordLayout.} = object
     first*: pointer
     last*: pointer
 
-  TxlBufferEnvView {.packed.} = object
+  TxlBufferEnvView {.wifiWordLayout.} = object
     bufferEnvBaseToBackupQueuesPadding*: array[180, uint8]
     backupQueues*: array[5, TxlBackupQueueView]
 
@@ -1231,7 +1244,7 @@ type
     secLen*: uint8
     snapLen*: uint8
 
-  TxPolicyView {.packed.} = object
+  TxPolicyView {.wifiWordLayout.} = object
     status*: uint32
     bufferAddr*: uint32
     bufferMask*: uint32
@@ -1249,7 +1262,7 @@ type
     nBytes*: uint8
     nBytesTailPadding*: array[3, uint8]
 
-  StaInfoView {.packed.} = object
+  StaInfoView {.wifiWordLayout.} = object
     link*: CoListHdr
     macAddr*: array[6, uint8]
     macAddrToAssocInfoPadding*: array[2, uint8]
@@ -1343,7 +1356,7 @@ type
     assocInfoWord1*: uint32
     paramFlag*: uint8
 
-  ChanEnvView {.packed.} = object
+  ChanEnvView {.wifiWordLayout.} = object
     freeList*: CoList
     activeList*: CoList
     tbttSwitchList*: CoList
@@ -1380,7 +1393,7 @@ type
     surveySnapshotPadding*: uint8
     deferredMsg*: pointer
 
-  RxuCntrlEnvView {.packed.} = object
+  RxuCntrlEnvView {.wifiWordLayout.} = object
     frameCtrl*: uint16
     seqCtrl*: uint16
     seqNum*: uint16
@@ -1429,7 +1442,7 @@ type
     tsc4*: uint8
     tsc5*: uint8
 
-  RxlCntrlEnvView {.packed.} = object
+  RxlCntrlEnvView {.wifiWordLayout.} = object
     queue*: CoList
     submittedHead*: pointer
     submittedTail*: pointer
@@ -1438,11 +1451,11 @@ type
     processingFlag*: uint8
     processingFlagTailPadding*: array[3, uint8]
 
-  RxHwDescEnvView {.packed.} = object
+  RxHwDescEnvView {.wifiWordLayout.} = object
     pdTail*: pointer
     pdCurrent*: pointer
 
-  RxHeaderHwDescView {.packed.} = object
+  RxHeaderHwDescView {.wifiWordLayout.} = object
     magic*: uint32
     next*: pointer
     bufferAddr*: uint32
@@ -1484,7 +1497,7 @@ type
     status*: uint32
     tailPadding*: array[32, uint8]
 
-  RxSwTableDescView {.packed.} = object
+  RxSwTableDescView {.wifiWordLayout.} = object
     tableEntryPadding*: uint32
     firstHeaderDesc*: pointer
     tableEntryTailPadding*: array[16, uint8]
@@ -1498,20 +1511,16 @@ type
   RxStationIdentity = object
     epoch: uint32
     vifEpochs: array[MAX_VIFS, uint32]
-    keyRevision: uint64
     station, vif: uint8
     captured, associated: bool
-    channelCaptured: bool
     when defined(bl808WifiDiagPeerRxAdmission):
       mgmtProtection: RxMgtProtection
-    channelGeneration: uint32
 
   RxMgtIdentityNode = object
-    next: ptr RxMgtIdentityNode
-    message: pointer
+    link: KeMsgIdentity
     identity: RxStationIdentity
 
-  RxSwDescView {.packed.} = object
+  RxSwDescView {.wifiWordLayout.} = object
     softwareDescPadding*: uint32
     firstDmaDesc*: pointer
     bufferChain*: pointer
@@ -1553,7 +1562,7 @@ type
     index, station: uint8
     captured: bool
 
-  RxPayloadHwDescView {.packed.} = object
+  RxPayloadHwDescView {.wifiWordLayout.} = object
     magic*: uint32
     next*: pointer
     bufferAddr*: uint32
@@ -1567,16 +1576,16 @@ type
   RxPayloadBufferView {.packed.} = object
     payloadBytes*: array[1736, uint8]
 
-  RxFrameBufferRefView {.packed.} = object
+  RxFrameBufferRefView {.wifiWordLayout.} = object
     frameRefPadding*: array[24, uint8]
     frameData*: pointer
 
-  RxFrameBufferChainView {.packed.} = object
+  RxFrameBufferChainView {.wifiWordLayout.} = object
     chainHeadPadding*: uint32
     next*: pointer
     frameData*: pointer
 
-  RxDmaProgressDescView {.packed.} = object
+  RxDmaProgressDescView {.wifiWordLayout.} = object
     progressDescPadding*: uint32
     next*: pointer
     progressStatusPadding*: array[8, uint8]
@@ -1599,7 +1608,7 @@ type
     sa*: array[6, uint8]
     ethertype*: uint16
 
-  RxuMgtIndMsgView {.packed.} = object
+  RxuMgtIndMsgView {.wifiWordLayout.} = object
     frameLen*: uint16
     frameCtrl*: uint16
     freq*: uint16
@@ -1622,7 +1631,7 @@ type
     frameLenFieldAddrs*: array[4, uint32]
     lengths*: array[4, uint16]
 
-  RxlSubmittedDescView {.packed.} = object
+  RxlSubmittedDescView {.wifiWordLayout.} = object
     submittedDescBasePadding*: uint32
     next*: pointer
     bufferChain*: pointer
@@ -1630,7 +1639,7 @@ type
     swDescToStatusPadding*: array[48, uint8]
     status*: uint32
 
-  BeaconRxDescView {.packed.} = object
+  BeaconRxDescView {.wifiWordLayout.} = object
     rxDescBaseToPayloadDescPadding*: array[8, uint8]
     payloadDesc*: pointer
     payloadDescToFrameLenPadding*: array[16, uint8]
@@ -1641,7 +1650,7 @@ type
     timestampRssiPadding*: array[11, uint8]
     rssi*: int8
 
-  BeaconPayloadDescView {.packed.} = object
+  BeaconPayloadDescView {.wifiWordLayout.} = object
     payloadDescBaseToFrameDataPadding*: array[8, uint8]
     frameData*: pointer
 
@@ -1702,7 +1711,7 @@ type
     header*: KeMsgHdr
     payload*: UncheckedArray[uint8]
 
-  MmVersionCfmPayload {.packed.} = object
+  MmVersionCfmPayload {.wifiWordLayout.} = object
     fwVersion*: uint32
     hwVersion0*: uint32
     hwVersion1*: uint32
@@ -1710,7 +1719,7 @@ type
     phyVersion1*: uint32
     features*: uint32
 
-  MmStartReqPayload {.packed.} = object
+  MmStartReqPayload {.wifiWordLayout.} = object
     phyConfig*: array[16, uint32]
     uapsdTimeoutMs*: uint32
     lpClockAccuracy*: uint16
@@ -1761,18 +1770,18 @@ type
     bssid*: array[6, uint8]
     vifIdx*: uint8
 
-  MmSetBeaconIntReqPayload {.packed.} = object
+  MmSetBeaconIntReqPayload {.wifiWordLayout.} = object
     interval*: uint16
     vifIdx*: uint8
     vifIdxTailPadding*: uint8
 
-  MmSetBasicRatesReqPayload {.packed.} = object
+  MmSetBasicRatesReqPayload {.wifiWordLayout.} = object
     rateBitfield*: uint32
     vifIdx*: uint8
     band*: uint8
     bandTailPadding*: array[2, uint8]
 
-  MmSetEdcaReqPayload {.packed.} = object
+  MmSetEdcaReqPayload {.wifiWordLayout.} = object
     edcaParam*: uint32
     uapsdAc*: uint8
     acmFlag*: uint8
@@ -1784,7 +1793,7 @@ type
     state*: uint8
     vifIdx*: uint8
 
-  MmSetChannelReqPayload {.packed.} = object
+  MmSetChannelReqPayload {.wifiWordLayout.} = object
     band*: uint8
     chanType*: uint8
     prim20Freq*: uint16
@@ -1797,7 +1806,7 @@ type
     status*: uint8
     statusTailPadding*: uint8
 
-  BamEnvView {.packed.} = object
+  BamEnvView {.wifiWordLayout.} = object
     packetCount*: uint32
     lastActivityTime*: uint32
     ssn*: uint16
@@ -1983,7 +1992,7 @@ type
     status*: uint8
     ctxtIdx*: uint8
 
-  MmRemainOnChannelReqPayload {.packed.} = object
+  MmRemainOnChannelReqPayload {.wifiWordLayout.} = object
     opCode*: uint8
     vifIdx*: uint8
     vifIdxDurationPadding*: uint16
@@ -1991,12 +2000,12 @@ type
     channel*: ChanCtxtDefView
     channelTailPadding*: uint16
 
-  MmTimUpdatePayload {.packed.} = object
+  MmTimUpdatePayload {.wifiWordLayout.} = object
     aid*: uint16
     setFlag*: uint8
     vifIdx*: uint8
 
-  MmChanCtxtUpdatePayload {.packed.} = object
+  MmChanCtxtUpdatePayload {.wifiWordLayout.} = object
     ctxtIdx*: uint8
     ctxtIdxBandPadding*: uint8
     band*: uint8
@@ -2007,7 +2016,7 @@ type
     txPower*: uint8
     txPowerTailPadding*: uint8
 
-  ChanConnLessDelayReqPayload {.packed.} = object
+  ChanConnLessDelayReqPayload {.wifiWordLayout.} = object
     remainingCount*: uint8
     band*: uint8
     bandDurationPadding*: uint16
@@ -2038,7 +2047,7 @@ type
     htSuppPsOnPadding*: uint8
     psOn*: uint8
 
-  MeStaAddReqPayload {.packed.} = object
+  MeStaAddReqPayload {.wifiWordLayout.} = object
     macAddr*: array[6, uint8]
     supportedRates*: array[13, uint8]
     supportedRatesCapBlockPadding*: uint8
@@ -2197,7 +2206,7 @@ type
     request*: SmConnectAuthAssocReqPayload
     challenge*: array[128, uint8]
 
-  SmConnectIndPayload {.packed.} = object
+  SmConnectIndPayload {.wifiWordLayout.} = object
     statusCode*: uint16
     reasonCode*: uint16
     bssid*: array[6, uint8]
@@ -2225,7 +2234,7 @@ type
   MmMonitorReqPayload {.packed.} = object
     channel*: uint32
 
-  MmMonitorCfmPayload {.packed.} = object
+  MmMonitorCfmPayload {.wifiWordLayout.} = object
     status*: uint32
     channel*: uint32
     debugReserved*: uint32
@@ -2248,7 +2257,7 @@ type
     status*: uint8
     statusTailPadding*: array[3, uint8]
 
-  SmDisconnectIndPayload {.packed.} = object
+  SmDisconnectIndPayload {.wifiWordLayout.} = object
     status*: uint16
     reason*: uint16
     vifIdx*: uint8
@@ -2290,7 +2299,7 @@ type
     desc*: IpcEmbMsgDescView
     payload*: UncheckedArray[uint8]
 
-  IpcSharedMsgView {.packed.} = object
+  IpcSharedMsgView {.wifiWordLayout.} = object
     sharedMsgBaseToHeaderPadding*: array[4, uint8]
     id*: uint16
     dstId*: uint8
@@ -2300,7 +2309,7 @@ type
 
   IpcPayloadWordStreamView = UncheckedArray[uint32]
 
-  IpcSharedEnvView {.packed.} = object
+  IpcSharedEnvView {.wifiWordLayout.} = object
     sharedEnvBaseToHeaderPadding*: array[4, uint8]
     id*: uint16
     dstId*: uint8
@@ -2310,19 +2319,19 @@ type
     hostTxListCursor*: CoList
     hostTxCfmCursor*: CoList
 
-  IpcEmbEnvView {.packed.} = object
+  IpcEmbEnvView {.wifiWordLayout.} = object
     counter*: uint8
     counterToHostListPadding*: array[11, uint8]
     hostTxList*: ptr CoList
     hostTxCfmList*: ptr CoList
 
-  IpcHostTxWrapperView {.packed.} = object
+  IpcHostTxWrapperView {.wifiWordLayout.} = object
     link*: CoListHdr
     linkToActivePadding*: uint32
     active*: uint32
     txDesc*: HostTxDescView
 
-  IpcTxAcDescView {.packed.} = object
+  IpcTxAcDescView {.wifiWordLayout.} = object
     descriptor*: uint32
     descPtr*: uint32
     descPtrToSequencePadding*: array[4, uint8]
@@ -2330,10 +2339,10 @@ type
     busy*: uint8
     busyTailPadding*: uint8
 
-  IpcTxHwDescWordTableView {.packed.} = object
+  IpcTxHwDescWordTableView {.wifiWordLayout.} = object
     descriptorWords*: array[NUM_TX_QUEUES, uint32]
 
-  ScanChannelEntry {.packed.} = object
+  ScanChannelEntry {.wifiWordLayout.} = object
     prim20Freq*: uint16
     band*: uint8
     flags*: uint8
@@ -2459,8 +2468,31 @@ const
   ScanuStartReqPayloadSize = sizeof(ScanuStartReqPayload).uint32
 
 static:
+  when defined(bl808m0):
+    doAssert alignof(RxHeaderHwDescView) == 4
+    doAssert alignof(RxPayloadHwDescView) == 4
+    doAssert alignof(RxSwTableDescView) == 4
+    doAssert alignof(StaInfoView) == 4 and STA_ENTRY_SIZE mod 4 == 0
+    doAssert alignof(VifChannelView) == 4 and VIF_ENTRY_SIZE mod 4 == 0
+    doAssert offsetof(StaInfoView, keyArea) mod alignof(VifKeySlotView) == 0
+    doAssert offsetof(VifKeySlotTableOverlay, slots) mod alignof(VifKeySlotView) == 0
+    doAssert offsetof(VifRxProtectedKeyTableOverlay, slots) mod alignof(VifKeySlotView) == 0
+    doAssert 1488 mod alignof(VifKeyPointersView) == 0
+
   doAssert KeMsgHdrSize == 12'u
   doAssert offsetof(KeMsgEnvelope, header) == 0
+  when defined(bl808m0):
+    doAssert alignof(KeMsgHdr) >= alignof(MmBcnChangeReqPayload)
+    doAssert KeMsgHdrSize mod alignof(MmBcnChangeReqPayload).uint == 0
+    doAssert alignof(KeMsgHdr) >= alignof(MmTimUpdatePayload)
+    doAssert KeMsgHdrSize mod alignof(MmTimUpdatePayload).uint == 0
+  when defined(bl808m0):
+    doAssert alignof(KeMsgHdr) == 4 and KeMsgHdrSize mod 4 == 0
+    doAssert offsetof(MmChanCtxtUpdatePayload, band) mod alignof(ChanCtxtDefView) == 0
+    doAssert offsetof(MmRemainOnChannelReqPayload, channel) mod alignof(ChanCtxtDefView) == 0
+    doAssert offsetof(ConnectInfoView, channelHint) mod alignof(ScanChannelEntry) == 0
+    doAssert alignof(MeChannelConfigEntry) >= alignof(ScanChannelEntry)
+    doAssert sizeof(ScanChannelEntry) mod alignof(ScanChannelEntry) == 0
   doAssert offsetof(KeMsgEnvelope, payload) == int(KeMsgHdrSize)
   doAssert offsetof(NotifierNodeView, callback) == 0
   doAssert offsetof(NotifierNodeView, next) == 4
@@ -2858,6 +2890,9 @@ static:
   doAssert offsetof(IpcHostTxWrapperView, linkToActivePadding) == 4
   doAssert offsetof(IpcHostTxWrapperView, active) == 8
   doAssert offsetof(IpcHostTxWrapperView, txDesc) == 12
+  when defined(bl808m0):
+    doAssert alignof(IpcHostTxWrapperView) == 4
+    doAssert sizeof(IpcHostTxWrapperView) == 232
   doAssert sizeof(IpcTxAcDescView) == 16
   doAssert IPC_TX_AC_DESC_STRIDE == sizeof(IpcTxAcDescView).uint32
   doAssert offsetof(IpcTxAcDescView, descriptor) == 0
@@ -2972,21 +3007,28 @@ static:
   doAssert offsetof(RcTrialControlView, status) == 2
   doAssert offsetof(RcTrialControlView, info) == 3
   doAssert offsetof(RcTrialControlView, softwareRetryStep) == 4
-  doAssert sizeof(RcRateCapabilitiesView) == 23
-  doAssert offsetof(RcRateCapabilitiesView, mcsBitmaps) == 1
-  doAssert offsetof(RcRateCapabilitiesView, legacyRateMap) == 5
-  doAssert offsetof(RcRateCapabilitiesView, maxMcs) == 7
-  doAssert offsetof(RcRateCapabilitiesView, lowestLegacyRate) == 8
-  doAssert offsetof(RcRateCapabilitiesView, highestLegacyRate) == 9
-  doAssert offsetof(RcRateCapabilitiesView, maxBandwidth) == 10
-  doAssert offsetof(RcRateCapabilitiesView, maxNss) == 11
-  doAssert offsetof(RcRateCapabilitiesView, shortGi) == 12
-  doAssert offsetof(RcRateCapabilitiesView, preambleType) == 13
-  doAssert offsetof(RcRateCapabilitiesView, mcsSet) == 14
-  doAssert offsetof(RcRateCapabilitiesView, sampleCount) == 15
-  doAssert offsetof(RcRateCapabilitiesView, maxAmsduLength) == 17
-  doAssert offsetof(RcRateCapabilitiesView, currentAmsduLength) == 19
-  doAssert offsetof(RcRateCapabilitiesView, fixedRate) == 21
+  doAssert sizeof(RcRateCapabilitiesView) == 24
+  doAssert 176 + sizeof(RcRateCapabilitiesView) == RC_STATS_SIZE
+  doAssert offsetof(RcRateCapabilitiesView, formatMod) == 1
+  doAssert 176 + offsetof(RcRateCapabilitiesView, formatMod) == RCS_FORMAT_MOD
+  doAssert 176 + offsetof(RcRateCapabilitiesView, sampleCount) == RCS_N_RATES
+  when defined(bl808m0):
+    doAssert 176 mod alignof(RcRateCapabilitiesView) == 0
+    doAssert RC_STATS_SIZE mod alignof(RcRateCapabilitiesView) == 0
+  doAssert offsetof(RcRateCapabilitiesView, mcsBitmaps) == 2
+  doAssert offsetof(RcRateCapabilitiesView, legacyRateMap) == 6
+  doAssert offsetof(RcRateCapabilitiesView, maxMcs) == 8
+  doAssert offsetof(RcRateCapabilitiesView, lowestLegacyRate) == 9
+  doAssert offsetof(RcRateCapabilitiesView, highestLegacyRate) == 10
+  doAssert offsetof(RcRateCapabilitiesView, maxBandwidth) == 11
+  doAssert offsetof(RcRateCapabilitiesView, maxNss) == 12
+  doAssert offsetof(RcRateCapabilitiesView, shortGi) == 13
+  doAssert offsetof(RcRateCapabilitiesView, preambleType) == 14
+  doAssert offsetof(RcRateCapabilitiesView, mcsSet) == 15
+  doAssert offsetof(RcRateCapabilitiesView, sampleCount) == 16
+  doAssert offsetof(RcRateCapabilitiesView, maxAmsduLength) == 18
+  doAssert offsetof(RcRateCapabilitiesView, currentAmsduLength) == 20
+  doAssert offsetof(RcRateCapabilitiesView, fixedRate) == 22
   doAssert sizeof(RcRetrySlotView) == 8
   doAssert offsetof(RcRetrySlotView, retrySlotTailPadding) == 2
   doAssert offsetof(RcStatsCounterView, rateTableToRetrySlotsPadding) == 0
@@ -3413,6 +3455,10 @@ static:
   doAssert offsetof(VifChannelView, wmmAcFlags) == 453
   doAssert offsetof(VifChannelView, wmmFlagsToEdcaParamsPadding) == 454
   doAssert offsetof(VifChannelView, edcaParams) == 456
+  when defined(bl808m0):
+    doAssert offsetof(VifChannelView, edcaParams) mod alignof(VifApConfigOverlay) == 0
+    doAssert (offsetof(VifChannelView, edcaParams) + 20) mod alignof(VifBssStatusOverlay) == 0
+    doAssert (offsetof(VifChannelView, edcaParams) + 32) mod alignof(VifSecurityOverlay) == 0
   doAssert offsetof(VifSecurityOverlay, connected) == 0
   doAssert offsetof(VifSecurityOverlay, connectedToRsnIePadding) == 1
   doAssert offsetof(VifSecurityOverlay, rsnIePtr) == 4
@@ -3428,7 +3474,10 @@ static:
   doAssert offsetof(VifSecurityOverlay, pmfCapable) == 20
   doAssert offsetof(VifSecurityOverlay, pmfRequired) == 21
   doAssert offsetof(VifSecurityOverlay, staKeySlots) == 22
-  doAssert sizeof(VifSecurityOverlay) == 26
+  when defined(bl808m0):
+    doAssert sizeof(VifSecurityOverlay) == 28
+  else:
+    doAssert sizeof(VifSecurityOverlay) == 26
   doAssert offsetof(VifMachwKeyIndexOverlay, vifBaseToMachwKeyIndexesPadding) == 0
   doAssert offsetof(VifMachwKeyIndexOverlay, pairwise) == 510
   doAssert offsetof(VifMachwKeyIndexOverlay, group) == 511
@@ -3437,6 +3486,13 @@ static:
     offsetof(VifChannelView, edcaParams) + 32 +
     offsetof(VifSecurityOverlay, staKeySlots)
   doAssert offsetof(VifHtCapabilitiesOverlay, capInfo) == 0
+  when defined(bl808m0):
+    const HtAlignment = alignof(VifHtCapabilitiesOverlay)
+    doAssert (offsetof(VifChannelView, htCapabilitiesStorage) + 4) mod HtAlignment == 0
+    doAssert alignof(MeStaAddReqPayload) >= HtAlignment
+    doAssert offsetof(MeStaAddReqPayload, htCapabilities) mod HtAlignment == 0
+    doAssert alignof(ApmAssocStaAddIndPayload) >= HtAlignment
+    doAssert offsetof(ApmAssocStaAddIndPayload, htCapabilities) mod HtAlignment == 0
   doAssert offsetof(VifHtCapabilitiesOverlay, ampduParams) == 2
   doAssert offsetof(VifHtCapabilitiesOverlay, mcsSet) == 3
   doAssert offsetof(VifHtCapabilitiesOverlay, mcsSetToExtCapPadding) == 19
@@ -3444,8 +3500,14 @@ static:
   doAssert offsetof(VifHtCapabilitiesOverlay, extCapToTxBfCapsPadding) == 22
   doAssert offsetof(VifHtCapabilitiesOverlay, txBfCaps) == 24
   doAssert offsetof(VifHtCapabilitiesOverlay, aselCap) == 28
-  doAssert sizeof(VifHtCapabilitiesOverlay) == 29
-  doAssert sizeof(VifBssStatusOverlay) == 5
+  when defined(bl808m0):
+    doAssert sizeof(VifHtCapabilitiesOverlay) == 32
+  else:
+    doAssert sizeof(VifHtCapabilitiesOverlay) == 29
+  when defined(bl808m0):
+    doAssert sizeof(VifBssStatusOverlay) == 6
+  else:
+    doAssert sizeof(VifBssStatusOverlay) == 5
   doAssert offsetof(VifBssStatusOverlay, protectionFlags) == 0
   doAssert offsetof(VifBssStatusOverlay, bandwidth) == 2
   doAssert offsetof(VifBssStatusOverlay, phyBandwidth) == 3
@@ -3583,6 +3645,11 @@ static:
   doAssert offsetof(HostTxDescView, usedFlag) == 216
   doAssert offsetof(HostTxDescView, postponeFlag) == 217
   doAssert offsetof(HostTxDescView, retryFlag) == 218
+  when defined(bl808m0):
+    doAssert sizeof(HostTxDescView) == 220
+    doAssert alignof(HostTxDescView) == 4
+    doAssert alignof(HostTxHwDescView) == 4
+    doAssert alignof(HostTxThdEntryView) == 4
   doAssert sizeof(TxlFrameDescSlotView) == 220
   doAssert offsetof(TxlFrameDescSlotView, desc) == 0
   doAssert offsetof(HostTxHwDescView, txConfirmDescPtr) == 0
@@ -4156,7 +4223,7 @@ template machwRxDmaRegs(): ptr MachwRxDmaRegsView =
   cast[ptr MachwRxDmaRegsView](MACHW_INTC_BASE)
 
 proc waitRegMaskClear(reg: uint, mask: uint32,
-                      limit: uint32 = 100_000'u32): bool
+                      limit: uint32 = 100_000'u32): bool {.raises: [].}
 
 const MACHW_SECURITY_CTRL_REG = MACHW_BASE + 0x0C4'u
 
@@ -4754,8 +4821,11 @@ template vifChannelAt(p: pointer): ptr VifChannelView =
 template vifChannelAt(p: uint): ptr VifChannelView =
   cast[ptr VifChannelView](p)
 
-template vifEntryAddr(vifIndex: uint8): uint =
-  cast[uint](addr vif_info_tab[0]) + vifIndex.uint * VIF_ENTRY_SIZE.uint
+when defined(bl808m0) and defined(bl808WifiNimFw) and not defined(bl808WifiPreserveCallSites):
+  proc vifEntryAddr(vifIndex: uint8): uint {.noinline, raises: [].}
+else:
+  template vifEntryAddr(vifIndex: uint8): uint =
+    cast[uint](addr vif_info_tab[0]) + vifIndex.uint * VIF_ENTRY_SIZE.uint
 
 template vifChannelForIdx(vifIndex: uint8): ptr VifChannelView =
   vifChannelAt(vifEntryAddr(vifIndex))
@@ -5021,9 +5091,12 @@ template staInfoAt(p: pointer): ptr StaInfoView =
 template staInfoAt(p: uint): ptr StaInfoView =
   cast[ptr StaInfoView](p)
 
-template staInfoForIdx(staIndex: uint8): ptr StaInfoView =
-  staInfoAt(cast[uint](addr sta_info_tab[0]) +
-    staIndex.uint * STA_ENTRY_SIZE.uint)
+when defined(bl808m0) and defined(bl808WifiNimFw) and not defined(bl808WifiPreserveCallSites):
+  proc staInfoForIdx(staIndex: uint8): ptr StaInfoView {.noinline, raises: [].}
+else:
+  template staInfoForIdx(staIndex: uint8): ptr StaInfoView =
+    staInfoAt(cast[uint](addr sta_info_tab[0]) +
+      staIndex.uint * STA_ENTRY_SIZE.uint)
 
 template staConnectionStartWord(sta: ptr StaInfoView): ptr uint32 =
   cast[ptr uint32](cast[uint](sta) + offsetof(StaInfoView, connectionStart).uint)
@@ -5171,14 +5244,10 @@ type
     timer: pointer
     cancelled, delivering: bool
 
-  KeEvtEntry* = object
-    handler*: pointer       # function pointer
-    param*: pointer         # event-specific context
-
 # Kernel message handler descriptor (8 bytes)
 # Used by ke_handler_search: pairs a handler table pointer with its entry count.
 type
-  KeMsgHandlerEntry* {.packed.} = object
+  KeMsgHandlerEntry* {.wifiWordLayout.} = object
     msgId*: uint32          # lower 16 bits are the KE message id
     handler*: pointer
 
@@ -5220,15 +5289,23 @@ template keMsgHandlerEntryAt(table: pointer,
 template keMsgHandlerDescAt(table: pointer, state: uint16): ptr KeMsgHandlerDesc =
   addr cast[ptr UncheckedArray[KeMsgHandlerDesc]](table)[state]
 
+# Give each of these globals an aligned BSS section so the linker can
+# discard unused pools.
+{.pragma: wifiFwBss, codegenDecl: "$# $# __attribute__((aligned(4), nocommon))".}
 {.pragma: wifiCtrl, codegenDecl: "$# $# __attribute__((section(\".ram_wifi_ctrl\")))".}
 {.pragma: wifiCtrlExport, exportc, codegenDecl: "$# $# __attribute__((section(\".ram_wifi_ctrl\")))".}
 {.pragma: weakExport, exportc, codegenDecl: "$# __attribute__((weak)) $#$#".}
+# The MAC follows pointers to these pools. Private CPU state uses the normal
+# cached BSS even when its translation unit is part of the Wi-Fi LTO link.
+{.pragma: wifiMacDma, codegenDecl: "$# $# __attribute__((section(\".wifibss.mac\"), aligned(4)))".}
 {.pragma: wifiRxDmaHd, codegenDecl: "$# $# __attribute__((section(\".wifibss.rx_dma.0_hd\"), aligned(16), used))".}
 {.pragma: wifiRxDmaPd, codegenDecl: "$# $# __attribute__((section(\".wifibss.rx_dma.1_pd\"), aligned(16), used))".}
-{.pragma: wifiRxDmaSw, codegenDecl: "$# $# __attribute__((section(\".wifibss.rx_dma.2_sw\"), aligned(16), used))".}
 when defined(bl808AllcoreWasmHttp):
+  # The all-core enclave leaves less cached OCRAM for the driver and stack.
+  {.pragma: wifiRxQueue, codegenDecl: "$# $# __attribute__((section(\".wifibss.rx_dma.2_sw\"), aligned(16), used))".}
   {.pragma: wifiRxDmaBuf, codegenDecl: "$# $# __attribute__((section(\".wifirxram\"), aligned(16), used))".}
 else:
+  {.pragma: wifiRxQueue, codegenDecl: "$# $# __attribute__((section(\".ram_wifi_ctrl\"), aligned(16)))".}
   {.pragma: wifiRxDmaBuf, codegenDecl: "$# $# __attribute__((section(\".wifibss.rx_dma.3_buf\"), aligned(16), used))".}
 
 # TX DMA descriptor (from disassembly analysis of txl_buffer_init)
@@ -5561,7 +5638,7 @@ type
     akmSuite*: RsnSuiteView
     next*: UncheckedArray[uint8]
 
-  WpsScanCallbackView {.packed.} = object
+  WpsScanCallbackView {.wifiWordLayout.} = object
     result*: pointer
     resultPadding*: array[2, uint8]
     capInfo*: uint16
@@ -5572,11 +5649,11 @@ type
     wpaIe*: pointer
     wpsIe*: pointer
 
-  WpsScanCallbackBuffer {.packed.} = object
+  WpsScanCallbackBuffer {.wifiWordLayout.} = object
     view*: WpsScanCallbackView
     callbackScratchTail*: array[112, uint8]
 
-  WpsCallbacksView {.packed.} = object
+  WpsCallbacksView {.wifiWordLayout.} = object
     init*: pointer
     eapolHandler*: pointer
     staConnected*: pointer
@@ -5598,9 +5675,10 @@ type
 
   WpaParsedInfoBuffer {.packed.} = object
     view*: WpaParsedInfoView
-    parserScratchTail*: array[96, uint8]
+    # The SDK result is 32 bytes on RV32. The SDK-less parser clears 36.
+    parserPadding: array[(if sizeof(pointer) == 4: 4 else: 96), uint8]
 
-  WpaCallbacksView {.packed.} = object
+  WpaCallbacksView {.wifiWordLayout.} = object
     init*: pointer
     deinit*: pointer
     scanSecurityNotify*: pointer
@@ -5619,7 +5697,7 @@ type
     saeFrameCallbackPadding*: pointer
     authTimeout*: pointer
 
-  WpaBeaconRegisterParamView {.packed.} = object
+  WpaBeaconRegisterParamView {.wifiWordLayout.} = object
     vifIdx*: uint8
     bssid*: array[6, uint8]
     bssidTailPadding*: uint8
@@ -5630,7 +5708,7 @@ type
     passphrase*: array[65, uint8]
     parameterTailPadding*: uint8
 
-  WpaKeyWriteParamView {.packed.} = object
+  WpaKeyWriteParamView {.wifiWordLayout.} = object
     vifIdx*: uint8
     staIdx*: uint8
     stationIndexPadding*: array[14, uint8]
@@ -5641,7 +5719,7 @@ type
     quickConn*: uint8
     quickConnPadding*: array[2, uint8]
 
-  WepKeyWriteParamView {.packed.} = object
+  WepKeyWriteParamView {.wifiWordLayout.} = object
     selector*: uint16
     selectorPadding*: array[2, uint8]
     keyLen*: uint8
@@ -5651,7 +5729,7 @@ type
     instNbr*: uint8
     instNbrPadding*: array[2, uint8]
 
-  WpaScanSecurityNotifyView {.packed.} = object
+  WpaScanSecurityNotifyView {.wifiWordLayout.} = object
     vifIdx*: uint8
     vifIdxPadding*: uint8
     macAddr*: array[6, uint8]
@@ -5985,22 +6063,17 @@ template rxFrameBytes(frame: pointer): ptr UncheckedArray[uint8] =
   cast[ptr UncheckedArray[uint8]](frame)
 
 proc rxMgmtBodyValid(frameControl: uint16; frame: pointer;
-    bodyOffset, frameLength: uint16): bool {.inline.} =
+    bodyOffset, frameLength: uint16): bool {.noinline.} =
   if (frameControl and 0x000C'u16) != 0 or frame == nil or
       bodyOffset < rxMacHeaderLen(frameControl).uint16 or bodyOffset > frameLength:
     return false
   let bodyLength = frameLength - bodyOffset
   let subtype = frameControl and 0x00FC'u16
-  let minimum =
-    case subtype
-    of 0x00'u16: 4'u16   # Association Request
-    of 0x10'u16, 0x30'u16: 6'u16  # (Re)association Response
-    of 0x20'u16: 10'u16  # Reassociation Request
-    of 0x50'u16, 0x80'u16: 12'u16  # Probe Response / Beacon
-    of 0xA0'u16, 0xC0'u16: 2'u16  # Reason code
-    of 0xB0'u16: 6'u16   # Authentication fixed fields
-    of 0xD0'u16: 2'u16   # Category and Action
-    else: 0'u16
+  const minimumSizes = [
+    4'u8, 6, 10, 6, 0, 12, 0, 0,  # (Re)association and probe response
+    12, 0, 2, 6, 2, 2, 0, 0,      # Beacon, disconnect, auth, action
+  ]
+  let minimum = minimumSizes[(subtype shr 4).int].uint16
   if bodyLength < minimum:
     return false
   if subtype == 0xD0'u16:
@@ -6038,20 +6111,20 @@ proc rxMsdu(frame: ptr MacDataFrameHeaderView; machdrLen: uint8): ptr LlcSnapHea
 proc rxMsduPayload(msdu: ptr RxMsduSnapView): pointer {.inline.} =
   cast[pointer](addr msdu.payload[0])
 
-proc rxSnapPrefixIs(msdu: ptr LlcSnapHeaderView;
-                    oui2: uint8): bool {.inline.} =
-  msdu.dsap == 0xAA'u8 and
-    msdu.ssap == 0xAA'u8 and
-    msdu.control == 0x03'u8 and
-    msdu.oui[0] == 0'u8 and
-    msdu.oui[1] == 0'u8 and
-    msdu.oui[2] == oui2
+type RxSnapKind = enum
+  rxSnapOther, rxSnapRfc1042, rxSnapBridgeTunnel
+
+proc rxSnapKind(msdu: ptr LlcSnapHeaderView): RxSnapKind {.noinline.} =
+  if msdu.dsap != 0xAA'u8 or msdu.ssap != 0xAA'u8 or msdu.control != 0x03'u8 or
+      msdu.oui[0] != 0'u8 or msdu.oui[1] != 0'u8:
+    return rxSnapOther
+  case msdu.oui[2]
+  of 0'u8: rxSnapRfc1042
+  of 0xF8'u8: rxSnapBridgeTunnel
+  else: rxSnapOther
 
 proc rxSnapIsRfc1042(msdu: ptr LlcSnapHeaderView): bool {.inline.} =
-  rxSnapPrefixIs(msdu, 0'u8)
-
-proc rxSnapIsBridgeTunnel(msdu: ptr LlcSnapHeaderView): bool {.inline.} =
-  rxSnapPrefixIs(msdu, 0xF8'u8)
+  rxSnapKind(msdu) == rxSnapRfc1042
 
 proc rxSnapTraceLo(msdu: ptr LlcSnapHeaderView): uint32 {.inline.} =
   msdu.dsap.uint32 or
@@ -6142,6 +6215,8 @@ static:
   doAssert offsetof(ScanProbeReqIeObj, ieData) == 36
   doAssert sizeof(ScanuAddIeObj) == 216
   doAssert offsetof(ScanuAddIeObj, ieData) == 16
+  when defined(bl808m0):
+    doAssert offsetof(ChanScanReqPayload, band) mod alignof(ChanCtxtDefView) == 0
   doAssert sizeof(ChanScanReqPayload) == 32
   doAssert offsetof(ChanScanReqPayload, vifIdxDurationPadding) == 2
   doAssert offsetof(ChanScanReqPayload, duration) == 4
@@ -6265,7 +6340,7 @@ static:
   doAssert offsetof(WpaParsedInfoView, caps) == 16
   doAssert offsetof(WpaParsedInfoView, scanNotifyVendorByte) == 28
   doAssert sizeof(WpaParsedInfoView) == 32
-  doAssert sizeof(WpaParsedInfoBuffer) == 128
+  doAssert sizeof(WpaParsedInfoBuffer) == 36
   doAssert offsetof(WpaCallbacksView, init) == 0
   doAssert offsetof(WpaCallbacksView, deinit) == 4
   doAssert offsetof(WpaCallbacksView, scanSecurityNotify) == 8

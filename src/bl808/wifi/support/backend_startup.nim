@@ -8,13 +8,18 @@ proc bl808WifiBackendApplyHighPowerProfile() =
   bl_tpc_update_power_rate_11g(addr pwr11g[0])
   bl_tpc_update_power_rate_11n(addr pwr11n[0])
 
-proc bl808WifiBackendTrace(step: cstring) =
+proc bl808WifiBackendReport(step: cstring) =
   validationPutsRaw("[WIFI-NIMFW] ")
   validationPutsRaw(step)
   validationPutsRaw("\r\n")
   vendorPutsRaw("[WIFI-NIMFW] ")
   vendorPutsRaw(step)
   vendorPutsRaw("\r\n")
+
+template bl808WifiBackendTrace(step: cstring) =
+  when not defined(bl808m0) or defined(bl808WifiNimFwDiag) or
+      defined(bl808WifiConnectTrace) or defined(bl808WifiPreserveCallSites):
+    bl808WifiBackendReport(step)
 
 proc bl808WifiBackendFwStart(): bool {.discardable.} =
   if fwStarted: return true
@@ -23,7 +28,7 @@ proc bl808WifiBackendFwStart(): bool {.discardable.} =
   bl808WifiBackendTrace("fw_start setup_hosal")
   setupHosal()
   if bl_pm_init() != 0:
-    bl808WifiBackendTrace("fw_start pm_init failed")
+    bl808WifiBackendReport("fw_start pm_init failed")
     return false
   bl808WifiBackendTrace("fw_start wireless_domain_reset")
   bl808WifiBackendPrepareWirelessDomain(forceReset = true)
@@ -39,13 +44,13 @@ proc bl808WifiBackendFwStart(): bool {.discardable.} =
   bl808WifiBackendTrace("fw_start intc_toggle_done")
   bl808WifiBackendTrace("wifi_hosal_rf_turn_on begin")
   if wifi_hosal_rf_turn_on(nil) != 0:
-    bl808WifiBackendTrace("wifi_hosal_rf_turn_on failed")
+    bl808WifiBackendReport("wifi_hosal_rf_turn_on failed")
     return false
   bl808WifiBackendTrace("wifi_hosal_rf_turn_on done")
   bl808WifiBackendTrace("wifi_rf_core_init begin")
   wifiRfCoreInit(40_000_000)
   if not wifiRfCoreReady():
-    bl808WifiBackendTrace("wifi_rf_core_init failed")
+    bl808WifiBackendReport("wifi_rf_core_init failed")
     return false
   bl808WifiBackendTrace("wifi_rf_core_init done")
   # Match the firmware entry point before MPIF/MAC/IPC initialization.
@@ -66,14 +71,14 @@ proc bl808WifiBackendFwStart(): bool {.discardable.} =
   bl808WifiBackendTrace("ipc_emb_init begin")
   ipc_emb_init()
   if ipcEmbEnv == nil:
-    bl808WifiBackendTrace("ipc_emb_init failed")
+    bl808WifiBackendReport("ipc_emb_init failed")
     return false
   bl808WifiBackendTrace("ipc_emb_init done")
   bl808WifiBackendClearEmbIpc()
   bl808WifiBackendClearHostIpc()
   bl808WifiBackendTrace("bl_init begin")
   if not bl_init():
-    bl808WifiBackendTrace("bl_init failed")
+    bl808WifiBackendReport("bl_init failed")
     return false
   bl808WifiBackendTrace("bl_init done")
   bl808WifiBackendTrace("bl_pm_ops_register begin")

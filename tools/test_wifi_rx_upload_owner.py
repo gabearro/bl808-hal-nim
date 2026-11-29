@@ -8,6 +8,7 @@ from test_wifi_disconnect_tx import FW, procedure
 from test_wifi_message_allocation import run_program
 from test_wifi_rx_upload import PLATFORM
 from test_wifi_rx_chain import PLATFORM as CHAIN_PLATFORM, CHECKS as CHAIN_CHECKS
+from test_wifi_rx_chain import rx_payload_chain_source
 
 
 def source() -> str:
@@ -192,8 +193,7 @@ for invalid in [nil, cast[pointer](1), cast[pointer](addr headers[1])]:
 def test_bounded_upload_release_pipeline(tmp_path: Path, mode: str) -> None:
     code = CHAIN_PLATFORM
     lower = (FW / "rx_layer.nim").read_text()
-    for name in ("rxPayloadDescIndex", "rxPayloadBufferValid", "rxPayloadChainBounds", "rxl_mpdu_free"):
-        code += procedure(lower, name)
+    code += rx_payload_chain_source(lower) + procedure(lower, "rxl_mpdu_free")
     code += r'''
 proc rxHostForward(desc: pointer; generation, status: uint32; header: pointer;
                    offset: uint32; data: pointer; extra: uint32): cint =

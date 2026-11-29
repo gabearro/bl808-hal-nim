@@ -22,7 +22,7 @@ type
 const MAX_VIFS = 2
 var
   vifs: array[MAX_VIFS, Vif]
-  interrupts, expectedIrq: bool
+  interrupts, expectedIrq, micFailed: bool
   saves, restores, micCalls: int
   onRestore: proc()
   onMic: proc()
@@ -56,18 +56,20 @@ proc txlFrameLeaseMatches(desc: ptr HostTxDescView; token: uint32): bool = lease
 proc txlFrameSessionCurrent(desc: ptr HostTxDescView): bool = sessionCurrent
 proc mmieAt(p: pointer): ptr MmIeView = cast[ptr MmIeView](p)
 proc ieCursorAfter(p: pointer; n: uint): pointer = cast[pointer](cast[uint](p) + n)
-proc mfp_compute_bip(key, frame: pointer; length, header: uint32): uint64 =
+proc mfpComputeBip(key, frame: pointer; length, header: uint32; mic: var uint64): bool =
   inc micCalls
   doAssert interrupts == expectedIrq, "MIC calculation extended the IRQ critical section"
   doAssert key != nil and frame != nil and header == 24 and length >= 42
-  let before = cast[ptr VifKeySlotView](key).keyMaterial
+  let before = cast[ptr array[16, uint8]](key)[]
   if onMic != nil:
     let callback = onMic
     onMic = nil
     callback()
-  doAssert cast[ptr VifKeySlotView](key).keyMaterial == before,
+  doAssert cast[ptr array[16, uint8]](key)[] == before,
     "BIP MIC read a mutable key instead of its captured material"
-  0x0123456789ABCDEF'u64
+  if micFailed: return false
+  mic = 0x0123456789ABCDEF'u64
+  true
 '''
 
 CHECKS = r'''
@@ -95,6 +97,7 @@ proc setup(vif, slot: int; enabled: bool; pn: uint64) =
   saves = 0
   restores = 0
   micCalls = 0
+  micFailed = false
   onRestore = nil
   onMic = nil
   lease = 1
@@ -123,6 +126,15 @@ proc checkFrame(pn: uint64) =
 '''
 
 CASES = {
+    "crypto_fault_consumes_ipn": r'''
+setup(vif, slot, enabled, 41)
+micFailed = true
+doAssert append() == 0 and counter() == 42 and micCalls == 1
+doAssert mmieAt(addr frame[42]).mic == default(array[8, uint8])
+micFailed = false
+doAssert append() == 18 and counter() == 43
+checkFrame(43)
+''',
     "key_change_during_mic": r'''
 setup(vif, slot, enabled, 41)
 onMic = replaceKey

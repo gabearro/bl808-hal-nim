@@ -7,6 +7,8 @@ import pytest
 from test_wifi_auth_frames import layouts
 from test_wifi_disconnect_tx import FW, procedure, scanu_request_current
 from test_wifi_message_allocation import run_program
+from test_wifi_scan_rx_admission import (scan_frame_ies_type, scanu_admission_support,
+                                         scanu_prepare_frame, scanu_receive_prefix)
 
 
 PLATFORM = r'''
@@ -17,6 +19,8 @@ type
   WpaParsedInfoView = object
     caps: uint16
     keyMgmtMaskLow: uint8
+  WpaParsedInfoBuffer = object
+    view: WpaParsedInfoView
   Callbacks = object
     parseSecurityIe: pointer
   DsParameter = object
@@ -25,7 +29,7 @@ var
   scanu_env: tuple[paramPtr: pointer, bssidFilterEnabled: uint8, filterBssid: array[6, uint8]]
   scanuOwn: tuple[op: tuple[serial: uint32]]
   frame: array[96, uint8]
-  ie: array[6, uint8]
+  wpaIe, rsnIe: array[6, uint8]
   entry: ScanuResultEntry
   cached: ScanuCachedSsid
   original: ptr ScanuStartReqPayload
@@ -33,7 +37,7 @@ var
   callbacks: Callbacks
   wpa_cbs: pointer
   hook: proc(point: string)
-  protocol, forwards, finds, indications: int
+  protocol, forwards, finds, indications, parserCalls: int
   released, reachedCommit, enabled: bool
   nimFwDbgScanFrameSeen: uint32
 proc malloc(n: csize_t): pointer {.importc, header: "<stdlib.h>".}
@@ -52,7 +56,6 @@ proc irqRestore(saved: uint32) =
   fire("snapshot-exit")
 proc rxuMgtIndAt(p: pointer): ptr RxuMgtIndView = cast[ptr RxuMgtIndView](p)
 proc rxuMgtIndIeStart(p: pointer): pointer = addr rxuMgtIndAt(p).ieData[0]
-proc scanuRxFrameValid(p: pointer; n: uint32): bool = p == addr frame[0]
 proc scanuStartReqView(p: pointer): ptr ScanuStartReqPayload =
   doAssert not enabled
   cast[ptr ScanuStartReqPayload](p)
@@ -66,15 +69,18 @@ proc ke_state_get(task: uint8): uint8 =
 proc ke_msg_forward_and_change_id(p: pointer; id: uint16; dst, src: uint8) =
   doAssert p == (addr frame[0]) and id == 0x804 and dst == 9 and src == 2
   inc forwards
-proc mac_ie_find(p: pointer; n: uint32; id: uint8): pointer = nil
 proc dsParamSetIeAt(p: pointer): ptr DsParameter = cast[ptr DsParameter](p)
 proc dsParamFreq(band: uint8; p: ptr DsParameter): uint16 = 2412
-proc find_wpa_rsn_ie(p: pointer; n: uint32; wpa, rsn: ptr pointer) =
-  wpa[] = if protocol == 0: addr ie[0] else: nil
-  rsn[] = if protocol == 1: addr ie[0] else: nil
+proc scanuReadFrameIes(p: pointer; n: uint32; ies: var ScanFrameIes): bool =
+  ies = default(ScanFrameIes)
+  ies.wpa = if protocol in [0, 2]: cast[ptr MacIeView](addr wpaIe[0]) else: nil
+  ies.rsn = if protocol in [1, 2]: cast[ptr MacIeView](addr rsnIe[0]) else: nil
+  p == addr frame[0]
 proc totalLen(p: ptr MacIeView): uint = p.len.uint + 2
 proc parseSecurity(p: pointer; n: uint8; output: pointer): pointer {.cdecl.} =
   doAssert n == 6
+  doAssert p == (if protocol == 0: addr wpaIe[0] else: addr rsnIe[0])
+  inc parserCalls
   fire("parser")
   nil
 proc wpaCallbacks(): ptr Callbacks = addr callbacks
@@ -102,8 +108,8 @@ proc setup(family: int) =
   scanuOwn.op.serial = 7
   frame = default(typeof(frame))
   rxuMgtIndAt(addr frame[0]).frameLen = 36
-  ie[0] = 48
-  ie[1] = 4
+  wpaIe = [221'u8, 4, 0, 0x50, 0xF2, 1]
+  rsnIe = [48'u8, 4, 1, 0, 0, 0]
   callbacks.parseSecurityIe = cast[pointer](parseSecurity)
   wpa_cbs = addr callbacks
   entry = ScanuResultEntry(valid: 1, rssi: -40)
@@ -112,6 +118,7 @@ proc setup(family: int) =
   forwards = 0
   finds = 0
   indications = 0
+  parserCalls = 0
   released = false
   reachedCommit = false
   enabled = true
@@ -130,16 +137,19 @@ def source() -> str:
         if line and not line.startswith("    "):
             break
         request_type += line + "\n"
-    prefix = procedure(scan, "scanu_frame_handler").split("  # Security info\n", 1)[0]
+    prefix = scanu_prepare_frame(scan, prefix_only=True) + scanu_receive_prefix(scan)
     return layouts("ScanChannelEntry", "ScanSsidSlotView", "ScanuResultEntry",
                    "ScanuCachedSsid", "RxuMgtIndView", "MacIeView") + request_type + \
-        PLATFORM + scanu_request_current() + "\nproc scanEarlyEndRequest() = ke_msg_send_basic(0x4C, 1, 2)\n" + "\nwhen not declared(scanStopAfterDwell):\n  proc scanStopAfterDwell() =\n    when declared(scan_env): scan_env.abortFlag = 1\n" + prefix + "  reachedCommit = true\n"
+        scan_frame_ies_type(scan) + PLATFORM + scanu_request_current() + scanu_admission_support(scan) + \
+        "\nproc scanEarlyEndRequest() = ke_msg_send_basic(0x4C, 1, 2)\n" + \
+        "\nwhen not declared(scanStopAfterDwell):\n  proc scanStopAfterDwell() =\n    when declared(scan_env): scan_env.abortFlag = 1\n" + \
+        prefix + "  reachedCommit = true\n" + procedure(scan, "scanu_frame_handler")
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 def test_retired_request_stops_admission(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, source() + r'''
-for family in [0, 1]:
+for family in [0, 1, 2]:
   for point in ["state", "parser", "indication"]:
     for action in 0 .. 1:
       setup(family)
@@ -175,7 +185,7 @@ finish()
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 def test_current_request_reaches_result_processing(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, source() + r'''
-for family in [0, 1]:
+for family in [0, 1, 2]:
   for irq in [false, true]:
     for count in [0'u8, 1'u8]:
       setup(family)
@@ -183,6 +193,7 @@ for family in [0, 1]:
       original.scanType = count
       scanu_frame_handler(addr frame[0], frame.len.uint32)
       doAssert reachedCommit and forwards == 0 and finds == 1 and indications == 1
+      doAssert parserCalls == 1
       doAssert enabled == irq
       finish()
 ''')

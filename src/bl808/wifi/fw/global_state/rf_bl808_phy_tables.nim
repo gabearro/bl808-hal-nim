@@ -1,15 +1,18 @@
 ## Native table-loading phases of the BL808 WiFi demo phy_init.
 ## The demo images match the shared radio data, not the legacy WiFi agcmem.
-import ../../../blerfdata as radioTables
+when not declared(writePackedPhyWords):
+  import ../../../blerfdata as radioTables
+  const Bl808PhyLdpcWords = 190
 
-type Bl808PhyLdpcRam = array[190, uint32]
+type Bl808PhyLdpcRam = array[Bl808PhyLdpcWords, uint32]
 
-const Bl808PhyLdpcImage = block:
-  # ldpcmem has 375 words; phy_init stops at base + 0x2F8.
-  var image: Bl808PhyLdpcRam
-  for i in 0 ..< image.len:
-    image[i] = radioTables.BleLdpcMem[i]
-  image
+when not declared(writePackedPhyWords):
+  const Bl808PhyLdpcImage = block:
+    # ldpcmem has 375 words. phy_init stops at base + 0x2F8.
+    var image: Bl808PhyLdpcRam
+    for i in 0 ..< image.len:
+      image[i] = radioTables.BleLdpcMem[i]
+    image
 
 static:
   doAssert WifiAgcMemoryBase == radioTables.BleAgcMemBase.uint
@@ -27,8 +30,11 @@ proc programBl808PhyAgcTable() =
   let dst = wifiAgcMemoryRegs()
   updateReg32(addr bba.pdGain390, not 0'u32, 0x1000'u32)
   updateReg32(addr mdm.bandwidth20MGate874, not 0'u32, 0x20000000'u32)
-  for i, word in radioTables.BleAgcMemPrefix:
-    volatileStore(addr dst.memoryWords[i], word)
+  when declared(writePackedPhyWords):
+    writePackedPhyWords(addr dst.memoryWords[0], PackedBl808Agc, radioTables.BleAgcMemPrefix.len)
+  else:
+    for i, word in radioTables.BleAgcMemPrefix:
+      volatileStore(addr dst.memoryWords[i], word)
   for i in radioTables.BleAgcMemPrefix.len ..< radioTables.BleAgcMemLastWordOffset:
     volatileStore(addr dst.memoryWords[i], 0'u32)
   volatileStore(addr dst.memoryWords[radioTables.BleAgcMemLastWordOffset],
@@ -45,5 +51,8 @@ proc programBl808PhyLdpcTable() =
   volatileStore(addr bba.macActiveB344, 0'u32)
   volatileStore(addr bba.channelProfile348, 0'u32)
   updateReg32(addr mdm.channelTypeCtrl824, not 0x03000000'u32, 0'u32)
-  for i, word in Bl808PhyLdpcImage:
-    volatileStore(addr dst[i], word)
+  when declared(writePackedPhyWords):
+    writePackedPhyWords(addr dst[0], PackedBl808Ldpc, Bl808PhyLdpcWords)
+  else:
+    for i, word in Bl808PhyLdpcImage:
+      volatileStore(addr dst[i], word)

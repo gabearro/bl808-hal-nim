@@ -3,8 +3,9 @@
 type
   WifiConf {.importc: "wifi_conf_t", header: "include/wifi_mgmr_ext.h".} = object
   BlOpsFuncs {.importc: "bl_ops_funcs_t", header: "bl_os_adapter.h".} = object
-  WifiMgmr {.importc: "wifi_mgmr_t", header: "wifi_mgmr.h".} = object
   Netif {.importc: "struct netif", header: "<lwip/netif.h>".} = object
+  WifiWlanIface {.importc: "struct wlan_netif", header: "wifi_mgmr.h".} = object
+    netif: Netif
   Pbuf {.importc: "struct pbuf", header: "<lwip/pbuf.h>".} = object
   PbufCustom {.importc: "struct pbuf_custom", header: "<lwip/pbuf.h>".} = object
   PbufLayer {.importc: "pbuf_layer", header: "<lwip/pbuf.h>".} = enum

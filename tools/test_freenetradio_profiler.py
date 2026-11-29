@@ -16,7 +16,7 @@ profile = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(profile)
 
 
-@pytest.mark.parametrize("version", [1, 2, 3])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5])
 def test_decoder_recovers_wrapped_trace_and_wait_bounds(version):
     # The next write goes into slot one, so the oldest
     # surviving event is in slot one. A completed span can start before it.
@@ -37,9 +37,19 @@ def test_decoder_recovers_wrapped_trace_and_wait_bounds(version):
     raw.extend(struct.pack("<IIIHH", 5000, 0, 4500, 3, 0))
     raw.extend(struct.pack("<IIIHH", 4000, 1500, 0, 1, 10))
 
-    if version == 3:
+    if version >= 3:
         counters = [0x100000000 + i for i in range(len(profile.M0_HPM_EVENTS))]
         raw.extend(profile.HPM.pack(*counters, (1 << len(counters)) - 1))
+    if version >= 4:
+        counts = [0] * (len(profile.TX_LATENCY_BOUNDS_US) + 1)
+        counts[3] = 95
+        counts[7] = 5
+        airtime = (4000, 116, 21, 3960, 110, 100, 98, 2, 11400, 0, *counts)
+        if version == 5:
+            changes = [(5 << 28) | (1 << 27) | 64] + [0] * 31
+            raw.extend(profile.TX_AIRTIME_V5.pack(*airtime, 5000, 67, 2, 0, 12, 2, 1, *changes))
+        else:
+            raw.extend(profile.TX_AIRTIME.pack(*airtime))
 
     summary, events = profile.decode_capture(raw)
     assert summary["trace"]["trigger"] == "late_audio"
@@ -50,11 +60,19 @@ def test_decoder_recovers_wrapped_trace_and_wait_bounds(version):
     if version >= 2:
         assert summary["regions"][-1]["cycles"] == 3200
         assert [row["vector"] for row in summary["irqs"]] == [43, 79]
-    if version == 3:
+    if version >= 3:
         assert tuple(summary["hardware_counters"]) == D0_HPM_EVENTS[:-3]
         assert summary["hardware_counters"]["cycles"] == 0x100000000
     else:
         assert "hardware_counters" not in summary
+    if version >= 4:
+        airtime = summary["tx_airtime"]
+        assert (airtime["budget_us"], airtime["budget_deferrals"]) == (4000, 21)
+        assert (airtime["mac_completions"], airtime["max_latency_us"]) == (100, 11400)
+        assert (airtime["p50_latency_us"], airtime["p99_latency_us"]) == (1000, 12000)
+        if version == 5:
+            assert airtime["adaptive"]["changes"] == [dict(
+                budget_us=5000, eligible_completion=64, trigger="budget_starvation")]
     assert [event[0] for event in events] == [4000, 5000, 22000]
     trace = profile.perfetto_trace(events)["traceEvents"]
     assert [(entry["ph"], entry["ts"]) for entry in trace if "ts" in entry] == [

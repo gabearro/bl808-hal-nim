@@ -121,9 +121,13 @@ proc rxVif(hw: pointer; station: uint32): pointer =
   inc lookups
   if hasVif: addr netif else: nil
 proc loadPtr(p: pointer; offset: uint): pointer = addr netif
-proc allocFramePbuf(offset: uint32; pkt: pointer): ptr Pbuf =
+type RxFrameSpans = object
+template rxInputLocked(body: untyped): untyped = body
+proc snapshotRxFrame(offset: uint32; pkt: pointer; frame: var RxFrameSpans): bool = true
+proc allocFramePbuf(frame: RxFrameSpans): ptr Pbuf =
   inc ethernet
   cast[ptr Pbuf](1)
+proc copyRxFramePbuf(frame: RxFrameSpans; packet: ptr Pbuf): bool = true
 template inputAmsdu(args: varargs[untyped]): cint =
   block:
     inc aggregates

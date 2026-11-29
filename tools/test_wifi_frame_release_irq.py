@@ -53,7 +53,8 @@ proc newCallback(argument: pointer; status: uint32) {.cdecl.} =
   doAssert argument == addr newArg
   inc newCalls
 
-for callbacks in [false, true]:
+for mode in 0 .. 2:
+  let callbacks = mode == 1
   for irq in [false, true]:
     for reuse in [false, true]:
       watchFree = false
@@ -85,7 +86,8 @@ for callbacks in [false, true]:
           replacement.callbackArg = addr newArg
           replacement.pendingMacTime = 0x12345678
           replacementSnapshot = replacement[]
-      txl_frame_release(held[0], callbacks)
+      if mode == 2: txlDiscardFrame(held[0])
+      else: txl_frame_release(held[0], callbacks)
       restoreHook = nil
       doAssert interruptsEnabled == irq
       doAssert oldCalls == callbacks.int and newCalls == 0
@@ -112,6 +114,7 @@ def test_frame_release_irq(tmp_path: Path, mode: str, mutation: str | None) -> N
         "txlFrameEndLease", "txlFrameLeaseToken", "txlFrameLeaseMatches",
         "txlFrameIdentityCurrent", "txlFrameSessionCurrent", "txlCaptureFrameCallback",
         "txlFrameCallbackCurrent", "txlInvokeFrameCallback", "txl_frame_free_list_pop", "txl_frame_get",
+        "txlDiscardFrame",
     ])
     body = procedure(tx, "txl_frame_release")
     if mutation == "unlocked":

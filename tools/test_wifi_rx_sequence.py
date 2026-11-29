@@ -134,7 +134,6 @@ def test_rx_sequence_cache_and_retry_filter(tmp_path: Path) -> None:
     base = ROOT / "src/bl808/wifi/fw"
     layout = (base / "layout_types.nim").read_text()
     rx = (base / "rx_upper.nim").read_text()
-    tasks = (base / "task_handlers.nim").read_text()
     sta = (base / "sta_management.nim").read_text()
 
     overlay = "  StaRxSequenceOverlay" + layout.split(
@@ -161,9 +160,9 @@ def test_rx_sequence_cache_and_retry_filter(tmp_path: Path) -> None:
                  if line.strip() == "seqCachePtr[] = envSeq")
     management = rx.split(
         "        # frameTypeBits == 0: Management in associated path\n", 1
-    )[1].split("\n        # Commit pairwise replay state", 1)[0]
+    )[1].split("\n        # A recycled slot", 1)[0]
     # This isolated model represents a frame that passed session/replay checks.
-    management += next("        " + line.strip() + "\n" for line in tasks.splitlines()
+    management += next("        " + line.strip() + "\n" for line in rx.splitlines()
                        if line.strip() == "rxSeq.nonQosSeqCtrl = envSeq")
 
     wrappers = "\nproc initCaches(sta: ptr StaInfoView) =\n" + init

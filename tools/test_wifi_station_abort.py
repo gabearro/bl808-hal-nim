@@ -140,8 +140,8 @@ def program_source() -> str:
     fields = "    connectInfo, connectIndMsg: pointer\n"
     assert code.count(fields) == 1
     code = code.replace(fields, fields + "    cancelRequested: uint8\n", 1)
-    code = code.replace("proc smDeferredCancel()\n", """proc smDisconnectStorageLength(id: uint16; destination: uint8; length: uint32): uint32
-proc smDisconnectRegister(header: ptr KeMsgHdr)
+    code = code.replace("proc smDeferredCancel()\n", """proc smDisconnectStorageLength(id: uint16; destination: uint8; length: uint32): uint32 {.raises: [].}
+proc smDisconnectRegister(header: ptr KeMsgHdr) {.raises: [].}
 proc smDisconnectForget(header: pointer)
 proc smDisconnectStamp(header: ptr KeMsgHdr)
 proc smDeferredCancel()
@@ -175,7 +175,7 @@ proc smDeferredCancel()
     ending = "  endings.add((status, reason))\n"
     assert code.count(ending) == 1
     code = code.replace(ending, ending + "  if status == 24: outcomes.add((status, reason))\n", 1)
-    code += (FW / "station_abort.nim").read_text()
+    code += (FW / "message_identity.nim").read_text() + (FW / "station_abort.nim").read_text()
     handlers = (FW / "task_handlers.nim").read_text()
     abort_handlers = ["smAbortOwnsLowerScan", "scan_abort_req_handler", "smQueueOwnedScanAbort",
                       "sm_disconnect_req_handler", "sm_connect_abort_req_handler"]

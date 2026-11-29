@@ -16,6 +16,7 @@ var alternateExit, missingEntry, missingExit: bool
 var alternateExits, upperInitializations, listClears: int
 var rxStationIdentities: array[41, bool]
 var rxUploadEpochs: array[41, uint32]
+var rxCapturedChannels: array[41, bool]
 proc runHook(hook: var proc()) =
   if hook != nil:
     let action = hook

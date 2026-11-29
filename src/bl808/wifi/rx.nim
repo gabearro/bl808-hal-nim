@@ -1,5 +1,7 @@
 ## Nim replacement for the BL808 WiFi host RX/event dispatch path in bl_rx.c.
 
+include size_options
+
 when defined(bl808m0) and defined(bl808WifiNimFw):
   import sdk_headers
   import host_table_layout

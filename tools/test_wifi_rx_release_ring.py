@@ -7,11 +7,13 @@ import pytest
 from test_wifi_auth_frames import layouts
 from test_wifi_disconnect_tx import FW, procedure
 from test_wifi_message_allocation import run_program
+from test_wifi_rx_chain import rx_payload_chain_source
 from test_wifi_rx_dma_ring import source as ring_source
 
 
 def source() -> str:
-    code = "var rxUploadEpochs: array[41, uint32]\n" + ring_source()
+    code = ("var rxUploadEpochs: array[41, uint32]\n"
+            "var rxCapturedChannels: array[41, bool]\n" + ring_source())
     code = code.replace(
         layouts("RxSwTableDescView").removeprefix("type\n"),
         layouts("RxMpduDescView").removeprefix("type\n")
@@ -47,9 +49,10 @@ proc rxMpduHeader(p: pointer): ptr RxSwDescView =
     return addr headers[i]
 '''
     lower = (FW / "rx_layer.nim").read_text()
+    code += rx_payload_chain_source(lower)
     for name in (
         "rxUploadGeneration", "rxUploadCurrent", "rxInvalidateUpload",
-        "rxPayloadDescIndex", "rxPayloadChainBounds", "rxl_frame_release",
+        "rxl_frame_release",
         "rxl_mpdu_free", "rxReleaseUpload", "rxl_current_desc_get",
     ):
         code += procedure(lower, name)

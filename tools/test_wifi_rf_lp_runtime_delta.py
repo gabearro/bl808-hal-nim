@@ -6,7 +6,7 @@ import pytest
 
 from test_wifi_message_allocation import run_program
 from test_wifi_rf_channel_entry import rf_procedure
-from test_wifi_rf_power_replay import RF
+from test_wifi_rf_power_replay import RF, power_adjustment_source
 
 
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
@@ -31,8 +31,6 @@ const
     for i in 0 ..< indices.len: indices[i] = (i + 2).int16
     indices
 var
-  bl808RfTxPowerTable = RfPriTxPowerTableDefault
-  bl808RfTxPowerTableIndex = RfPriTxPowerTableIndexDefault
   bl808RfLowPowerTableDelta: int16
   bl808RfChannelLpPowerComp: array[14, int16]
   bl808RfChannelPowerComp: array[14, int16]
@@ -41,9 +39,8 @@ proc rfPriWriteTxPowerTable(scope: RfPriPowerTableScope = rfPowerAll) =
   doAssert scope == rfPowerWlan
   inc writes
 '''
+    source += power_adjustment_source(rf)
     for name in (
-        "rfSignExtend16",
-        "rfPriResetTxPowerRuntimeTables",
         "rfPriApplyLowPowerRuntimeDelta",
         "rf_pri_set_channel_lp_pwr_comp",
     ):
@@ -69,8 +66,7 @@ const cases = [
 ]
 for (delta, coarse, residual) in cases:
   for channel in 1 .. 14:
-    bl808RfTxPowerTable = default(typeof(bl808RfTxPowerTable))
-    bl808RfTxPowerTableIndex = default(typeof(bl808RfTxPowerTableIndex))
+    rfPriTxPowerAdjustment = (0'u8, 12'i16, -13'i16, 1'i16)
     bl808RfChannelPowerComp[channel - 1] = 0
     bl808RfChannelLpPowerComp[channel - 1] = delta.int16
     writes = 0
@@ -79,15 +75,15 @@ for (delta, coarse, residual) in cases:
     for row in 0 ..< 18:
       let expected = RfPriTxPowerTableDefault[row]
       if row < 7:
-        doAssert bl808RfTxPowerTable[row] == expected
+        doAssert rfPriTxPowerRow(row) == expected
       else:
-        doAssert bl808RfTxPowerTable[row][7] == expected[7] + residual.int16
-        doAssert bl808RfTxPowerTable[row][8] == expected[8] - (coarse * 30).int16
+        doAssert rfPriTxPowerRow(row)[7] == expected[7] + residual.int16
+        doAssert rfPriTxPowerRow(row)[8] == expected[8] - (coarse * 30).int16
         for field in 0 ..< 7:
-          doAssert bl808RfTxPowerTable[row][field] == expected[field]
+          doAssert rfPriTxPowerRow(row)[field] == expected[field]
     for slot in 0 ..< 13:
       let expected = RfPriTxPowerTableIndexDefault[slot]
-      doAssert bl808RfTxPowerTableIndex[slot] ==
+      doAssert rfPriTxPowerIndex(slot) ==
         (if slot < 7: expected else: expected - coarse.int16)
 for (lowPower, normal, expectedDelta) in [
   (32767'i16, -32768'i16, -1'i16),
@@ -97,14 +93,14 @@ for (lowPower, normal, expectedDelta) in [
   writes = 0
   rf_pri_set_channel_lp_pwr_comp(1)
   doAssert writes == 1 and bl808RfLowPowerTableDelta == expectedDelta
-  doAssert bl808RfTxPowerTable[7][7] ==
+  doAssert rfPriTxPowerRow(7)[7] ==
     RfPriTxPowerTableDefault[7][7] + expectedDelta
 for invalid in [0'u32, 15'u32, high(uint32)]:
   writes = 0
-  let beforeTable = bl808RfTxPowerTable
-  let beforeIndices = bl808RfTxPowerTableIndex
+  let beforeTable = powerRows()
+  let beforeIndices = powerIndices()
   rf_pri_set_channel_lp_pwr_comp(invalid)
-  doAssert writes == 0 and bl808RfTxPowerTable == beforeTable
-  doAssert bl808RfTxPowerTableIndex == beforeIndices
+  doAssert writes == 0 and powerRows() == beforeTable
+  doAssert powerIndices() == beforeIndices
 '''
     run_program(tmp_path, mode, source)

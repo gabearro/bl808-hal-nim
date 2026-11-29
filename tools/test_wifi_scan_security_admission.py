@@ -6,11 +6,12 @@ import pytest
 
 from test_wifi_disconnect_tx import FW, procedure
 from test_wifi_message_allocation import run_program
+from test_wifi_scan_rx_admission import scanu_forward_frame
 
 
 def source() -> str:
-    frame_handler = procedure((FW / "scan_station_ap_me.nim").read_text(),
-                              "scanu_frame_handler")
+    scan = (FW / "scan_station_ap_me.nim").read_text()
+    frame_handler = procedure(scan, "scanuPrepareFrameResult")
     admission = frame_handler.split(
         "  # Security flag filtering for undirected scan\n", 1)[1].split(
         "  # Find or allocate scan result entry\n", 1)[0]
@@ -25,6 +26,7 @@ proc ke_msg_forward_and_change_id(frame: pointer; id: uint16;
   doAssert frame == cast[pointer](0x1000)
   doAssert id == 0x804 and dest == 9 and source == 2
   inc forwards
+''' + scanu_forward_frame(scan) + r'''
 proc admit(flags: uint32; hasWpa, hasRsn: bool; caps: uint8;
            directed = false): bool =
   let frame = cast[pointer](0x1000)

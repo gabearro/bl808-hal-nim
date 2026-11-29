@@ -6,7 +6,7 @@ import pytest
 
 import test_wifi_channel_update as update
 from test_wifi_disconnect_tx import FW, procedure
-from test_wifi_message_allocation import TIM_METADATA_STUBS, run_program
+from test_wifi_message_allocation import AP_CONTROL_RESERVE_STUB, TIM_METADATA_STUBS, run_program
 
 
 PLATFORM = r'''
@@ -55,6 +55,9 @@ var
   keTaskDescs: array[9, TaskDesc]
   handlerDesc: KeMsgHandlerDesc
   lastResult: cint
+proc keTaskDescriptor(task: uint8): ptr TaskDesc =
+  if task.int < keTaskDescs.len: addr keTaskDescs[task]
+  else: nil
 proc vifChannelForIdx(index: uint8): ptr Vif = addr vifs[index]
 proc chanCtxtAt(p: pointer): ptr Context = cast[ptr Context](p)
 proc vifBssInfoBase(v: ptr Vif): pointer = addr v.bss[0]
@@ -324,7 +327,8 @@ for irq in [false, true]:
     let before = contexts
     me_beacon_check(0, frame.len.uint16, addr frame[0])
     doAssert live.len == 1 and keMsgQueueSent.first != nil
-    doAssert chanUpdateTags.vifBound and chanUpdateTags.vifIndex == 0
+    let tag = chanUpdateTagFor(cast[ptr KeMsgHdr](keMsgQueueSent.first))
+    doAssert tag != nil and tag.vifBound and tag.vifIndex == 0
     doAssert dispatchOne() == KeMsgConsumed
     if changeBinding:
       doAssert contexts == before and replies == 0
@@ -354,13 +358,14 @@ def source() -> str:
                  "mmConfigResumeAbandonedIdle"]:
         code = code.replace(procedure(code, name), "")
     code += update.mm_config_idle_source()
-    code += (FW / "channel_update.nim").read_text()
+    code += (FW / "message_identity.nim").read_text() + (FW / "channel_update.nim").read_text()
     code += r'''
 proc assertNoTag(header: pointer) =
   doAssert chanUpdateTagFor(cast[ptr KeMsgHdr](header)) == nil,
     "metadata remained linked at free"
 '''
     kernel = (FW / "kernel_mac_channel.nim").read_text()
+    code += AP_CONTROL_RESERVE_STUB
     for name in ["co_list_push_back", "co_list_pop_front", "ke_msg_try_alloc", "ke_msg_alloc",
                  "ke_msg_free", "ke_msg_free_payload", "ke_msg_send", "ke_task_schedule"]:
         code += procedure(kernel, name)

@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from test_wifi_disconnect_tx import procedure
+from test_wifi_disconnect_tx import procedure, tx_completion_event_source
 from test_wifi_frame_allocation import PLATFORM as ALLOCATION_PLATFORM
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -279,8 +279,9 @@ def test_confirm_publication(tmp_path: Path, mode: str, mutation: str | None) ->
         "txlFrameIdentityCurrent", "txlFrameSessionCurrent", "txlCaptureFrameCallback",
         "txlFrameCallbackCurrent", "txlInvokeFrameCallback", "txl_frame_free_list_pop",
         "txl_frame_get", "txl_frame_release", "noteMgmtTxConfirm", "txl_frame_cfm",
-        "txlFrameConfirmPending", "txl_frame_evt", "txl_cfm_push", "txlCfmPending", "txl_cfm_evt",
+        "txlFrameConfirmPending", "txl_frame_evt", "txl_cfm_push",
     ])
+    functions += tx_completion_event_source(tx)
     ack_bit = next(line for line in tx.splitlines() if line.startswith("const WifiTxFrameSuccessfulBit ="))
     functions = ack_bit + "\n" + functions
     if mutation and mutation.endswith("_order"):
@@ -288,7 +289,7 @@ def test_confirm_publication(tmp_path: Path, mode: str, mutation: str | None) ->
                 "event_order": "txl_cfm_evt"}[mutation]
         body = procedure(functions, name)
         if mutation == "event_order":
-            old = "            ipc_emb_txcfm(cast[pointer](node))\n"
+            old = "            txlPublishHostCompletion(cast[pointer](node), txHostNormal)\n"
             new = '            nimFwTrace2U32("[WIFI-NIMFW] cfm_evt ", 0, 0)\n' + old
         else:
             old = "    snapshot\n"

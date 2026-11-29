@@ -26,9 +26,9 @@ proc txl_cntrl_push_int(p: pointer; ac: uint8): uint8 =
   if pushResultOverride != 0: pushResultOverride else: status
 """)
     source = source.replace(procedure(source, "nimFwTrace2U32"), r"""
-proc nimFwTrace2U32(s: string; a, b: uint32) =
-  if s == "[WIFI-SCAN] probe_tx ": observe("trace1")
-  elif s == "[WIFI-SCAN] probe_fc ": observe("trace2")
+proc nimFwTrace2U32(s: cstring; a, b: uint32) =
+  if $s == "[WIFI-SCAN] probe_tx ": observe("trace1")
+  elif $s == "[WIFI-SCAN] probe_fc ": observe("trace2")
 """)
     return source + r"""
 const
@@ -286,7 +286,8 @@ def test_probe_lifetime(tmp_path: Path, mode: str, mutation: str | None) -> None
         probe = probe.replace("  let saved = irqSave()\n  defer: irqRestore(saved)\n", "")
     functions += cache + probe
     layout = (FW / "layout_types.nim").read_text()
-    types = "type\n"
+    # Extracted firmware views retain their packed host layout.
+    types = "{.pragma: wifiWordLayout, packed.}\ntype\n"
     for name in ["TxSessionIdentity", "MacDataFrameHeaderView", "MacQosDataFrameHeaderView",
                  "MacCtsFrameHeaderView", "ScanChannelEntry", "ScanSsidSlotView", "ScanStartReqPayload",
                  "ProbeReqFixedFrame", "ProbeReqFrameView"]:

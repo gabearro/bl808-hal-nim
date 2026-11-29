@@ -1,8 +1,7 @@
 # Beacon request identity lives after the wire payload in the same allocation.
 type
   ChanBcnRequestTag = object
-    next: ptr ChanBcnRequestTag
-    header: ptr KeMsgHdr
+    link: KeMsgIdentity
     identity: MmVifIdentity
     lease: ChanCtxtLease
     request: MmRemainOnChannelReqPayload
@@ -10,14 +9,11 @@ type
     published, claimed: bool
 
 var
-  chanBcnRequestTags {.wifiCtrl.}: ptr ChanBcnRequestTag
+  chanBcnRequestTags {.wifiCtrl.}: ptr KeMsgIdentity
   chanBcnPendingRequest {.wifiCtrl.}: ptr ChanBcnRequestTag
 
 proc chanBcnRequestTagFor(header: ptr KeMsgHdr): ptr ChanBcnRequestTag =
-  var tag = chanBcnRequestTags
-  while tag != nil:
-    if tag.header == header: return tag
-    tag = tag.next
+  cast[ptr ChanBcnRequestTag](keMsgFindIdentity(chanBcnRequestTags, header))
 
 proc chanBcnRequestReleasePending(tag: ptr ChanBcnRequestTag; clearFlag: bool) =
   if tag != nil and chanBcnPendingRequest == tag:
@@ -49,8 +45,7 @@ proc chanBcnRequestAllocate(identity: MmVifIdentity; lease: ChanCtxtLease;
   let start = cast[uint](result) + MmRemainOnChannelReqPayloadSize.uint + KeMsgTailSlack.uint
   let tag = cast[ptr ChanBcnRequestTag]((start + alignment - 1) and not (alignment - 1))
   tag[] = default(ChanBcnRequestTag)
-  tag.next = chanBcnRequestTags
-  tag.header = header
+  tag.link = KeMsgIdentity(next: chanBcnRequestTags, header: header)
   tag.identity = identity
   tag.lease = lease
   tag.interval = interval
@@ -58,7 +53,7 @@ proc chanBcnRequestAllocate(identity: MmVifIdentity; lease: ChanCtxtLease;
   tag.request.vifIdx = identity.index
   tag.request.durationMs = (interval - 5000'u32) div 1000
   tag.request.channel = channel
-  chanBcnRequestTags = tag
+  chanBcnRequestTags = addr tag.link
 
 proc chanBcnRequestPrune() =
   let saved = irqSave()
@@ -69,7 +64,7 @@ proc chanBcnRequestPrune() =
     chanBcnRequestReleasePending(tag, true)
 
 proc chanBcnRequestWireCurrent(tag: ptr ChanBcnRequestTag): bool =
-  let header = tag.header
+  let header = cast[ptr KeMsgHdr](tag.link.header)
   header.id == 0x34 and header.destId == 0 and header.srcId == 0 and
     header.paramLen == MmRemainOnChannelReqPayloadSize and
     equalMem(keMsgPayload(header), addr tag.request, sizeof(tag.request))
@@ -124,16 +119,8 @@ proc chanBcnRequestFinish(p: pointer; status: uint8) =
     chanBcnRequestReleasePending(tag, status != 0)
 
 proc chanBcnRequestForget(header: pointer) =
-  let saved = irqSave()
-  defer: irqRestore(saved)
-  var link = addr chanBcnRequestTags
-  while link[] != nil:
-    let tag = link[]
-    if tag.header == header:
-      chanBcnRequestReleasePending(tag, true)
-      link[] = tag.next
-      return
-    link = addr tag.next
+  let tag = cast[ptr ChanBcnRequestTag](keMsgRemoveIdentity(chanBcnRequestTags, header))
+  chanBcnRequestReleasePending(tag, true)
 
 proc chanBcnRequestReset() =
   let saved = irqSave()

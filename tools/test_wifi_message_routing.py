@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from test_wifi_disconnect_tx import FW, procedure
-from test_wifi_message_allocation import run_program
+from test_wifi_message_allocation import AP_CONTROL_RESERVE_STUB, run_program
 
 
 PLATFORM = r'''
@@ -96,10 +96,11 @@ def source() -> str:
              "chanBcnRequestForget"]
     hooks += ["mmEdcaForget"]
     for index, name in enumerate(hooks):
-        code += f"\nproc {name}(p: pointer) =\n  doAssert p == header\n  metadata[{index}] = false\n"
-    code += f"\nproc mmConfigForgetIdleOwner(p: pointer): bool =\n  doAssert p == header\n  metadata[{len(hooks)}] = false\n"
+        code += f"\nproc {name}(p: pointer) =\n  doAssert p == header and not interrupts\n  metadata[{index}] = false\n"
+    code += f"\nproc mmConfigForgetIdleOwner(p: pointer): bool =\n  doAssert p == header and not interrupts\n  metadata[{len(hooks)}] = false\n"
     start = kernel.index("template platformFree(")
     code += kernel[start:kernel.index("\n\n", start)] + "\n"
+    code += AP_CONTROL_RESERVE_STUB
     return code + procedure(kernel, "ke_msg_free") + procedure(kernel, "ke_msg_send")
 
 

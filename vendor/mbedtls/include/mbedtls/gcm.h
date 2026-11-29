@@ -61,7 +61,11 @@ typedef struct mbedtls_gcm_context {
 #else
     mbedtls_cipher_context_t MBEDTLS_PRIVATE(cipher_ctx);    /*!< The cipher context used. */
 #endif
+#if defined(BL808_MBEDTLS_DMA_GCM)
+    unsigned char MBEDTLS_PRIVATE(H)[16];                   /*!< GHASH subkey. */
+#else
     uint64_t MBEDTLS_PRIVATE(H)[MBEDTLS_GCM_HTABLE_SIZE][2]; /*!< Precalculated HTable. */
+#endif
     uint64_t MBEDTLS_PRIVATE(len);                           /*!< The total length of the encrypted data. */
     uint64_t MBEDTLS_PRIVATE(add_len);                       /*!< The total length of the additional data. */
     unsigned char MBEDTLS_PRIVATE(base_ectr)[16];            /*!< The first ECTR for tag. */
@@ -70,7 +74,11 @@ typedef struct mbedtls_gcm_context {
     unsigned char MBEDTLS_PRIVATE(mode);                     /*!< The operation to perform:
                                                               #MBEDTLS_GCM_ENCRYPT or
                                                               #MBEDTLS_GCM_DECRYPT. */
+#if defined(BL808_MBEDTLS_DMA_GCM)
+    unsigned char MBEDTLS_PRIVATE(hw_slot);                  /*!< Hardware counters' key size index. */
+#else
     unsigned char MBEDTLS_PRIVATE(acceleration);             /*!< The acceleration to use. */
+#endif
 }
 mbedtls_gcm_context;
 

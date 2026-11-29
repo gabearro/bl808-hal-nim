@@ -2,8 +2,11 @@
 #                  PLATFORM INTEGRATION (bl_*)
 # ###########################################################################
 
-proc bl_supplicant_init() {.importc: "bl_supplicant_init", cdecl.}
-  ## External: initializes WPA supplicant layer.
+when defined(bl808WifiStationOnly):
+  proc bl808_station_supplicant_init() {.importc: "bl808_station_supplicant_init", cdecl.}
+else:
+  proc bl_supplicant_init() {.importc: "bl_supplicant_init", cdecl.}
+    ## External: initializes WPA supplicant layer.
 
 proc bl_init*(): bool {.exportc, cdecl, discardable.} =
   ## Initialize platform layer (60 bytes in blob).
@@ -21,7 +24,10 @@ proc bl_init*(): bool {.exportc, cdecl, discardable.} =
   ke_init()
   nimFwTrace("[WIFI-NIMFW] ke_init done")
   nimFwTrace("[WIFI-NIMFW] bl_supplicant_init begin")
-  bl_supplicant_init()
+  when defined(bl808WifiStationOnly):
+    bl808_station_supplicant_init()
+  else:
+    bl_supplicant_init()
   nimFwTrace("[WIFI-NIMFW] bl_supplicant_init done")
   true
 
@@ -44,7 +50,8 @@ proc bl_reset_evt*() {.exportc, cdecl.} =
   mm_reset()
   vif_mgmt_reset()
   smSaQueryClearResetTimer()
-  apmResumeHaltRollback()
+  when not defined(bl808WifiStationOnly):
+    apmResumeHaltRollback()
   ke_evt_clear(0x04000000'u32)
   # Load-bearing: the only release for MM requests saved while MM was already
   # idle - a timed-out reset request, and requests kept after the busy-MAC
@@ -65,7 +72,7 @@ proc wifiMainHasPendingWork(): bool
 const BlNapWaking = 2'u32
 
 {.emit: "__attribute__((optimize(\"crossjumping\"))) void bl_sleep_schedule(void);".}
-proc bl_sleep_schedule*() {.exportc, cdecl.} =
+proc bl_sleep_schedule*() {.exportc, cdecl, noinline.} =
   ## Sleep requires enabled/idle PS state and no on-channel VIF flags.
   ## Keep the pure-Nim pending-work guard before the vendor PS/VIF decision.
   let pmState = wifi_hosal_pm_state_run()
@@ -226,29 +233,30 @@ proc pmBleRf(argument: pointer): cint {.cdecl.} =
 proc bl_pm_ops_register*(): uint32 {.exportc, cdecl.} =
   ## Preserve the vendor's event/code/capability/priority order and contexts.
   ## Internal operations use adapters for the PM int(void *) callback ABI.
+  type PmCallback = proc(argument: pointer): cint {.cdecl.}
   proc wifi_hosal_pm_event_register(event: cint; code, capBit: uint32;
-      priority: uint16; callback, argument: pointer; enable: cint): cint
-      {.importc, cdecl, discardable.}
+      priority: uint16; callback: PmCallback; argument: pointer; enable: cint): cint
+      {.importc, cdecl, discardable, header: "wifi_hosal.h".}
   napSleepActive = 1
-  wifi_hosal_pm_event_register(1, 0, 2, 13, cast[pointer](pmWaitMacIdle), nil, 1)
-  wifi_hosal_pm_event_register(1, 1, 16, 20, cast[pointer](pmSetCoexMode), cast[pointer](2'u), 1)
-  wifi_hosal_pm_event_register(1, 1, 4, 125, cast[pointer](pmSetMacDoze), nil, 1)
-  wifi_hosal_pm_event_register(1, 1, 8, 150, cast[pointer](wifi_hosal_rf_turn_off), nil, 1)
-  wifi_hosal_pm_event_register(2, 2, 16, 5, cast[pointer](pmSetCoexMode), cast[pointer](1'u), 1)
-  wifi_hosal_pm_event_register(2, 2, 8, 10, cast[pointer](wifi_hosal_rf_turn_on), nil, 1)
-  wifi_hosal_pm_event_register(2, 2, 8, 11, cast[pointer](pmRestoreChannel), nil, 1)
-  wifi_hosal_pm_event_register(2, 2, 4, 34, cast[pointer](pmWakePre), nil, 1)
-  wifi_hosal_pm_event_register(2, 2, 2, 36, cast[pointer](pmWaitMacPrestate), nil, 1)
-  wifi_hosal_pm_event_register(2, 2, 4, 140, cast[pointer](pmWakeDone), nil, 1)
-  wifi_hosal_pm_event_register(2, 0, 2, 60, cast[pointer](pmRecoverMac), nil, 0)
-  wifi_hosal_pm_event_register(4, 0, 32, 20, cast[pointer](pmCheckForcedSleep), nil, 1)
-  wifi_hosal_pm_event_register(4, 1, 2, 8, cast[pointer](wifi_hosal_rf_turn_on), nil, 0)
-  wifi_hosal_pm_event_register(4, 1, 2, 18, cast[pointer](pmRestoreChannel), nil, 0)
-  wifi_hosal_pm_event_register(3, 0, 4, 100, cast[pointer](wifi_hosal_rf_turn_on), nil, 0)
-  wifi_hosal_pm_event_register(3, 0, 4, 123, cast[pointer](pmRestoreChannel), nil, 0)
-  wifi_hosal_pm_event_register(0, 3, 16, 35, cast[pointer](pmSetCoexMode), nil, 1)
-  wifi_hosal_pm_event_register(5, 0, 8, 10, cast[pointer](pmBleRf), cast[pointer](1'u), 1)
-  wifi_hosal_pm_event_register(5, 1, 8, 20, cast[pointer](pmBleRf), nil, 1)
+  wifi_hosal_pm_event_register(1, 0, 2, 13, pmWaitMacIdle, nil, 1)
+  wifi_hosal_pm_event_register(1, 1, 16, 20, pmSetCoexMode, cast[pointer](2'u), 1)
+  wifi_hosal_pm_event_register(1, 1, 4, 125, pmSetMacDoze, nil, 1)
+  wifi_hosal_pm_event_register(1, 1, 8, 150, wifi_hosal_rf_turn_off, nil, 1)
+  wifi_hosal_pm_event_register(2, 2, 16, 5, pmSetCoexMode, cast[pointer](1'u), 1)
+  wifi_hosal_pm_event_register(2, 2, 8, 10, wifi_hosal_rf_turn_on, nil, 1)
+  wifi_hosal_pm_event_register(2, 2, 8, 11, pmRestoreChannel, nil, 1)
+  wifi_hosal_pm_event_register(2, 2, 4, 34, pmWakePre, nil, 1)
+  wifi_hosal_pm_event_register(2, 2, 2, 36, pmWaitMacPrestate, nil, 1)
+  wifi_hosal_pm_event_register(2, 2, 4, 140, pmWakeDone, nil, 1)
+  wifi_hosal_pm_event_register(2, 0, 2, 60, pmRecoverMac, nil, 0)
+  wifi_hosal_pm_event_register(4, 0, 32, 20, pmCheckForcedSleep, nil, 1)
+  wifi_hosal_pm_event_register(4, 1, 2, 8, wifi_hosal_rf_turn_on, nil, 0)
+  wifi_hosal_pm_event_register(4, 1, 2, 18, pmRestoreChannel, nil, 0)
+  wifi_hosal_pm_event_register(3, 0, 4, 100, wifi_hosal_rf_turn_on, nil, 0)
+  wifi_hosal_pm_event_register(3, 0, 4, 123, pmRestoreChannel, nil, 0)
+  wifi_hosal_pm_event_register(0, 3, 16, 35, pmSetCoexMode, nil, 1)
+  wifi_hosal_pm_event_register(5, 0, 8, 10, pmBleRf, cast[pointer](1'u), 1)
+  wifi_hosal_pm_event_register(5, 1, 8, 20, pmBleRf, nil, 1)
   0'u32
 
 proc bl_wifi_timer_arm*(timer: pointer, delayMs: uint32,
@@ -294,7 +302,9 @@ proc bl_wifi_unregister_wpa_cb_internal*(): cint {.exportc, cdecl.} =
   0
 
 proc bl_wifi_set_appie_internal*(vifIdx: uint8, ieType: cint, ie: pointer,
-                                 ieLen: uint16, sta: bool): cint {.exportc, cdecl.} =
+                                 ieLen: uint16, sta: bool): cint
+    {.exportc: (when defined(bl808WifiNimFw): "bl808_nim_wifi_set_appie"
+               else: "bl_wifi_set_appie_internal"), cdecl.} =
   ## Set application IE for frames.
   ## From blob (36 instrs):
   ##   ieType==0: calls internal assoc IE handler(vifIdx, ie, ieLen&0xFF)
@@ -321,7 +331,9 @@ proc bl_wifi_set_appie_internal*(vifIdx: uint8, ieType: cint, ie: pointer,
     smEnvView().vendorIeLen = ieLen
   0
 
-proc bl_wifi_unset_appie_internal*(vifIdx: uint8, ieType: cint): cint {.exportc, cdecl.} =
+proc bl_wifi_unset_appie_internal*(vifIdx: uint8, ieType: cint): cint
+    {.exportc: (when defined(bl808WifiNimFw): "bl808_nim_wifi_unset_appie"
+               else: "bl_wifi_unset_appie_internal"), cdecl.} =
   ## Unset application IE.
   ## From blob (6 instrs): tail-calls bl_wifi_set_appie_internal(vifIdx, ieType, nil, 0).
   bl_wifi_set_appie_internal(vifIdx, ieType, nil, 0, false)
@@ -355,7 +367,7 @@ proc captureSupplicantKeyOwner(vifIdx, staIdx, role: uint8;
     owner.macAddr = sta.macAddr
   true
 
-proc supplicantKeyOwnerCurrent(owner: SupplicantKeyOwner): bool =
+proc supplicantKeyOwnerCurrent(owner {.byref.}: SupplicantKeyOwner): bool =
   if rxVifEpochs[owner.vif] != owner.vifEpoch or
       vifChannelForIdx(owner.vif).vifType != owner.role:
     return false
@@ -419,7 +431,9 @@ proc setKey(vifIdx: uint8, a1Byte: uint8, keyIdxOrPairwise: uint8,
 
 proc bl_wifi_set_ap_key_internal*(vifIdx, staIdx: uint8, alg: uint32,
     keyIdx: int32, keyData: pointer, keyLen: csize_t,
-    pairwise: bool): cint {.exportc, cdecl.} =
+    pairwise: bool): cint
+    {.exportc: (when defined(bl808WifiNimFw): "bl808_nim_wifi_set_ap_key"
+               else: "bl_wifi_set_ap_key_internal"), cdecl.} =
   ## Matches supplicant_api.h; ALG_NONE, not a group key, selects deletion.
   let saved = irqSave()
   defer: irqRestore(saved)
@@ -442,7 +456,7 @@ proc bl_wifi_set_ap_key_internal*(vifIdx, staIdx: uint8, alg: uint32,
   let logFn = getLogFunc(204)
   if logFn != nil:
     cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](logFn)(
+              format: cstring) {.cdecl, varargs, raises: [].}](logFn)(
       1, nil, "supplicant_api.c", 192,
       "bl_wifi_set_ap_key_internal: vif_idx %u, sta_idx %u, alg %u, key_idx %u, key_len %u, pairwise %d\r\n",
       vifIdx.cuint, staIdx.cuint, alg.cuint, cast[cuint](keyIdx),
@@ -453,7 +467,9 @@ proc bl_wifi_set_ap_key_internal*(vifIdx, staIdx: uint8, alg: uint32,
 
 proc bl_wifi_set_sta_key_internal*(vifIdx: uint8, staIdx: uint8, alg: uint32,
     keyIdx: int32, setTx: int32, seqData: pointer, seqLen: csize_t,
-    keyData: pointer, keyLen: csize_t, pairwise: bool): cint {.exportc, cdecl.} =
+    keyData: pointer, keyLen: csize_t, pairwise: bool): cint
+    {.exportc: (when defined(bl808WifiNimFw): "bl808_nim_wifi_set_sta_key"
+               else: "bl_wifi_set_sta_key_internal"), cdecl.} =
   let saved = irqSave()
   defer: irqRestore(saved)
   var owner: SupplicantKeyOwner
@@ -513,7 +529,7 @@ proc bl_wifi_set_igtk_internal*(vifIdx, staIdx: uint8, keyIdx: uint16,
   let logFn = getLogFunc(204)
   if logFn != nil:
     cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](logFn)(
+              format: cstring) {.cdecl, varargs, raises: [].}](logFn)(
       1, nil, "supplicant_api.c", 237,
       "%s: vif_idx %u, sta_idx %u, key_idx %u, hw_key_idx %u\r\n",
       cstring("bl_wifi_set_igtk_internal"), vifIdx.cuint, staIdx.cuint,
@@ -584,7 +600,7 @@ proc bl_wifi_ap_deauth_internal*(vifIdx, staIdx: uint8, reason: uint32): cint {.
   let logFn = getLogFunc(0xCC)
   if logFn != nil:
     cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](logFn)(
+              format: cstring) {.cdecl, varargs, raises: [].}](logFn)(
       1, nil, "supplicant_api.c", 22,
       "bl_wifi_ap_deauth_internal: vif_idx %u, sta_idx %u, reason %lu\r\n",
       vifIdx.cuint, staIdx.cuint, reason.culong)
@@ -598,7 +614,7 @@ proc bl_wifi_auth_done_internal*(staIdx: uint8; reasonCode: uint16): bool {.expo
   let logFn = getLogFunc(204)
   if logFn != nil:
     cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](logFn)(
+              format: cstring) {.cdecl, varargs, raises: [].}](logFn)(
       1, nil, "supplicant_api.c", 29,
       "bl_wifi_auth_done_internal: sta_idx %u, reason_code %u\r\n",
       staIdx.cuint, reasonCode.cuint)
@@ -655,7 +671,7 @@ proc bl_wifi_wpa_ptk_init_done_internal*(staIdx: uint8): bool {.exportc, cdecl.}
   let logFn = getLogFunc(204)
   if logFn != nil:
     cast[proc(level: uint32; tag, file: cstring; line: cint;
-              format: cstring) {.cdecl, varargs.}](logFn)(
+              format: cstring) {.cdecl, varargs, raises: [].}](logFn)(
       1, nil, "supplicant_api.c", 99,
       "bl_wifi_wpa_ptk_init_done_internal: sta_idx %u\r\n", staIdx.cuint)
   apm_handle_auth_done(cast[pointer](staIdx.uint))

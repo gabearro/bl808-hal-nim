@@ -1,10 +1,10 @@
 proc clearHostname() =
-  for hostnameByteIndex in 0 ..< wifiMgmr.hostname.len:
-    wifiMgmr.hostname[hostnameByteIndex] = 0.cchar
+  for hostnameByteIndex in 0 ..< wifiHostname.len:
+    wifiHostname[hostnameByteIndex] = 0.cchar
 
 proc putHostnameChar(pos: var int; ch: char) =
-  if pos < wifiMgmr.hostname.len - 1:
-    wifiMgmr.hostname[pos] = ch.cchar
+  if pos < wifiHostname.len - 1:
+    wifiHostname[pos] = ch.cchar
     inc pos
 
 proc putHostnameHex(pos: var int; value: uint8) =
