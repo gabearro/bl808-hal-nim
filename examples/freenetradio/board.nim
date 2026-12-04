@@ -31,14 +31,14 @@ const
   I2sFsPin* {.intdefine.} = 21
   I2sDoPin* {.intdefine.} = 23
 
+  radioOledSpiSwap {.booldefine.} = false
+  OledSpiSwap* = radioOledSpiSwap
+    ## Swap the SPI0 data pads and default OLED SDIN to GPIO26.
   OledSclkPin* {.intdefine.} = 27
-  OledSdinPin* {.intdefine.} = 25
+  OledSdinPin* {.intdefine.} = (if OledSpiSwap: 26 else: 25)
   OledCsPin* {.intdefine.} = 24
   OledDcPin* {.intdefine.} = 28
   OledResPin* {.intdefine.} = 29
-  OledSpiSwap* = defined(radioOledSpiSwap)
-    ## Build with -d:radioOledSpiSwap -d:OledSdinPin=26 if the panel stays
-    ## dark: it swaps which of the two SPI data pads is the output.
   OledSpiHz* = 9_000_000
     ## The SSD1322 takes at most 10 MHz.
 
@@ -64,6 +64,7 @@ static:
   doAssert I2sDoPin mod 4 == 3, "I2S_DO needs a GPIO with pin mod 4 == 3"
   doAssert OledSclkPin mod 4 == 3, "SPI_SCLK needs a GPIO with pin mod 4 == 3"
   doAssert OledSdinPin mod 4 == (if OledSpiSwap: 2 else: 1),
-    "the OLED data pin must be the SPI pad that is the master's output"
+    "OledSdinPin must have GPIO mod 4 == 1 with radioOledSpiSwap=false " &
+    "or GPIO mod 4 == 2 with radioOledSpiSwap=true (defaults: GPIO25 or GPIO26)"
   doAssert PresetFirstSector + 99 <= StoreSectors
   doAssert StoreSectors * FlashSector <= AppDataFlashLen.int

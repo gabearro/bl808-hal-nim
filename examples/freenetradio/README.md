@@ -43,7 +43,7 @@ From `board.nim`. Every pin can be changed at build time with `-d:<Name>=<gpio>`
 | DAC **XSMT** | 3V3 (if the module has this pin) | |
 | DAC **VIN** / **GND** | 3V3 (or 5V) / GND | |
 | OLED **SCLK (D0)** | GPIO27 | `OledSclkPin` |
-| OLED **SDIN (D1)** | GPIO25 | `OledSdinPin` |
+| OLED **SDIN (D1)** | GPIO25 (GPIO26 with `radioOledSpiSwap=true`) | `OledSdinPin` |
 | OLED **CS** | GPIO24 | `OledCsPin` |
 | OLED **D/C** | GPIO28 | `OledDcPin` |
 | OLED **RES** | GPIO29 | `OledResPin` |
@@ -51,7 +51,9 @@ From `board.nim`. Every pin can be changed at build time with `-d:<Name>=<gpio>`
 | IR receiver **S** (signal) | GPIO19 | `IrPin` |
 | IR receiver **+** / **−** | 3V3 / GND | |
 
-BL808 pin functions repeat every four GPIOs: BCLK needs `gpio mod 4 = 0`, FS `1`, I2S data out `3`, SPI data `1`, SPI clock `3`. The map stays clear of the console (14, 15), JTAG (6, 7, 12, 13), the microSD nets (0–5) and the D0 console (16, 17). If the panel stays dark, the SPI data pad may be the other one of the pair: rebuild with `-d:radioOledSpiSwap -d:OledSdinPin=26` and move the wire to GPIO26.
+BL808 pin functions repeat every four GPIOs: BCLK needs `gpio mod 4 = 0`, FS `1`, I2S data out `3`, and SPI clock `3`. SPI0 data out uses `1` by default and `2` with the swap enabled. The map stays clear of the console (14, 15), JTAG (6, 7, 12, 13), the microSD nets (0–5) and the D0 console (16, 17).
+
+On the Ox64 header, GPIO25 is pin 16 and GPIO26 is pin 20. To use GPIO26 for SDIN, wire OLED D1 to pin 20 and build with `-d:radioOledSpiSwap=true` (`--nim-define radioOledSpiSwap=true` with `hw_validate.py`). This sets the SPI0 swap bit and selects GPIO26 by default. Use `OledSdinPin` only if you wired SDIN to a different GPIO in the selected data-pad group. [Ox64 header pinout](https://pine64.org/documentation/Ox64/images/ox64_pinout.png)
 
 ## Quick start
 
@@ -111,7 +113,7 @@ supplicant. SAE uses the software scalar multiplication with blinding.
 | `-d:radioDiag` | Adds `GET /stats`, `POST /stats/reset` and `GET /screen/stream`, lengthens the web request deadline from 5 s to 60 s, and measures stack use. |
 | `-d:radioProfiler` | Enables on-demand cycle counts, hardware events, and audio timing captures. |
 | `-d:radioNoTls` | Builds without `bl808/kernel/tls`; `https://` URLs then fail with a message. |
-| `-d:radioOledSpiSwap` | Use the other SPI data pad (see Wiring). |
+| `-d:radioOledSpiSwap=true` | Swap the SPI0 data pads and default OLED SDIN to GPIO26 (see Wiring). |
 | `-d:StoreOffset=<n>` | Where the 512 KB preset and settings store starts in flash (default: the HAL's application-data partition, `0x680000`). Numeric defines take decimal values only. |
 | `-d:radioRingAddress=<n>` `-d:radioRingFrames=<n>` | Place the I2S ring and DMA list at a fixed address. The default FreeNetRadio ring is 12,288 four-byte frames. |
 | `-d:bl808MbedTlsSoftware` | The repository's switch for TLS without the crypto engines; see `src/bl808/mbedtls/build.nim` for the per-engine ones (SHA-256, SHA-512, AES, P-256, RSA). |
@@ -255,7 +257,7 @@ The same build can say where the processor's time goes, which is how the drop-ou
 
 `tools/pincheck.nim` turns the captures and the I2S report into pass/fail lines (its header has the commands). `tests/t_panel.nim` plays the driver's bytes into a model of the SSD1322 written from the controller's command table.
 
-What this cannot show: the BL808 reads a pad back only while the pad is a GPIO, so BCK, LCK, DIN, SCLK and SDIN themselves are not observed. That the pins carry those signals rests on the pin function numbers and the vendor's pin tables; it takes the real parts or a logic analyser to see it. The first thing to try if the panel stays dark is still `-d:radioOledSpiSwap`.
+The BL808 reads a pad back only in GPIO mode. To check BCK, LCK, DIN, SCLK or SDIN directly, probe those pins with a logic analyzer. For a dark panel, check that the module is set for 4-wire SPI and that its SDIN wire matches the build setting in Wiring.
 
 Two things found this way. GPIO19, the default IR pin, is held high by something on the board that was tested (`GET /selftest/pulls` lists which unused pins follow their pull resistors); a VS1838B idles high and pulls low, so that is no obstacle, but the pull-resistor test needs a floating pin (`-d:IrPin=18`). And a capture slows the CPU while it runs, so frame times measured from a full-speed capture (`t=fast`) are longer than the real ones.
 
