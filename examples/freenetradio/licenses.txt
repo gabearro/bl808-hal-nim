@@ -11,3 +11,4 @@ wpa_supplicant|Jouni Malinen and contributors|BSD-3-Clause
 bl_iot_sdk|Bouffalo Lab|Apache-2.0
 Nim|Andreas Rumpf and contributors|MIT
 libgcc|Free Software Foundation|GPL-3.0 + GCC exception
+rusty_aac (Nim adaptation)|Mata Network|Apache-2.0

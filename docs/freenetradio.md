@@ -1,8 +1,8 @@
 # FreeNetRadio on the Ox64
 
-FreeNetRadio plays MP3 internet radio through an I2S DAC and drives an SSD1322
-OLED. M0 owns the radio application, Wi-Fi, audio output, and display. An
-optional D0 worker takes over MP3 decoding. Playback, Wi-Fi association, and
+FreeNetRadio plays MP3, AAC-LC, and AAC-ELD internet radio through an I2S DAC
+and drives an SSD1322 OLED. M0 owns the radio application, Wi-Fi, audio output, and display. An
+optional D0 worker takes over MP3 decoding. AAC runs on M0. Playback, Wi-Fi association, and
 the opt-in profiling paths have run on the Ox64.
 
 Use the [example guide](../examples/freenetradio/README.md) for the wiring
@@ -65,7 +65,7 @@ Pass the same define when flashing through the harness.
 The worker uses fused floating-point operations and can round differently
 from the M0 decoder. M0 resumes local decoding if the worker stops responding.
 A D0 build should be checked with the exact same MP3 stream and volume as its
-M0 comparison. The radio profiler's MP3 region measures M0 work, including
+M0 comparison. The radio profiler's decode region measures M0 work, including
 the cost of interacting with the worker. Use the [D0 profiling
 path](profiling.md#d0-retire-monitor) for D0-side measurements when the target
 build supports that observer.

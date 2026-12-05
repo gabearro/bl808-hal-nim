@@ -1,11 +1,11 @@
-## The audio task: MP3 decode, EQ, volume, fades and meters into the I2S ring
+## The audio task: MP3/AAC decode, EQ, volume, fades and meters into the I2S ring
 ## (upstream `radio::audio_task`). All of the logic is in `player.nim`; this
 ## file gives it the real decoder and DAC, the buffers that are too big for
 ## anything but the heap, and a loop to run in. Firmware only.
 
 import bl808/kernel/cps
 import ./mp3dec, ./i2s_ring, ./i2s_out, ./player, ./diag, ./timebase
-import ./mp3_d0_client
+import ./mp3_d0_client, ./aacdec
 when defined(bl808m0) and defined(radioProfiler):
   import bl808/kernel/profiler
   import ./status
@@ -14,7 +14,8 @@ type
   Audio = object
     player: Player
     decoder: Mp3Decoder                          # ~22 KB
-    window: array[Window, byte]
+    aac: ptr AacDecoder
+    window: array[MaxAacFrameBytes, byte]
     pcm: array[MaxSamplesPerFrame, int16]
 
 var audio: ptr Audio
@@ -38,6 +39,25 @@ proc spectrumOf(ctx: pointer; energy: var array[SpectrumBands, float32]): uint32
     if workerEnabled:
       return workerSpectrum(energy)
   cast[ptr Mp3Decoder](ctx)[].takeSpectrum(energy)
+
+proc decodeAac(ctx: pointer; input: openArray[byte]; pcm: var openArray[int16];
+               info: var FrameInfo): tuple[consumed: int, status: DecodeStatus] {.nimcall.} =
+  let a = cast[ptr Audio](ctx)
+  if a.aac == nil:
+    a.aac = createShared(AacDecoder)
+  when defined(bl808m0) and defined(radioProfiler):
+    let span = beginProfileSpan()
+  result = a.aac[].decode(input, pcm, info)
+  when defined(bl808m0) and defined(radioProfiler):
+    endProfileSpan(span, prDecode, work = (result.status == dsDecoded).uint32)
+
+proc aacSpectrum(ctx: pointer; energy: var array[SpectrumBands, float32]): uint32 {.nimcall.} =
+  cast[ptr Audio](ctx).aac[].takeSpectrum(energy)
+
+proc resetAac(ctx: pointer) {.nimcall.} =
+  let a = cast[ptr Audio](ctx)
+  if a.aac != nil:
+    a.aac[].reset()
 
 proc dacReadPos(): int {.nimcall.} = i2s_out.readPos()
 proc dacCommit(ring: var I2sRing) {.nimcall.} = i2s_out.commit(ring)
@@ -129,5 +149,7 @@ proc audioStart*() =
              cast[ptr UncheckedArray[int16]](addr audio.pcm[0]),
              dec,
              OutputOps(readPos: dacReadPos, commit: dacCommit,
-                       setSampleRate: dacSetSampleRate, actualRate: dacActualRate))
+                       setSampleRate: dacSetSampleRate, actualRate: dacActualRate),
+             DecoderOps(ctx: audio, decode: decodeAac, takeSpectrum: aacSpectrum, reset: resetAac),
+             MaxAacFrameBytes, looksLikeAac)
   discard audioTask()

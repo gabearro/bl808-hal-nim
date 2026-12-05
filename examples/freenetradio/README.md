@@ -1,6 +1,6 @@
 # FreeNetRadio on the BL808 (Pine64 Ox64)
 
-A Nim port of [FreeNetRadio](https://github.com/alexhorner/freenetradio) (Rust, WCH CH32V307, MIT) to the BL808's M0 core, as an example for this HAL. It is an internet radio: it plays MP3 streams through a PCM5102A I2S DAC, shows what is playing on a 256×64 SSD1322 OLED, and is controlled from a web page or an NEC infrared remote.
+A Nim port of [FreeNetRadio](https://github.com/alexhorner/freenetradio) (Rust, WCH CH32V307, MIT) to the BL808's M0 core, as an example for this HAL. It is an internet radio: it plays MP3 and AAC streams through a PCM5102A I2S DAC, shows what is playing on a 256×64 SSD1322 OLED, and is controlled from a web page or an NEC infrared remote.
 
 The application, including the decoders, player, and rendering code,
 is written in Nim. It uses the repository's Wi-Fi backend, lwIP,
@@ -11,7 +11,8 @@ flash workflow. This example guide covers wiring and operation.
 
 ## What it does
 
-- Plays MP3 internet radio over `http://` and `https://` (Icecast/Shoutcast), follows redirects (up to 6) and `.m3u` / `.pls` playlists, and shows the station name and the ICY "now playing" title. AAC and Ogg streams are reported as unsupported.
+- Plays MP3, AAC-LC in ADTS or LOAS/LATM, and AAC-ELD in LOAS/LATM over HTTP and HTTPS. The radio follows redirects and station playlists and shows ICY metadata.
+- AAC playback supports mono and stereo in a single LATM layer. AAC-ELD supports 480- and 512-sample frames. HE-AAC and ELD with SBR play the core audio at its core sample rate. MP4/M4A, HLS, and xHE-AAC are outside this streaming format support.
 - Status bar, scrolling station and title, stereo VU meters or a 40-band spectrum analyser (or both, alternating), message boxes, a boot animation, and a logo screen that dims after 10 s and can show the time.
 - Volume on a perceptual curve, mute, a three-band equaliser with presets, click-free fades.
 - A web page (`http://<address>/`) to play a URL, set the volume, edit and play the 99 presets, and press the buttons of a virtual remote; an HTTP API behind it.
@@ -150,8 +151,8 @@ From the repository root:
 )
 ```
 
-The tests cover the MP3 decoder, player, stream, display, controls, and
-HTTP server. `t_stream_https` launches a local `openssl s_server` and
+The tests cover the MP3 and AAC decoders, player, stream, display, controls,
+and HTTP server. `t_stream_https` launches a local `openssl s_server` and
 skips its HTTPS cases if `openssl` is unavailable.
 
 ## Flash and open the radio
@@ -280,6 +281,7 @@ D0 retire monitor, and the FreeNetRadio hardware-counter and audio captures.
 | `freenetradio.nim`, `freenetradio.nims` | `main`: memory, console, init order, task start; the build's lwIP setting |
 | `board.nim` | pins, flash layout |
 | `mp3dec.nim`, `mp3tables.nim` | MP3 decoder (port of `nanomp3-core`, with the spectrum patch) |
+| `aacdec.nim`, `aac/` | Native Nim ADTS and LOAS/LATM decoding, spectral tools and synthesis |
 | `player.nim`, `eq.nim`, `i2s_ring.nim`, `i2s_out.nim`, `audio_task.nim` | decode loop, equaliser, fades, I2S + DMA output |
 | `stream.nim`, `stream_task.nim`, `tlsbind.nim`, `tcpconn.nim`, `resolver.nim`, `dnsmsg.nim`, `net_task.nim` | stream client, its TLS binding, TCP, DNS, Wi-Fi and DHCP |
 | `display.nim`, `gfx.nim`, `fonts.nim`, `framebuf.nim`, `ssd1322.nim`, `display_task.nim` | screens, drawing, fonts, panel driver |
@@ -292,4 +294,4 @@ D0 retire monitor, and the FreeNetRadio hardware-counter and audio captures.
 
 ## License
 
-FreeNetRadio is by Alexander Horner and released under the MIT License; this port is under the same terms as the rest of this repository (MIT). The components are listed in `licenses.txt`, on the radio (Settings → About) and at `GET /licenses`. The built-in stations are public streams from [SomaFM](https://somafm.com), which is not affiliated with either project.
+FreeNetRadio is by Alexander Horner and released under the MIT License; this port is under the same terms as the rest of this repository (MIT). The AAC decoder includes material adapted from [rusty_aac 2.3.0](https://docs.rs/crate/rusty_aac/2.3.0) under [Apache 2.0](aac/LICENSE-Apache-2.0). The components are listed in `licenses.txt`, on the radio (Settings → About) and at `GET /licenses`. The built-in stations are public streams from [SomaFM](https://somafm.com), which is not affiliated with either project.

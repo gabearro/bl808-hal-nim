@@ -20,8 +20,12 @@ type
       ## The network is down (or has no address yet); the stream picks up
       ## again by itself when it is back.
 
+  StreamCodec* = enum
+    scAuto, scMp3, scAac
+
   Status* = object
     phase*: Phase
+    codec*: StreamCodec   ## HTTP transport hint, or the codec detected by audio
     message*: Text[96]     ## error or end-of-stream explanation
     url*: Text[256]
     station*: Text[128]    ## icy-name (usually "Name: description")
@@ -106,6 +110,7 @@ proc setPhase*(phase: Phase; message: string) =
 proc beginGeneration*() =
   ## A play or stop was taken: the old stream's details no longer apply.
   player.generation += 1
+  player.codec = scAuto
   player.station.clear()
   player.title.clear()
   player.sampleRate = 0

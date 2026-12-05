@@ -521,15 +521,27 @@ proc processHead(c: var StreamClient; headLen: int) =
     c.deadlineMs = nowMs() + SocketTimeoutMs
     c.stage = sgPlaylist
     return
-  if has("aac") or has("mp4"):
-    c.fail "AAC streams aren't supported, only MP3"
+  if (has("mp4") or has("m4a")) and not has("latm"):
+    c.fail "Use an ADTS or LOAS/LATM stream for AAC"
     return
   if has("ogg") or has("opus") or has("flac"):
-    c.fail "Ogg/Opus/FLAC streams aren't supported, only MP3"
+    c.fail "Ogg/Opus/FLAC streams aren't supported"
     return
   if has("text/html"):
     c.fail "That URL is a web page, not an audio stream"
     return
+
+  let codec = if has("aac") or has("adts") or has("loas") or has("latm"): scAac
+              elif has("mpeg"): scMp3
+              else: scAuto
+  if codec != scAuto:
+    if player.phase in {phPlaying, phBuffering} and
+        player.codec != scAuto and player.codec != codec:
+      # The endpoint changed format on reconnect. Flush its old bytes.
+      pipe.stream.clear()
+      beginGeneration()
+      player.phase = phBuffering
+    player.codec = codec
 
   var metaint = 0'u64
   var value: Slice[int]

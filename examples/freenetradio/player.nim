@@ -1,4 +1,4 @@
-## Decoding and output: MP3 from the `pipe.stream` buffer into the I2S ring,
+## Decoding and output: compressed audio from the `pipe.stream` buffer into the I2S ring,
 ## with buffering, the equaliser, volume, sample-rate changes, meters and
 ## fading in/out around starts and stops (the audio half of upstream
 ## `src/radio.rs`: `audio_task` and `meter_level`).
@@ -44,7 +44,7 @@ type
     srYield   ## a frame was decoded: let the other tasks run, then continue
     srDecodePending ## wait for an outstanding asynchronous decode
 
-  DecodeFn* = proc(ctx: pointer; mp3: openArray[byte]; pcm: var openArray[int16];
+  DecodeFn* = proc(ctx: pointer; input: openArray[byte]; pcm: var openArray[int16];
                    info: var FrameInfo): tuple[consumed: int, status: DecodeStatus] {.nimcall.}
   SpectrumFn* = proc(ctx: pointer; energy: var array[SpectrumBands, float32]): uint32 {.nimcall.}
 
@@ -53,6 +53,7 @@ type
     decode*: DecodeFn
     takeSpectrum*: SpectrumFn
     decodeUs*: proc(): uint32 {.nimcall.}
+    reset*: proc(ctx: pointer) {.nimcall.}
 
   OutputOps* = object
     ## The DAC side. All four are required.
@@ -69,7 +70,11 @@ type
 
   Player* = object
     ring*: I2sRing
-    dec: DecoderOps
+    mp3, aac: DecoderOps
+    aacWindow: int
+    sniff: proc(input: openArray[byte]): bool {.nimcall.}
+    codec: StreamCodec
+    waitingForInput: bool
     output: OutputOps
     window: ptr UncheckedArray[byte]   ## `Window` bytes
     pcm: ptr UncheckedArray[int16]     ## `MaxSamplesPerFrame` samples
@@ -118,11 +123,14 @@ func volumeGain*(volume: int): int32 {.inline.} =
 
 proc initPlayer*(p: var Player; ringBuf: ptr UncheckedArray[int16];
                  window: ptr UncheckedArray[byte]; pcm: ptr UncheckedArray[int16];
-                 dec: DecoderOps; output: OutputOps) =
+                 dec: DecoderOps; output: OutputOps; aac: DecoderOps = DecoderOps();
+                 aacWindow = Window;
+                 sniff: proc(input: openArray[byte]): bool {.nimcall.} = nil) =
   ## `ringBuf` holds `RingLen` samples, `window` `Window` bytes and `pcm`
-  ## `MaxSamplesPerFrame` samples; the output is already running (silence)
+  ## `MaxSamplesPerFrame` samples. Supply `aacWindow` bytes when using AAC.
+  ## The output is already running (silence)
   ## at `InitialSampleRate`, reading from sample 0.
-  p = Player(dec: dec, output: output, window: window, pcm: pcm,
+  p = Player(mp3: dec, aac: aac, aacWindow: aacWindow, sniff: sniff, output: output, window: window, pcm: pcm,
              eq: initEq(), sampleRate: InitialSampleRate,
              generation: high(uint32), lastPassUs: nowUs())
   initRing(p.ring, ringBuf)
@@ -158,7 +166,11 @@ proc beginPass(p: var Player): bool =
   if st.generation != p.generation:
     p.generation = st.generation
     p.windowLen = 0
+    p.codec = st.codec
+    p.fullSinceSet = false
     p.playing = false
+    if p.aac.reset != nil:
+      p.aac.reset(p.aac.ctx)
     p.fadeOut()
   if phase notin {phBuffering, phPlaying}:
     if p.playing:
@@ -166,8 +178,11 @@ proc beginPass(p: var Player): bool =
       p.fadeOut()
     return false
 
+  if p.codec == scAuto and st.codec != scAuto:
+    p.codec = st.codec
   let buffered = stream.len + p.windowLen
-  st.bufferPct = uint8(buffered * 100 div (PipeLen + Window))
+  let capacity = if p.codec == scAac: p.aacWindow else: Window
+  st.bufferPct = uint8(buffered * 100 div (PipeLen + capacity))
 
   if not p.playing:
     if buffered < Prebuffer:
@@ -188,7 +203,7 @@ proc beginPass(p: var Player): bool =
   p.gain = volumeGain(volume)
   true
 
-proc emitFrame(p: var Player; info: FrameInfo; us: uint32) =
+proc emitFrame(p: var Player; dec: DecoderOps; info: FrameInfo; us: uint32) =
   ## One decoded frame: EQ, fade-in, volume and meters into the ring.
   p.decodeTotalUs += us
   p.decodeCount += 1
@@ -212,7 +227,7 @@ proc emitFrame(p: var Player; info: FrameInfo; us: uint32) =
     let (el, er) = p.eq.process(l, r)
     p.ring.push(int16(ashr(el.int32 * g, 15)), int16(ashr(er.int32 * g, 15)))
   var energy: array[SpectrumBands, float32]
-  let n = p.dec.takeSpectrum(p.dec.ctx, energy)
+  let n = dec.takeSpectrum(dec.ctx, energy)
   spectrum.publish(energy, n)
   st.sampleRate = p.output.actualRate(rate)
   st.bitrate = info.bitrateKbps.uint32
@@ -229,38 +244,50 @@ proc emitFrame(p: var Player; info: FrameInfo; us: uint32) =
 proc decodeOne(p: var Player): StepResult =
   ## One turn of upstream's decode loop.
   # Decode while there's room for a whole frame in the ring.
+  p.waitingForInput = false
   if p.ring.freeFrames <= MaxSamplesPerFrame div 2 + 64:
     return srWait
-  if p.windowLen < Window:
-    p.windowLen += stream.read(toOpenArray(p.window, p.windowLen, Window - 1))
-  if p.windowLen < MinDecodeInput:
+  let capacity = if p.codec == scAac: p.aacWindow else: Window
+  if p.windowLen < capacity:
+    p.windowLen += stream.read(toOpenArray(p.window, p.windowLen, capacity - 1))
+  if p.codec == scAuto and p.windowLen >= MinDecodeInput:
+    p.codec = if p.sniff != nil and p.sniff(toOpenArray(p.window, 0, p.windowLen - 1)):
+                scAac else: scMp3
+    st.codec = p.codec
+  let minInput = if p.codec == scAac: 3 else: MinDecodeInput
+  if p.windowLen < minInput:
+    p.waitingForInput = true
     return srWait
+  let dec = if p.codec == scAac: p.aac else: p.mp3
+  if dec.decode == nil: return srWait
   var info: FrameInfo
   let started = nowUs()
-  let (used, status) = p.dec.decode(p.dec.ctx, toOpenArray(p.window, 0, p.windowLen - 1),
-                                    toOpenArray(p.pcm, 0, MaxSamplesPerFrame - 1), info)
+  let (used, status) = dec.decode(dec.ctx, toOpenArray(p.window, 0, p.windowLen - 1),
+                                  toOpenArray(p.pcm, 0, MaxSamplesPerFrame - 1), info)
   if status == dsPending:
     return srDecodePending
-  let workerUs = if p.dec.decodeUs == nil: 0'u32 else: p.dec.decodeUs()
+  let workerUs = if dec.decodeUs == nil: 0'u32 else: dec.decodeUs()
   let us = if workerUs == 0: satU32(nowUs() - started) else: workerUs
   if used > 0:
     moveMem(addr p.window[0], addr p.window[used], p.windowLen - used)
   p.windowLen -= used
 
   case status
-  of dsDecoded: p.emitFrame(info, us)
+  of dsDecoded: p.emitFrame(dec, info, us)
   of dsNoFrame: stats.decodeErrors[0] += 1
   of dsReservoirUnavailable: stats.decodeErrors[1] += 1
   of dsCorrupt: stats.decodeErrors[2] += 1
   of dsUnsupportedLayer: stats.decodeErrors[3] += 1
   of dsPending: discard
+  p.waitingForInput = used == 0
   if used != 0: srYield else: srWait
 
 proc endPass(p: var Player) =
   ## Running dry: go back to buffering. If audio is still queued, fade it
   ## out; if the DMA already caught up, the output is silent anyway.
   let buffered = stream.len + p.windowLen
-  let starved = buffered < MinDecodeInput
+  let starved = if p.codec == scAac: p.waitingForInput and stream.len == 0
+                else: buffered < MinDecodeInput
   let queued = p.ring.queuedFrames
   let overtaken = p.ring.resyncIfUnderrun(p.output.readPos(), ResyncLeadFrames)
   if overtaken or (starved and queued < StarvedQueueFrames):
@@ -275,8 +302,8 @@ proc endPass(p: var Player) =
 
 proc step*(p: var Player): StepResult =
   ## Run the player a little; see `StepResult` for what to do next.
-  if p.waitingForDecode and
-      (p.generation != st.generation or st.phase notin {phBuffering, phPlaying}):
+  if p.generation != st.generation or (p.waitingForDecode and
+      st.phase notin {phBuffering, phPlaying}):
     p.inPass = false
     p.waitingForDecode = false
   if not p.inPass:

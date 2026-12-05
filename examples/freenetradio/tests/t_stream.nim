@@ -637,14 +637,22 @@ test "playlist errors":
 # Errors that are final
 # -----------------------------------------------------------------------------
 
+test "AAC MIME types use the same ICY audio pipe":
+  const U = "http://radio.example/live"
+  for mime in ["audio/aac", "audio/AACP", "audio/MP4A-LATM"]:
+    fresh(server("HTTP/1.0 200 OK\r\nContent-Type: " & mime &
+                 "\r\nIcy-MetaInt: 3\r\n\r\nabc\0def"))
+    playNow(U)
+    pumpUntil player.phase == phStopped
+    doAssert player.codec == scAac
+    doAssert audio == "abcdef"
+
 test "refusals by content type, status and response shape":
   const U = "http://radio.example/live"
-  expectError(U, "HTTP/1.0 200 OK\r\nContent-Type: audio/aac\r\n\r\n", "AAC streams aren't supported, only MP3")
-  expectError(U, "HTTP/1.0 200 OK\r\nContent-Type: audio/AACP\r\n\r\n", "AAC streams aren't supported, only MP3")
-  expectError(U, "HTTP/1.0 200 OK\r\nContent-Type: video/mp4\r\n\r\n", "AAC streams aren't supported, only MP3")
-  expectError(U, "HTTP/1.0 200 OK\r\nContent-Type: application/ogg\r\n\r\n", "Ogg/Opus/FLAC streams aren't supported, only MP3")
-  expectError(U, "HTTP/1.0 200 OK\r\nContent-Type: audio/opus\r\n\r\n", "Ogg/Opus/FLAC streams aren't supported, only MP3")
-  expectError(U, "HTTP/1.0 200 OK\r\nContent-Type: audio/flac\r\n\r\n", "Ogg/Opus/FLAC streams aren't supported, only MP3")
+  expectError(U, "HTTP/1.0 200 OK\r\nContent-Type: video/mp4\r\n\r\n", "Use an ADTS or LOAS/LATM stream for AAC")
+  expectError(U, "HTTP/1.0 200 OK\r\nContent-Type: application/ogg\r\n\r\n", "Ogg/Opus/FLAC streams aren't supported")
+  expectError(U, "HTTP/1.0 200 OK\r\nContent-Type: audio/opus\r\n\r\n", "Ogg/Opus/FLAC streams aren't supported")
+  expectError(U, "HTTP/1.0 200 OK\r\nContent-Type: audio/flac\r\n\r\n", "Ogg/Opus/FLAC streams aren't supported")
   expectError(U, "HTTP/1.0 200 OK\r\nContent-Type: Text/HTML; charset=utf-8\r\n\r\n<html>", "That URL is a web page, not an audio stream")
   expectError(U, "HTTP/1.0 404 Not Found\r\n\r\n", "The server replied with HTTP status 404")
   expectError(U, "HTTP/1.0 503 Busy\r\nContent-Type: audio/mpeg\r\n\r\n", "The server replied with HTTP status 503")

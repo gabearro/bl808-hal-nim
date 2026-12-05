@@ -5,7 +5,7 @@
 ##   nim c -r --skipUserCfg --skipParentCfg --skipProjCfg tests/t_player.nim
 
 import ../player, ../i2s_ring, ../mp3dec, ../eq, ../pipe, ../status, ../prefs,
-       ../spectrum, ../diag, ../timebase, ../text
+       ../spectrum, ../diag, ../timebase, ../text, ../aacdec
 
 template st: untyped = status.player
   ## The shared status (the module `player` hides the bare name here).
@@ -42,7 +42,7 @@ type
 var
   dac: Dac
   pl: Player
-  window: array[Window, byte]
+  window: array[MaxAacFrameBytes, byte]
   pcm: array[MaxSamplesPerFrame, int16]
   decodeCostUs = 3000'u64
   decodeCalls = 0
@@ -151,7 +151,7 @@ proc feed(kind: Kind; amp = 64; count = 1): int =
     doAssert stream.write(frame) == FrameBytes
     inc result
 
-proc setup() =
+proc setup(aac: DecoderOps = DecoderOps()) =
   setFakeTimeUs(1_000_000)
   diagInit()
   statusInit()
@@ -170,7 +170,8 @@ proc setup() =
              cast[ptr UncheckedArray[int16]](addr pcm[0]),
              DecoderOps(ctx: addr decodeCalls, decode: fakeDecode, takeSpectrum: fakeSpectrum),
              OutputOps(readPos: dacReadPos, commit: dacCommit,
-                       setSampleRate: dacSetRate, actualRate: dacActualRate))
+                       setSampleRate: dacSetRate, actualRate: dacActualRate),
+             aac, MaxAacFrameBytes, looksLikeAac)
   doAssert dac.commits == 1
   for v in dac.mem: doAssert v == 0
 
@@ -679,5 +680,38 @@ block: # diagnostics
   keepFed()
   discard tick()
   doAssert stats.maxLoopGapUs >= 35_000 and stats.maxLoopGapUs < 60_000
+
+proc aacDecode(ctx: pointer; input: openArray[byte]; pcm: var openArray[int16];
+               info: var FrameInfo): tuple[consumed: int, status: DecodeStatus] {.nimcall.} =
+  cast[ptr AacDecoder](ctx)[].decode(input, pcm, info)
+
+proc aacReset(ctx: pointer) {.nimcall.} = cast[ptr AacDecoder](ctx)[].reset()
+
+proc aacSpectrum(ctx: pointer; energy: var array[SpectrumBands, float32]): uint32 {.nimcall.} =
+  cast[ptr AacDecoder](ctx)[].takeSpectrum(energy)
+
+block: # Sniff AAC-ELD through the real player, then switch to MP3 mid-pass.
+  const Fixture = staticRead("data/aac/eld512.loas")
+  var decoder: AacDecoder
+  setup(DecoderOps(ctx: addr decoder, decode: aacDecode, takeSpectrum: aacSpectrum, reset: aacReset))
+  beginGeneration()
+  setPhase(phBuffering, "")
+  while stream.free > 0:
+    discard stream.write(Fixture.toOpenArrayByte(0, Fixture.high))
+  for _ in 0..<60:
+    discard tick()
+    if st.levelL > 0: break
+  doAssert st.codec == scAac and decodeCalls == 0
+  doAssert st.phase == phPlaying and st.sampleRate == 48001
+  doAssert st.channels == 2 and st.levelL > 0 and st.levelR > 0
+  stream.clear()
+  beginGeneration()
+  setPhase(phBuffering, "")
+  keepFed(kStereo44)
+  for _ in 0..<60:
+    discard tick()
+    if st.phase == phPlaying: break
+  doAssert st.phase == phPlaying and st.codec == scMp3
+  doAssert decodeCalls > 0 and st.sampleRate == 44101
 
 echo "t_player: ok"
