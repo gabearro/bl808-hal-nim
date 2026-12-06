@@ -11,8 +11,8 @@ flash workflow. This example guide covers wiring and operation.
 
 ## What it does
 
-- Plays MP3, AAC-LC in ADTS or LOAS/LATM, and AAC-ELD in LOAS/LATM over HTTP and HTTPS. The radio follows redirects and station playlists and shows ICY metadata.
-- AAC playback supports mono and stereo in a single LATM layer. AAC-ELD supports 480- and 512-sample frames. HE-AAC and ELD with SBR play the core audio at its core sample rate. MP4/M4A, HLS, and xHE-AAC are outside this streaming format support.
+- Plays MP3, AAC-LC and HE-AAC v1/v2 in ADTS or LOAS/LATM, and AAC-ELD in LOAS/LATM over HTTP and HTTPS. The radio follows redirects and station playlists and shows ICY metadata.
+- AAC playback supports mono and stereo in a single LATM layer. HE-AAC v1 reconstructs high frequencies with spectral band replication. HE-AAC v2 also reconstructs stereo with parametric stereo. AAC-ELD supports 480- and 512-sample frames and decodes the core of streams that carry low-delay SBR. MP4/M4A, HLS, and xHE-AAC are outside this streaming format support.
 - Status bar, scrolling station and title, stereo VU meters or a 40-band spectrum analyser (or both, alternating), message boxes, a boot animation, and a logo screen that dims after 10 s and can show the time.
 - Volume on a perceptual curve, mute, a three-band equaliser with presets, click-free fades.
 - A web page (`http://<address>/`) to play a URL, set the volume, edit and play the 99 presets, and press the buttons of a virtual remote; an HTTP API behind it.

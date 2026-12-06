@@ -450,7 +450,8 @@ proc readPair(b: var Bits; ch: var array[2, Channel]; c: Config; seed: var uint3
     ch.jointStereo(mask)
   not b.failed
 
-proc readRaw(b: var Bits; ch: var array[2, Channel]; c: Config; seed: var uint32): bool =
+proc readRaw(b: var Bits; ch: var array[2, Channel]; c: Config;
+             seed: var uint32; sbr: var SbrExtension): bool =
   if c.profile == eld:
     return if c.channels == 1: b.readChannel(ch[0], c, false, seed)
            else: b.readPair(ch, c, seed)
@@ -478,19 +479,25 @@ proc readRaw(b: var Bits; ch: var array[2, Channel]; c: Config; seed: var uint32
         return false
       if not b.skip(bytes * 8):
         return false
-    of 6: # fill_element (including optional, implicit SBR enhancement)
+    of 6: # fill_element
       var bytes = b.read(4)
       if bytes == 15:
         bytes += b.read(8) - 1
+      var extension = b
       if not b.skip(bytes * 8):
         return false
+      if hasAudio and not c.sbrAbsent and not sbr.present and bytes > 0:
+        extension.limit = b.pos
+        let kind = extension.read(4)
+        if kind in {13, 14}:
+          sbr = SbrExtension(present: true, crc: kind == 14, payload: extension)
     of 7: return hasAudio
     else: return false
   false
 
 proc reconstruct*(b: var Bits; ch: var array[2, Channel]; c: Config;
-                  seed: var uint32): bool =
-  if not b.readRaw(ch, c, seed) or b.failed:
+                  seed: var uint32; sbr: var SbrExtension): bool =
+  if not b.readRaw(ch, c, seed, sbr) or b.failed:
     return false
   for i in 0 ..< c.channels:
     ch[i].applyTns()

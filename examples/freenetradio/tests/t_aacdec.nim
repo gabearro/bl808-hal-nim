@@ -13,7 +13,7 @@ const
 
 var
   decoder: AacDecoder
-  pcm: array[MaxSamplesPerFrame, int16]
+  pcm: array[MaxAacSamplesPerFrame, int16]
 
 proc compareFixture*(stream, reference: string; rate, samples: int): bool =
   decoder.reset()
@@ -55,6 +55,14 @@ when isMainModule:
     Bin = 71
     ShortBin = 33
     Amplitude = 2_000_000.0
+    HeAac1Adts = staticRead("data/aac/he_aac1.adts")
+    HeAac1Loas = staticRead("data/aac/he_aac1.loas")
+    HeAac2Adts = staticRead("data/aac/he_aac2.adts")
+    HeAac2Loas = staticRead("data/aac/he_aac2.loas")
+    HeAac1AdtsPcm = staticRead("data/aac/he_aac1.adts.pcm")
+    HeAac1LoasPcm = staticRead("data/aac/he_aac1.loas.pcm")
+    HeAac2AdtsPcm = staticRead("data/aac/he_aac2.adts.pcm")
+    HeAac2LoasPcm = staticRead("data/aac/he_aac2.loas.pcm")
 
   proc referenceSample(i, n, bin: int): float64 =
     ## Direct IMDCT of a single nonzero coefficient, with a sine window.
@@ -87,8 +95,49 @@ when isMainModule:
                      else: 0
       doAssert abs(int(pcm[i]) - expected) <= 1
 
+  proc checkHeAac(stream, reference: string; bitrate: int) =
+    doAssert looksLikeAac(stream.toOpenArrayByte(0, stream.high))
+    var at, frames, peak, totalBitrate: int
+    while at < stream.len:
+      var info: FrameInfo
+      doAssert decoder.decode(stream.toOpenArrayByte(at, at + 7), pcm, info) ==
+        (0, dsNoFrame)
+      let (used, state) = decoder.decode(stream.toOpenArrayByte(at, stream.high), pcm, info)
+      doAssert state == dsDecoded and used > 0
+      doAssert info.sampleRate == 48_000 and info.samplesProduced == 2048
+      doAssert info.channels == 2
+      totalBitrate += info.bitrateKbps
+      for i in 0 ..< info.samplesProduced * info.channels:
+        peak = max(peak, abs(int(pcm[i])))
+      if frames == 4:
+        # A steady-state reference frame exercises reconstructed high
+        # bands in v1 and left/right reconstruction from one core in v2.
+        for ch in 0 .. 1:
+          var power, error = 0'i64
+          for j in 0 ..< info.samplesProduced:
+            let i = j * 2 + ch
+            let p = i * 2
+            let expected = cast[int16](uint16(reference[p]) or
+                                       (uint16(reference[p + 1]) shl 8)).int64
+            let diff = pcm[i].int64 - expected
+            power += expected * expected
+            error += diff * diff
+          doAssert power > 1_000_000 and power >= 250_000 * error # 54 dB
+      inc at, used
+      inc frames
+    doAssert frames == 8 and peak > 1000
+    doAssert abs(totalBitrate div frames - bitrate) <= 1
+
   doAssert lcFixture()
   doAssert eld512Fixture()
   doAssert eld480Fixture()
-  doAssert lcFixture() # switch back from LATM, with fresh overlap state
-  echo "AAC-LC and AAC-ELD PCM fixtures passed"
+  decoder.reset()
+  checkHeAac(HeAac1Adts, HeAac1AdtsPcm, 48)
+  decoder.reset()
+  checkHeAac(HeAac2Adts, HeAac2AdtsPcm, 32)
+  decoder.reset()
+  checkHeAac(HeAac1Loas, HeAac1LoasPcm, 48)
+  # A fresh StreamMuxConfig within the same transport changes the core layout.
+  checkHeAac(HeAac2Loas, HeAac2LoasPcm, 32)
+  doAssert lcFixture() # switch back from HE-AAC, with fresh overlap state
+  echo "AAC-LC, AAC-ELD, HE-AAC v1 and HE-AAC v2 fixtures passed"

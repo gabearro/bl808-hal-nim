@@ -16,7 +16,7 @@ type
     decoder: Mp3Decoder                          # ~22 KB
     aac: ptr AacDecoder
     window: array[MaxAacFrameBytes, byte]
-    pcm: array[MaxSamplesPerFrame, int16]
+    pcm: array[MaxAacSamplesPerFrame, int16]
 
 var audio: ptr Audio
 
@@ -151,5 +151,5 @@ proc audioStart*() =
              OutputOps(readPos: dacReadPos, commit: dacCommit,
                        setSampleRate: dacSetSampleRate, actualRate: dacActualRate),
              DecoderOps(ctx: audio, decode: decodeAac, takeSpectrum: aacSpectrum, reset: resetAac),
-             MaxAacFrameBytes, looksLikeAac)
+             MaxAacFrameBytes, looksLikeAac, MaxAacSamplesPerFrame)
   discard audioTask()

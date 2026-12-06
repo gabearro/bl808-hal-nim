@@ -183,16 +183,17 @@ proc imdct[N: static int](f: var Filterbank; coeffs: openArray[float32];
       f.time[i] = -f.time[N - 1 - i]
       f.time[N + Half + i] = f.time[N + Half - 1 - i]
 
-func sample(x: float32): int16 {.inline.} =
+func sample*(x: float32): int16 {.inline.} =
   if x >= 32767: 32767'i16
   elif x <= -32768: -32768'i16
   elif x >= 0: int16(x + 0.5'f32)
   elif x < 0: int16(x - 0.5'f32)
   else: 0'i16 # NaN from an extreme malformed spectrum
 
-proc synthLc[N, Short: static int](f: var Filterbank; h: var ChannelHistory;
+proc synthLc[N, Short: static int; T: int16 | float32](
+                                  f: var Filterbank; h: var ChannelHistory;
                                   coeffs: openArray[float32]; sequence: WindowSequence;
-                                  kbd: bool; pcm: var openArray[int16];
+                                  kbd: bool; pcm: var openArray[T];
                                   channel, stride: int) =
   const
     Start = (N - Short) div 2
@@ -218,7 +219,10 @@ proc synthLc[N, Short: static int](f: var Filterbank; h: var ChannelHistory;
         if i < Start: 0.0'f32
         elif i < Stop: f.time[i] * ShortWin[ord(h.kbd)][i - Start]
         else: f.time[i]
-    pcm[i * stride + channel] = sample(h.overlap[i] + current)
+    when T is int16:
+      pcm[i * stride + channel] = sample(h.overlap[i] + current)
+    else:
+      pcm[i * stride + channel] = h.overlap[i] + current
     h.overlap[i] = case sequence
       of longOnly, longStop: f.time[N + i] * LongWin[ord(kbd)][N - 1 - i]
       of eightShort: (if i < Stop: f.shorts[i + Stop] else: 0.0'f32)
@@ -277,8 +281,17 @@ proc synthesize*(f: var Filterbank; h: var ChannelHistory;
                  coeffs: var openArray[float32]; sequence: WindowSequence; kbd: bool;
                  n: int; pcm: var openArray[int16]; channel, stride: int) =
   case n
-  of 1024: synthLc[1024, 128](f, h, coeffs, sequence, kbd, pcm, channel, stride)
-  of 960: synthLc[960, 120](f, h, coeffs, sequence, kbd, pcm, channel, stride)
+  of 1024: synthLc[1024, 128, int16](f, h, coeffs, sequence, kbd, pcm, channel, stride)
+  of 960: synthLc[960, 120, int16](f, h, coeffs, sequence, kbd, pcm, channel, stride)
   of 512: synthEld[512](f, h, coeffs, pcm, channel, stride)
   of 480: synthEld[480](f, h, coeffs, pcm, channel, stride)
   else: discard # lengths are validated with the stream configuration
+
+proc synthesizeCore*(f: var Filterbank; h: var ChannelHistory;
+                     coeffs: openArray[float32]; sequence: WindowSequence;
+                     kbd: bool; n: int; pcm: var array[1024, float32]) =
+  ## SBR needs the unclipped LC output. Quantize after the QMF synthesis.
+  if n == 1024:
+    synthLc[1024, 128, float32](f, h, coeffs, sequence, kbd, pcm, 0, 1)
+  else:
+    synthLc[960, 120, float32](f, h, coeffs, sequence, kbd, pcm, 0, 1)

@@ -16,6 +16,8 @@ type
   Config* = object
     profile*: Profile
     rateIndex*, channels*, samples*: int
+    extensionRate*: int
+    sbrAbsent*, parametricStereo*: bool
 
   Header* = object
     transport*: Transport
@@ -27,6 +29,10 @@ type
     data: ptr UncheckedArray[byte]
     pos*, limit*: int
     failed*: bool
+
+  SbrExtension* = object
+    present*, crc*: bool
+    payload*: Bits
 
   MuxConfig* = object
     audio*: Config
@@ -91,22 +97,37 @@ proc latmValue(b: var Bits): uint32 =
   for i in 0 ..< bytes:
     result = (result shl 8) or b.read(8).uint32
 
-proc audioConfig(b: var Bits; c: var Config): ParseResult =
-  var profile = b.read(5)
-  if profile == 31:
-    profile = b.read(6) + 32
-  c.rateIndex = b.read(4)
-  if c.rateIndex == 15:
-    let rate = b.read(24)
-    c.rateIndex = SampleRates.find(rate)
+proc audioObjectType(b: var Bits): int =
+  result = b.read(5)
+  if result == 31:
+    result = b.read(6) + 32
+
+proc sampleRateIndex(b: var Bits): int =
+  result = b.read(4)
+  if result == 15:
+    result = SampleRates.find(b.read(24))
+
+proc readExtensionRate(b: var Bits; c: var Config): bool =
+  let index = b.sampleRateIndex()
+  if b.failed or index notin 0 ..< SampleRates.len:
+    return false
+  c.extensionRate = SampleRates[index]
+  let core = SampleRates[c.rateIndex]
+  c.extensionRate == core or c.extensionRate == 2 * core
+
+proc audioConfig(b: var Bits; c: var Config; lengthKnown: bool): ParseResult =
+  var profile = b.audioObjectType()
+  c.rateIndex = b.sampleRateIndex()
   c.channels = b.read(4)
   if c.rateIndex notin 0 ..< SampleRates.len or c.channels notin 1..2:
     return unsupported
   if profile in {5, 29}: # HE-AAC signalling, followed by the core object type
-    let extensionRate = b.read(4)
-    if extensionRate == 15:
-      discard b.read(24)
-    profile = b.read(5)
+    c.parametricStereo = profile == 29
+    if not b.readExtensionRate(c):
+      return if b.failed: invalid else: unsupported
+    profile = b.audioObjectType()
+    if profile != 2 or (c.parametricStereo and c.channels != 1):
+      return unsupported
   case profile
   of 2:
     c.samples = if b.bit(): 960 else: 1024
@@ -114,6 +135,23 @@ proc audioConfig(b: var Bits; c: var Config): ParseResult =
       return invalid
     if b.bit() and b.bit(): # extensionFlag3
       return unsupported
+    if lengthKnown and c.extensionRate == 0:
+      # Only a length-delimited ASC can carry the compatibility sync
+      # extension here. LATM version 0 immediately follows it with mux fields.
+      while b.remaining >= 17:
+        var extension = b
+        if extension.read(11) == 0x2b7 and extension.audioObjectType() == 5:
+          c.sbrAbsent = not extension.bit()
+          if not c.sbrAbsent:
+            if not extension.readExtensionRate(c):
+              return if extension.failed: invalid else: unsupported
+            if extension.remaining >= 12 and extension.read(11) == 0x548:
+              c.parametricStereo = extension.bit()
+              if c.parametricStereo and c.channels != 1:
+                return unsupported
+          b = extension
+          break
+        discard b.skip(1)
   of 39:
     c.profile = eld
     c.samples = if b.bit(): 480 else: 512
@@ -156,7 +194,7 @@ proc streamMuxConfig(b: var Bits; mux: var MuxConfig): ParseResult =
     if ascLen > b.remaining.uint32:
       return invalid
     b.limit = b.pos + int(ascLen)
-  result = b.audioConfig(mux.audio)
+  result = b.audioConfig(mux.audio, versionOne)
   if result != ok:
     return
   if versionOne:

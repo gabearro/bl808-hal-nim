@@ -43,7 +43,7 @@ var
   dac: Dac
   pl: Player
   window: array[MaxAacFrameBytes, byte]
-  pcm: array[MaxSamplesPerFrame, int16]
+  pcm: array[MaxAacSamplesPerFrame, int16]
   decodeCostUs = 3000'u64
   decodeCalls = 0
   spectrumN = 0'u32
@@ -171,7 +171,7 @@ proc setup(aac: DecoderOps = DecoderOps()) =
              DecoderOps(ctx: addr decodeCalls, decode: fakeDecode, takeSpectrum: fakeSpectrum),
              OutputOps(readPos: dacReadPos, commit: dacCommit,
                        setSampleRate: dacSetRate, actualRate: dacActualRate),
-             aac, MaxAacFrameBytes, looksLikeAac)
+             aac, MaxAacFrameBytes, looksLikeAac, MaxAacSamplesPerFrame)
   doAssert dac.commits == 1
   for v in dac.mem: doAssert v == 0
 
@@ -713,5 +713,21 @@ block: # Sniff AAC-ELD through the real player, then switch to MP3 mid-pass.
     if st.phase == phPlaying: break
   doAssert st.phase == phPlaying and st.codec == scMp3
   doAssert decodeCalls > 0 and st.sampleRate == 44101
+
+block: # Play HE-AAC v2 through the real player at its reconstructed rate.
+  const Fixture = staticRead("data/aac/he_aac2.loas")
+  var decoder: AacDecoder
+  setup(DecoderOps(ctx: addr decoder, decode: aacDecode, takeSpectrum: aacSpectrum, reset: aacReset))
+  beginGeneration()
+  setPhase(phBuffering, "")
+  while stream.free > 0:
+    discard stream.write(Fixture.toOpenArrayByte(0, Fixture.high))
+  for _ in 0 ..< 120:
+    discard tick()
+    if st.levelL > 0 and st.levelR > 0: break
+  doAssert st.codec == scAac and st.phase == phPlaying and decodeCalls == 0
+  doAssert st.sampleRate == 48001 and st.channels == 2
+  doAssert st.levelL > 0 and st.levelR > 0
+  doAssert st.underruns == 0 and stats.decodeErrors == [0'u32, 0, 0, 0]
 
 echo "t_player: ok"
