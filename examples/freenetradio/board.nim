@@ -2,9 +2,9 @@
 ## Constants only, so host tests can import it.
 ##
 ##   PCM5102A               SSD1322 OLED (4-wire SPI)     VS1838B IR receiver
-##   BCK   GPIO20           SCLK (D0)  GPIO27             S   GPIO31 (pin 24)
-##   LCK   GPIO21           SDIN (D1)  GPIO25             +   3V3
-##   DIN   GPIO23           CS         GPIO24             -   GND
+##   BCK   GPIO20           SCLK (D0)  GPIO27             S   GPIO18 (pin 34)
+##   LCK   GPIO21           SDIN (D1)  GPIO25             +   3V3 (pin 36)
+##   DIN   GPIO23           CS         GPIO24             -   GND (pin 38)
 ##   SCK   GND              D/C        GPIO28
 ##   FMT   GND (I2S)        RES        GPIO29
 ##   XSMT  3V3 (unmuted)    VCC/GND    3V3/GND
@@ -43,7 +43,7 @@ const
   OledSpiHz* = 9_000_000
     ## The SSD1322 takes at most 10 MHz.
 
-  IrPin* {.intdefine.} = 31
+  IrPin* {.intdefine.} = 18
 
   # ---- Flash: presets and remembered settings -------------------------------
   # Physical flash offsets: the HAL's application-data partition (512 KB

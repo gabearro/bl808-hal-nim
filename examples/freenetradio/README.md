@@ -49,17 +49,18 @@ From `board.nim`. Every pin can be changed at build time with `-d:<Name>=<gpio>`
 | OLED **D/C** | GPIO28 | `OledDcPin` |
 | OLED **RES** | GPIO29 | `OledResPin` |
 | OLED **VCC** / **GND** | 3V3 / GND | |
-| IR receiver **S** (signal) | GPIO31 (header pin 24) | `IrPin` |
-| IR receiver **+** / **−** | 3V3 / GND | |
+| IR receiver **S** / **OUT** | GPIO18 (header pin 34) | `IrPin` |
+| IR receiver **+** / **VCC** | 3V3 OUT (header pin 36) | |
+| IR receiver **−** / **GND** | GND (header pin 38) | |
 
 BL808 pin functions repeat every four GPIOs: BCLK needs `gpio mod 4 = 0`, FS `1`, I2S data out `3`, and SPI clock `3`. SPI0 data out uses `1` by default and `2` with the swap enabled. The map stays clear of the console (14, 15), JTAG (6, 7, 12, 13), the microSD nets (0–5) and the D0 console (16, 17).
 
 On the Ox64 header, GPIO25 is pin 16 and GPIO26 is pin 20. To use GPIO26 for SDIN, wire OLED D1 to pin 20 and build with `-d:radioOledSpiSwap=true` (`--nim-define radioOledSpiSwap=true` with `hw_validate.py`). This sets the SPI0 swap bit and selects GPIO26 by default. Use `OledSdinPin` only if you wired SDIN to a different GPIO in the selected data-pad group. [Ox64 header pinout](https://pine64.org/documentation/Ox64/images/ox64_pinout.png)
 
-GPIO31 uses GPIO edge interrupts for IR. The BL808's hardware NEC receiver
-can capture frames during interrupt masking on GPIO9 through GPIO23. To use
-it on the Ox64, wire the receiver to GPIO18 (header pin 34) and build with
-`-d:IrPin=18`, or pass `--nim-define IrPin=18` to `hw_validate.py`.
+On GPIO18, the BL808's NEC receiver captures the frame and interrupts the
+CPU once at frame end. FreeNetRadio queues the result and handles the key
+in the scheduler. Custom `IrPin` values from 9 to 23 also use hardware
+capture. Other pins, including GPIO31, use GPIO edge interrupts.
 
 ## Quick start
 

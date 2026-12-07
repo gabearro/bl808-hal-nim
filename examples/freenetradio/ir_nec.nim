@@ -43,7 +43,8 @@ const RepeatWindowMs = 250
 func near(us, target, tolerance: uint32): bool {.inline.} =
   (if us > target: us - target else: target - us) <= tolerance
 
-proc finishFrame(d: var NecDecoder; bits: uint32; press: var Press): NecEvent =
+proc finishFrame(d: var NecDecoder; bits: uint32; receivedMs: uint64;
+                 press: var Press): NecEvent =
   let
     a = uint8(bits and 0xFF)
     aInv = uint8((bits shr 8) and 0xFF)
@@ -58,23 +59,23 @@ proc finishFrame(d: var NecDecoder; bits: uint32; press: var Press): NecEvent =
   press = Press(address: address, command: cmd, repeat: false)
   d.hasLast = true
   d.last = press
-  d.lastAtMs = nowMs()
+  d.lastAtMs = receivedMs
   nePress
 
-proc finishRepeat(d: var NecDecoder; press: var Press): NecEvent =
-  let now = nowMs()
-  if not d.hasLast or elapsedMs(d.lastAtMs, now) >= RepeatWindowMs:
+proc finishRepeat(d: var NecDecoder; receivedMs: uint64; press: var Press): NecEvent =
+  if not d.hasLast or elapsedMs(d.lastAtMs, receivedMs) >= RepeatWindowMs:
     return neNone
   d.last.repeat = true
-  d.lastAtMs = now
+  d.lastAtMs = receivedMs
   press = d.last
   nePress
 
-proc feedFrame*(d: var NecDecoder; bits, count: uint32; press: var Press): NecEvent =
+proc feedFrame*(d: var NecDecoder; bits, count: uint32; press: var Press;
+                receivedMs = nowMs()): NecEvent =
   ## A completed BL808 NEC RX capture has 32 bits, or zero for a repeat.
   case count
-  of 32: d.finishFrame(bits, press)
-  of 0: d.finishRepeat(press)
+  of 32: d.finishFrame(bits, receivedMs, press)
+  of 0: d.finishRepeat(receivedMs, press)
   else: neError
 
 proc feed*(d: var NecDecoder; us: uint32; low: bool; press: var Press): NecEvent =
@@ -94,7 +95,7 @@ proc feed*(d: var NecDecoder; us: uint32; low: bool; press: var Press): NecEvent
   elif d.state == nsBitBurst and low and near(us, 560, 300):
     if d.count == 32:
       # The trailing burst closes the frame.
-      result = finishFrame(d, d.bits, press)
+      result = finishFrame(d, d.bits, nowMs(), press)
     else:
       next = nsBitGap
   elif d.state == nsBitGap and not low and near(us, 560, 300):
@@ -106,7 +107,7 @@ proc feed*(d: var NecDecoder; us: uint32; low: bool; press: var Press): NecEvent
     next = nsBitBurst
   elif d.state == nsRepeatEnd and low and near(us, 560, 300):
     # Repeat code: only valid shortly after a press.
-    result = finishRepeat(d, press)
+    result = finishRepeat(d, nowMs(), press)
   elif d.state == nsIdle:
     discard
   else:

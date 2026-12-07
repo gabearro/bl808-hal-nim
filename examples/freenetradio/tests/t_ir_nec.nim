@@ -114,6 +114,15 @@ block: # Complete captures from the BL808 NEC peripheral.
   advanceFakeTimeMs(250)
   doAssert d.feedFrame(0, 0, press) == neNone
 
+block: # A scheduler delay doesn't change the time between captures.
+  var d: NecDecoder
+  var press: Press
+  let first = nowMs()
+  advanceFakeTimeMs(500)
+  doAssert d.feedFrame(0xe718ff00'u32, 32, press, first) == nePress
+  doAssert d.feedFrame(0, 0, press, first + 110) == nePress
+  doAssert d.feedFrame(0, 0, press, first + 360) == neNone
+
 block: # timing tolerances
   proc decodes(train: seq[Period]): bool =
     var d: NecDecoder

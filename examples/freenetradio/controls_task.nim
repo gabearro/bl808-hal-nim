@@ -143,7 +143,7 @@ proc ntpTask(): CpsVoidFuture {.cps.} =
 var lastSettingsTickMs: uint64
 
 proc controlsStep() =
-  irPoll(remote.onPress)
+  irPoll()
   remote.poll()
   presets.poll()
   if elapsedMs(lastSettingsTickMs, nowMs()) >= SettingsTickMs:
@@ -161,7 +161,7 @@ proc controlsStart*() =
   settingsInit(dev)
   settingsRestore()
   remoteInit()
-  irInit()
+  irInit(remote.onPress)
   lastSettingsTickMs = nowMs()
   ntp = Ntp()
   discard controlsTask()

@@ -174,7 +174,8 @@ proc irRxFifoCount*(): uint32 =
 proc irRxFifoRead*(): uint32 =
   regRead(IrFifoRdata)
 
-proc irRxStartNec*(pin: range[9'u32..23'u32]; xclkHz: uint32) =
+proc irRxStartNec*(pin: range[9'u32..23'u32]; xclkHz: uint32;
+                   interruptOnFrame = false) =
   ## Receive from an active-low NEC demodulator. Use the configured XCLK
   ## frequency to clock the receiver at 2 MHz, the SDK's NEC timing base.
   const
@@ -201,7 +202,9 @@ proc irRxStartNec*(pin: range[9'u32..23'u32]; xclkHz: uint32) =
   irRxInit(irNec)
   regSet(IrRxCfg, 1'u32 shl IrRxInvert)
   regWrite(IrRxPwCfg, (EndThreshold shl 16) or DataThreshold)
-  regSet(IrRxIntSts, (1'u32 shl IrRxEndMask) or (1'u32 shl IrRxEndClr))
+  let endMask = 1'u32 shl IrRxEndMask
+  regModify(IrRxIntSts, endMask, (1'u32 shl IrRxEndEn) or
+    (1'u32 shl IrRxEndClr) or (if interruptOnFrame: 0'u32 else: endMask))
   irRxEnable()
 
 proc irRxPollFrame*(data, bitCount: var uint32): bool =
