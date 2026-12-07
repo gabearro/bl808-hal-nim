@@ -49,17 +49,17 @@ From `board.nim`. Every pin can be changed at build time with `-d:<Name>=<gpio>`
 | OLED **D/C** | GPIO28 | `OledDcPin` |
 | OLED **RES** | GPIO29 | `OledResPin` |
 | OLED **VCC** / **GND** | 3V3 / GND | |
-| IR receiver **S** (signal) | GPIO19 | `IrPin` |
+| IR receiver **S** (signal) | GPIO31 (header pin 24) | `IrPin` |
 | IR receiver **+** / **−** | 3V3 / GND | |
 
 BL808 pin functions repeat every four GPIOs: BCLK needs `gpio mod 4 = 0`, FS `1`, I2S data out `3`, and SPI clock `3`. SPI0 data out uses `1` by default and `2` with the swap enabled. The map stays clear of the console (14, 15), JTAG (6, 7, 12, 13), the microSD nets (0–5) and the D0 console (16, 17).
 
 On the Ox64 header, GPIO25 is pin 16 and GPIO26 is pin 20. To use GPIO26 for SDIN, wire OLED D1 to pin 20 and build with `-d:radioOledSpiSwap=true` (`--nim-define radioOledSpiSwap=true` with `hw_validate.py`). This sets the SPI0 swap bit and selects GPIO26 by default. Use `OledSdinPin` only if you wired SDIN to a different GPIO in the selected data-pad group. [Ox64 header pinout](https://pine64.org/documentation/Ox64/images/ox64_pinout.png)
 
-The default GPIO19 routes the remote to the BL808's NEC receiver, which
-captures frames while flash operations mask CPU interrupts. Custom `IrPin`
-values from 9 to 23 also use hardware capture. Other pins use GPIO edge
-interrupts.
+GPIO31 uses GPIO edge interrupts for IR. The BL808's hardware NEC receiver
+can capture frames during interrupt masking on GPIO9 through GPIO23. To use
+it on the Ox64, wire the receiver to GPIO18 (header pin 34) and build with
+`-d:IrPin=18`, or pass `--nim-define IrPin=18` to `hw_validate.py`.
 
 ## Quick start
 
@@ -265,7 +265,7 @@ The same build can say where the processor's time goes, which is how the drop-ou
 
 The BL808 reads a pad back only in GPIO mode. To check BCK, LCK, DIN, SCLK or SDIN directly, probe those pins with a logic analyzer. For a dark panel, check that the module is set for 4-wire SPI and that its SDIN wire matches the build setting in Wiring.
 
-Two things found this way. GPIO19, the default IR pin, is held high by something on the board that was tested (`GET /selftest/pulls` lists which unused pins follow their pull resistors); a VS1838B idles high and pulls low, so that is no obstacle, but the pull-resistor test needs a floating pin (`-d:IrPin=18`). And a capture slows the CPU while it runs, so frame times measured from a full-speed capture (`t=fast`) are longer than the real ones.
+The pull-resistor test needs a floating pin. A connected VS1838B drives the pin high when idle. `GET /selftest/pulls` lists which unused pins follow their pull resistors. A capture slows the CPU while it runs, so frame times measured from a full-speed capture (`t=fast`) are longer than the real ones.
 
 ## CPU profiling
 
