@@ -4,7 +4,7 @@
 ## Other pins use a GPIO interrupt to timestamp each edge for the NEC decoder.
 
 import std/volatile
-import bl808/irq
+import bl808/[gpio, irq]
 import bl808/kernel/clock
 import ./board, ./diag, ./ir_nec
 
@@ -16,13 +16,16 @@ var
   decoder: NecDecoder
   onPress: PressHandler
 
-proc irPoll*()
+proc dispatchFrames()
 
 when HardwareCapture:
-  import bl808/ir
+  import bl808/[core, ir]
   from bl808/kernel/sched import tryPostFromIsr
 
-  const FrameQueueLen = 4
+  const
+    FrameQueueLen = 4
+    # Longer than any valid NEC pulse or gap, including a stretched leader.
+    IdleRecoveryMs = 15
 
   type Capture = object
     word, bitCount: uint32
@@ -32,24 +35,44 @@ when HardwareCapture:
     frames: array[FrameQueueLen, Capture]
     head, tail: uint32
     dropped, reportedDrops: uint32
+    idleDeadline {.volatile.}: uint64
 
-  proc irFrameIsr() {.cdecl.} =
+  proc captureFrame(notify: static bool): bool =
+    # Called by the ISR or by the task with interrupts disabled.
     var frame: Capture
-    if not irRxPollFrame(frame.word, frame.bitCount): return
-    let h = head
+    if not irRxPollFrame(frame.word, frame.bitCount): return false
+    idleDeadline = 0
+    gpioClearInterrupt(IrPin.uint32)
+    let h = volatileLoad(addr head)
     let t = volatileLoad(addr tail)
     if h - t == FrameQueueLen:
       volatileStore(addr dropped, dropped + 1)
-      return
+      return true
     frame.tick = readTick()
     volatileStore(addr frames[h mod FrameQueueLen], frame)
     volatileStore(addr head, h + 1)
-    if h == t:
-      # The controls tick also drains the ring if the scheduler queue is full.
-      discard tryPostFromIsr(irPoll)
-else:
-  import bl808/gpio
+    when notify:
+      if h == t:
+        # The controls tick also drains the ring if the scheduler queue is full.
+        discard tryPostFromIsr(dispatchFrames)
+    true
 
+  proc irFrameIsr() {.cdecl.} =
+    discard captureFrame(notify = true)
+
+  proc serviceReceiver() =
+    withInterruptsDisabled:
+      # A completed frame stalls RX until it is read, even if its IRQ was missed.
+      if not captureFrame(notify = false):
+        if gpioInterruptActive(IrPin.uint32):
+          gpioClearInterrupt(IrPin.uint32)
+          idleDeadline = readTick() + msToTicks(IdleRecoveryMs)
+        elif idleDeadline != 0 and readTick() >= idleDeadline and gpioRead(IrPin.uint32):
+          # A lone leader can leave RX waiting for another edge with no END IRQ.
+          irRxRearm()
+          idleDeadline = 0
+          inc stats.irErrors
+else:
   const
     QueueLen = 128   # Interrupt -> task. Holds nearly two full frames.
     LowFlag = 0x8000_0000'u32
@@ -83,10 +106,16 @@ proc irInit*(handler: PressHandler) =
   when HardwareCapture:
     dropped = 0
     reportedDrops = 0
+    idleDeadline = 0
     registerTrapHandler(IrqM0IrRx, irFrameIsr)
     irqClearPending(IrqM0IrRx)
     irqSetLevel(IrqM0IrRx, 1)
     irRxStartNec(IrPin.uint32, BoardXclkHz, interruptOnFrame = true)
+    # Latch pin activity for the controls tick. With hardware capture,
+    # FreeNetRadio leaves the GPIO bank's CPU interrupt disabled.
+    irqDisable(IrqM0GpioInt0)
+    gpioSetInterrupt(IrPin.uint32, intBothEdges)
+    gpioClearInterrupt(IrPin.uint32)
     irqEnable(IrqM0IrRx)
   else:
     lastEdgeUs = uint32(ticksToUs(readTick()) and 0xFFFF_FFFF'u64)
@@ -109,7 +138,7 @@ proc report(event: NecEvent; press: Press) =
       stats.irLastCode = (press.address.uint32 shl 8) or press.command.uint32
     onPress(press)
 
-proc irPoll*() =
+proc dispatchFrames() =
   var press: Press
   when HardwareCapture:
     # Read the producer position once to bound the work in this scheduler turn.
@@ -130,3 +159,7 @@ proc irPoll*() =
       volatileStore(addr tail, tail + 1)
       let event = decoder.feed(p and not LowFlag, (p and LowFlag) != 0, press)
       report(event, press)
+
+proc irPoll*() =
+  when HardwareCapture: serviceReceiver()
+  dispatchFrames()

@@ -207,12 +207,16 @@ proc irRxStartNec*(pin: range[9'u32..23'u32]; xclkHz: uint32;
     (1'u32 shl IrRxEndClr) or (if interruptOnFrame: 0'u32 else: endMask))
   irRxEnable()
 
+proc irRxRearm*() =
+  ## Discard the current receive state and start a fresh capture.
+  irRxDisable()
+  regSet(IrRxIntSts, 1'u32 shl IrRxEndClr)
+  irRxEnable()
+
 proc irRxPollFrame*(data, bitCount: var uint32): bool =
   ## Pick up one completed hardware frame and rearm the receiver.
   if (regRead(IrRxIntSts) and (1'u32 shl IrRxEndInt)) == 0: return false
   bitCount = irRxGetBitCount()
   data = regRead(IrRxDataWord0)
-  irRxDisable()
-  regSet(IrRxIntSts, 1'u32 shl IrRxEndClr)
-  irRxEnable()
+  irRxRearm()
   true
