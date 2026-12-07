@@ -64341,12 +64341,16 @@ static:
   doAssert not tfliteDequantWrongLayer.fits
   doAssert tfliteDequantWrongLayer.firstBlock ==
     blaiTfliteFloatLayerUnsupportedLayer
+  # This exactly representable scale puts the largest output between 255 and
+  # 256 before truncation. The float32 approximation of 1/255 rounds up,
+  # putting that output just below 255.
+  const tfliteLogisticTestScale = 257.0'f32 / 65536.0'f32
   var tfliteLogisticOut: array[3, uint8]
   let tfliteLogistic = blaiReferenceTfliteLogistic2d(
     BlaiReferenceTfliteLogistic2d(
       width: 3, height: 1, channels: 1,
       inputOffset: 10, inputScale: 1.0'f32,
-      outputScale: 1.0'f32 / 255.0'f32),
+      outputScale: tfliteLogisticTestScale),
     [0'u8, 10, 27],
     tfliteLogisticOut)
   doAssert tfliteLogistic.fits
@@ -64724,7 +64728,7 @@ static:
       w: 3, h: 1, c: 1,
       tfInput1Offset: 10,
       inputScale: 1.0'f32,
-      outputScale: 1.0'f32 / 255.0'f32),
+      outputScale: tfliteLogisticTestScale),
     [0'u8, 10, 27],
     tfliteTransformLogisticOut)
   doAssert tfliteTransformLogistic.supported
