@@ -3,7 +3,7 @@
 ## IR at 0x2000A600 — supports NEC, RC5, and custom IR protocols.
 ## Uses pulse-width modulation for TX and pulse-timing capture for RX.
 
-import core, dma, dmablock, dmafifo, mmio, memmap
+import core, dma, dmablock, dmafifo, glb, gpio, mmio, memmap
 
 # =============================================================================
 # IR register offsets
@@ -55,6 +55,7 @@ const
 # =============================================================================
 const
   IrRxEn*           = 0       # RX enable
+  IrRxInvert        = 1       # Active-low demodulator input
   IrRxModeShift*    = 2       # RX mode [3:2]
   IrRxModeMask*     = 0x03'u32 shl 2
   IrRxDeglitchEn*   = 4       # Deglitch enable
@@ -172,3 +173,43 @@ proc irRxFifoCount*(): uint32 =
 
 proc irRxFifoRead*(): uint32 =
   regRead(IrFifoRdata)
+
+proc irRxStartNec*(pin: range[9'u32..23'u32]; xclkHz: uint32) =
+  ## Receive from an active-low NEC demodulator. Use the configured XCLK
+  ## frequency to clock the receiver at 2 MHz, the SDK's NEC timing base.
+  const
+    RxHz = 2_000_000'u32
+    ClockCfg = GlbBase + 0x140'u
+    PinCfg = GlbBase + 0x144'u
+    ClockEnable = 1'u32 shl 23
+    ClockDividerShift = 16
+    ClockDividerMask = 0x3f'u32 shl ClockDividerShift
+    PinSelectShift = 8
+    PinSelectMask = 0x0f'u32 shl PinSelectShift
+    EndThreshold = 9000'u32 - 1  # 4.5 ms of idle
+    DataThreshold = 3400'u32 - 1 # 1.7 ms per bit period
+  doAssert xclkHz mod RxHz == 0 and xclkHz div RxHz in 1'u32..64'u32
+  let divider = (xclkHz div RxHz) - 1
+  enablePeriphClock(periphIr)
+  irRxDisable()
+  regClear(ClockCfg, ClockEnable)
+  regModify(ClockCfg, ClockDividerMask, divider shl ClockDividerShift)
+  regSet(ClockCfg, ClockEnable)
+  gpioInitInput(pin.uint32, pullUp)
+  gpioDisableInterrupt(pin.uint32)
+  regModify(PinCfg, PinSelectMask, (pin.uint32 - 8) shl PinSelectShift)
+  irRxInit(irNec)
+  regSet(IrRxCfg, 1'u32 shl IrRxInvert)
+  regWrite(IrRxPwCfg, (EndThreshold shl 16) or DataThreshold)
+  regSet(IrRxIntSts, (1'u32 shl IrRxEndMask) or (1'u32 shl IrRxEndClr))
+  irRxEnable()
+
+proc irRxPollFrame*(data, bitCount: var uint32): bool =
+  ## Pick up one completed hardware frame and rearm the receiver.
+  if (regRead(IrRxIntSts) and (1'u32 shl IrRxEndInt)) == 0: return false
+  bitCount = irRxGetBitCount()
+  data = regRead(IrRxDataWord0)
+  irRxDisable()
+  regSet(IrRxIntSts, 1'u32 shl IrRxEndClr)
+  irRxEnable()
+  true

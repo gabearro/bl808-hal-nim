@@ -56,6 +56,11 @@ BL808 pin functions repeat every four GPIOs: BCLK needs `gpio mod 4 = 0`, FS `1`
 
 On the Ox64 header, GPIO25 is pin 16 and GPIO26 is pin 20. To use GPIO26 for SDIN, wire OLED D1 to pin 20 and build with `-d:radioOledSpiSwap=true` (`--nim-define radioOledSpiSwap=true` with `hw_validate.py`). This sets the SPI0 swap bit and selects GPIO26 by default. Use `OledSdinPin` only if you wired SDIN to a different GPIO in the selected data-pad group. [Ox64 header pinout](https://pine64.org/documentation/Ox64/images/ox64_pinout.png)
 
+The default GPIO19 routes the remote to the BL808's NEC receiver, which
+captures frames while flash operations mask CPU interrupts. Custom `IrPin`
+values from 9 to 23 also use hardware capture. Other pins use GPIO edge
+interrupts.
+
 ## Quick start
 
 Wire the peripherals, then follow [Build and start playback](../../docs/freenetradio.md#build-and-start-playback).

@@ -21,8 +21,6 @@ import ./net_task, ./stream_task, ./audio_task, ./display_task,
 when DiagEnabled:
   import ./httpd, ./pincap
 
-const ConsoleClkHz = 40_000_000'u32
-
 var
   console: Uart
   psramBssStart {.importc: "__psram_bss_start".}: byte
@@ -84,7 +82,7 @@ proc setupConsole() =
   console = initUart(uart0, UartConfig(
     baudRate: ConsoleBaud.uint32, dataBits: data8,
     stopBits: stop1, parity: parityNone,
-  ), ConsoleClkHz)
+  ), BoardXclkHz)
   logInit(console)
 
 proc main() {.exportc, cdecl.} =

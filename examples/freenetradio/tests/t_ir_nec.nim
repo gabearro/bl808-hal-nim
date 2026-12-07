@@ -100,6 +100,20 @@ block: # a repeat code with no press before it
   d.run(repeatCode(), got)
   doAssert got.presses.len == 0 and got.errors == 0
 
+block: # Complete captures from the BL808 NEC peripheral.
+  var d: NecDecoder
+  var press: Press
+  doAssert d.feedFrame(0, 0, press) == neNone
+  doAssert d.feedFrame(0, 15, press) == neError
+  doAssert d.feedFrame(0x451c1234'u32, 32, press) == neError
+  doAssert d.feedFrame(0xe31c1234'u32, 32, press) == nePress
+  doAssert press == Press(address: 0x1234, command: 0x1c)
+  advanceFakeTimeMs(110)
+  doAssert d.feedFrame(0, 0, press) == nePress
+  doAssert press == Press(address: 0x1234, command: 0x1c, repeat: true)
+  advanceFakeTimeMs(250)
+  doAssert d.feedFrame(0, 0, press) == neNone
+
 block: # timing tolerances
   proc decodes(train: seq[Period]): bool =
     var d: NecDecoder

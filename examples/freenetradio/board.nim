@@ -23,6 +23,7 @@
 import ../../src/bl808/flash_layout
 
 const
+  BoardXclkHz* = 40_000_000'u32
   ConsoleTxPin* = 14'u32
   ConsoleRxPin* = 15'u32
   ConsoleBaud* {.intdefine.} = 230_400
