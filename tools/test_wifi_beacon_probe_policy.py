@@ -34,6 +34,7 @@ var
   mm: MmEnvView
   mmLastBeaconLogTime: uint32
   mmBeaconProbeEpochs: array[MAX_VIFS, uint32]
+  mmTrafficProbeLastAttempt: array[MAX_VIFS, uint32]
   ops: BlOpsDataView
   vif: Vif
   sta: Sta
@@ -163,6 +164,28 @@ for enabled in [0'u8, 1'u8]:
       doAssert mm.keepAliveLimit == 3
       doAssert ops == oldOps
 ''')
+
+
+@pytest.mark.parametrize("mode", ["checked", "release", "asan"])
+def test_weak_link_spaces_probe_attempts_across_mac_clock_wrap(tmp_path: Path, mode: str) -> None:
+    run_program(tmp_path, mode, source() + r'''
+for submitStatus in [0'u32, 1'u32]:
+  setup()
+  mm.flagsHigh = 1
+  sendResult = submitStatus
+  clock = 0xFFFF0000'u32
+  vif.beaconTimeoutBase = clock - 30_000_001'u32
+  mmTrafficProbeLastAttempt[0] = vif.beaconTimeoutBase
+  process()
+  doAssert sends == 1
+  for step in 1 .. 9:
+    clock += 100_000'u32
+    process()
+    doAssert sends == 1
+  clock += 100_000'u32
+  process()
+  doAssert sends == 2 and losses == 0 and mm.keepAliveLimit == 3
+''', defines=("radioWeakLink",))
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])

@@ -296,14 +296,15 @@ func scan*(req: openArray[char]; headLen, bodyLen: var int): Scan =
   if headEnd < 0:
     return if req.len >= RequestMax: scTooLarge else: scMore
   headLen = headEnd
+  if headLen > RequestMax: return scTooLarge
   var value: Slice[int]
   if header(req.toOpenArray(0, headLen - 1), "content-length", value):
     template digits: untyped = req.toOpenArray(value.a, value.b)
     var n = 0'u32
     if validUtf8(digits) and parseUint(digits.sub(trimmed(digits)), n):
+      if n > (RequestMax - headLen).uint32: return scTooLarge
       bodyLen = n.int
-  if headLen + bodyLen > RequestMax: scTooLarge
-  elif req.len < headLen + bodyLen: scMore
+  if req.len < headLen + bodyLen: scMore
   else: scReady
 
 func scanWant*(have, headLen, bodyLen: int): int =
@@ -799,27 +800,33 @@ proc reset*(x: var Exchange) =
   x.sent = 0
   x.reply.stage = sgDone
 
-proc pump*(x: var Exchange; ctx: pointer; send, recv: IoFn;
-           diagRoutes = DiagEnabled): bool =
-  ## Move the exchange as far as the connection allows right now: read the
-  ## request, act on it, send the reply (stopping whenever the connection
-  ## will not take more). True once it is over: the reply is complete or
-  ## the client went away.
-  while not x.replying:
-    let n = recv(ctx, cast[ptr UncheckedArray[byte]](addr x.req[x.len]),
-                 scanWant(x.len, x.headLen, x.bodyLen))
-    if n < 0: return true
-    if n == 0: return false
-    x.len += n
-    case scan(x.req.toOpenArray(0, x.len - 1), x.headLen, x.bodyLen)
-    of scMore: discard
-    of scTooLarge:
-      beginTooLarge(x.reply)
-      x.replying = true
-    of scReady:
-      begin(x.reply, x.req.toOpenArray(0, x.len - 1), x.headLen, x.bodyLen,
-            diagRoutes)
-      x.replying = true
+proc requestBytes*(x: var Exchange): int {.inline.} = x.len
+
+proc requestSpace*(x: var Exchange): tuple[data: pointer, size: uint16] =
+  ## Write received TCP bytes directly into the parser's buffer.
+  if not x.replying and x.len < RequestMax:
+    result = (addr x.req[x.len], (RequestMax - x.len).uint16)
+
+proc received*(x: var Exchange; size: uint16) {.inline.} =
+  ## Commit bytes written through `requestSpace`.
+  x.len += size.int
+
+proc beginReply*(x: var Exchange; diagRoutes = DiagEnabled): bool =
+  ## Inspect the buffered request and start its reply when ready.
+  if x.replying: return true
+  if x.len == 0: return false
+  case scan(x.req.toOpenArray(0, x.len - 1), x.headLen, x.bodyLen)
+  of scMore: return false
+  of scTooLarge: beginTooLarge(x.reply)
+  of scReady:
+    begin(x.reply, x.req.toOpenArray(0, x.len - 1), x.headLen, x.bodyLen,
+          diagRoutes)
+  x.replying = true
+  true
+
+proc pumpReply*(x: var Exchange; ctx: pointer; send: IoFn): bool =
+  ## Send the prepared reply as far as the connection allows. True once
+  ## everything is queued or the client went away.
   while true:
     if x.sent < x.chunk.len:
       let n = send(ctx, cast[ptr UncheckedArray[byte]](addr x.chunk.data[x.sent]),
@@ -834,6 +841,21 @@ proc pump*(x: var Exchange; ctx: pointer; send, recv: IoFn;
       of stSend: discard
       of stWait: return false
       of stDone: return true
+
+proc pump*(x: var Exchange; ctx: pointer; send, recv: IoFn;
+           diagRoutes = DiagEnabled): bool =
+  ## Read and answer one request over a polled byte stream.
+  while not x.replying:
+    let n = recv(ctx, cast[ptr UncheckedArray[byte]](addr x.req[x.len]),
+                 scanWant(x.len, x.headLen, x.bodyLen))
+    if n < 0: return true
+    if n == 0: return false
+    x.received(n.uint16)
+    discard x.beginReply(diagRoutes)
+  x.pumpReply(ctx, send)
+
+proc responseStarted*(x: var Exchange): bool {.inline.} =
+  x.replying
 
 proc finish*(x: var Exchange) =
   finish(x.reply)

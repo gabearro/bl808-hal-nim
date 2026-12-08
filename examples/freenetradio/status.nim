@@ -26,6 +26,8 @@ type
   Status* = object
     phase*: Phase
     codec*: StreamCodec   ## HTTP transport hint, or the codec detected by audio
+    liveStream*: bool     ## ICY response without a known length
+    bitrateHint*: uint32  ## advertised ICY bitrate in kbit/s, or zero
     message*: Text[96]     ## error or end-of-stream explanation
     url*: Text[256]
     station*: Text[128]    ## icy-name (usually "Name: description")
@@ -111,6 +113,8 @@ proc beginGeneration*() =
   ## A play or stop was taken: the old stream's details no longer apply.
   player.generation += 1
   player.codec = scAuto
+  player.liveStream = false
+  player.bitrateHint = 0
   player.station.clear()
   player.title.clear()
   player.sampleRate = 0

@@ -429,6 +429,8 @@ proc mm_hw_config_handler*(param: pointer): cint {.exportc, cdecl.} =
           vif.tbttCount = 0
           vif.beaconLossCount = 0
           vif.beaconTimeoutBase = beaconTime
+          when defined(radioWeakLink):
+            mmTrafficProbeLastAttempt[vifIdx] = beaconTime
           mm.keepAliveLimit = 10
           vif.beaconRxCount = 0
           vif.beaconLossWindow = 0

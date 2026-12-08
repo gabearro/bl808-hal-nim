@@ -24,6 +24,8 @@ const
     ## the buffers are sized in bytes, ~0.5 s in all at 320 kbit/s, and some
     ## servers send in ~16 KB lumps with pauses of up to ~0.5 s between them.
   PrebufferHoldMs* = 400
+  WeakReserveMs = 9000'u32
+  WeakReserveMaxMs = 12_000'u32
   Window* = 4 * 1024
     ## Decoder input window. The decoder needs a couple of frames beyond the
     ## current one to recognise it (an MP3 frame is ~420 bytes at
@@ -97,6 +99,8 @@ type
     playStartedUs: uint64
     fullSince: uint64                  ## when the pipe became full while prebuffering
     fullSinceSet: bool
+    when defined(radioWeakLink):
+      reserveMs: uint32
     lastPassUs: uint64
     inPass: bool                       ## between the top of a pass and its end
     waitingForDecode: bool
@@ -182,6 +186,8 @@ proc beginPass(p: var Player): bool =
     p.pendingPcm = PendingPcm()
     p.fullSinceSet = false
     p.playing = false
+    when defined(radioWeakLink):
+      p.reserveMs = WeakReserveMs
     if p.aac.reset != nil:
       p.aac.reset(p.aac.ctx)
     p.fadeOut()
@@ -199,7 +205,13 @@ proc beginPass(p: var Player): bool =
   st.bufferPct = uint8(buffered * 100 div (PipeLen + capacity))
 
   if not p.playing:
-    if buffered < Prebuffer:
+    var target = Prebuffer
+    when defined(radioWeakLink):
+      if st.liveStream:
+        let kbps = max(st.bitrateHint, st.bitrate)
+        let estimate = if kbps != 0: min(kbps, 512) else: 128'u32
+        target = max(Prebuffer, min(PipeLen * 7 div 8, (estimate * p.reserveMs div 8).int))
+    if buffered < target:
       p.fullSinceSet = false
       return false
     if not p.fullSinceSet:
@@ -333,6 +345,9 @@ proc endPass(p: var Player) =
     stats.underrunInfo = [satU32((nowUs() - p.playStartedUs) div 1000),
                           (if overtaken: 1'u32 else: 2'u32), buffered.uint32, queued.uint32]
     st.underruns += 1
+    when defined(radioWeakLink):
+      if starved and st.liveStream:
+        p.reserveMs = min(WeakReserveMaxMs, p.reserveMs + 1500)
     p.playing = false
     p.fadeOut()
     setPhase(phBuffering, "")

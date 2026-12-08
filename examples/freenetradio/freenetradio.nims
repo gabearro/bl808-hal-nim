@@ -2,11 +2,14 @@
 # this file when it compiles freenetradio.nim (the host tests are other
 # projects and do not see it).
 
-# The TCP receive window, for the stream and the web server alike: upstream's
-# 10 KB (radio.rs, NET_LEN). The repo's Wi-Fi lwIP profile defaults to two
-# segments (2920 bytes), which holds a stream to about window / round-trip
-# time. `tcpconn.nim` sizes its buffers from the same number.
-switch("passC", "-DTCP_WND=10240")
+# The receive window allows the sender to keep moving across an RTT. On weak
+# Wi-Fi, advertise shorter segments and report out-of-order data with SACK.
+if defined(radioWeakLink):
+  switch("passC", "-DTCP_WND=24576 -DTCP_MSS=512 -DTCP_SND_BUF=2920")
+  switch("passC", "-DLWIP_TCP_SACK_OUT=1 -DTCP_OOSEQ_MAX_BYTES=12288")
+else:
+  switch("passC", "-DTCP_WND=10240")
+switch("passC", "-DTCP_LISTEN_BACKLOG=1")
 
 # Hardware validation supplies an explicit capacity when it captures over JTAG.
 if not defined(HwValidationLogCapacity) and not defined(bl808WifiHwValidationLog) and
@@ -50,7 +53,10 @@ switch("define", "radioRingFrames=12288")
 # at upstream's level; the rest fills from the server's start-up burst and
 # carries the radio through a few seconds without reception, which Wi-Fi has
 # and upstream's wired Ethernet did not.
-switch("define", "radioPipeBytes=65536")
+if defined(radioWeakLink):
+  switch("define", "radioPipeBytes=196608")
+else:
+  switch("define", "radioPipeBytes=65536")
 
 # Playback, TLS, and Wi-Fi peaked at 243,568 heap bytes in the Ox64 memory
 # probe. Reserve over twice that amount in PSRAM for the radio; other app

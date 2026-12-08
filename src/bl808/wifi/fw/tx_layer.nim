@@ -259,6 +259,14 @@ when defined(bl808m0):
         trial.sampleIndex.uint32 + 1:
       txRateTrialTag[slot] = trial.tag
 
+when defined(bl808WifiDiagTcpFallbackAb) or defined(bl808WifiDiagTcpDmaTiming) or
+    defined(bl808WifiDhcpRateFallback) or defined(radioWeakLink):
+  include tx_host_ipv4_packet
+when defined(bl808WifiDiagTcpFallbackAb) or defined(bl808WifiDhcpRateFallback) or
+    defined(radioWeakLink):
+  include tx_legacy_fallback
+when defined(bl808WifiDhcpRateFallback):
+  include tx_dhcp_fallback
 when defined(bl808WifiDiagTcpFallbackAb) or defined(bl808WifiDiagTcpDmaTiming):
   include tx_tcp_host_packet
 when defined(bl808WifiDiagTcpFallbackAb):
@@ -324,9 +332,23 @@ proc txlPrepareBuffer(param: pointer; queueIdx, flags: uint32): pointer =
 
   let protoTrace = desc.frameLen
   let protoFrameType = lmacGateHalfword(protoTrace)
+  when defined(bl808WifiDhcpRateFallback):
+    if protoFrameType == 0x0800'u16:
+      txlConfigureDhcpFallback(desc, rateTemplate, bufLink.ackPolicyControl)
   when defined(bl808WifiDiagTcpFallbackAb):
     if protoFrameType == 0x0800'u16:
       txlConfigureTcpFallback(desc, rateTemplate, bufLink.ackPolicyControl)
+  when defined(radioWeakLink):
+    if protoFrameType == 0x0800'u16 and
+        txlCanPromoteLegacyFallback(desc, rateTemplate, bufLink.ackPolicyControl,
+                                    primary = true):
+      let (frame, length) = txlHostIpv4Packet(desc)
+      let segment = observeTcpPath(frame, length, length, 0)
+      # Keep stream ACKs reaching the AP during fades. Preserve the negotiated
+      # fallback and leave TCP data for the ordinary rate control policy.
+      let ackOnly = (segment.flags and 0x10) != 0 and (segment.lengthId and 0xFFFF) == 0
+      if (segment.ports and 0xFFFF) == 80 or ackOnly:
+        txlUseLegacyPrimary(rateTemplate)
   when defined(bl808WifiBootstrapRetryWorkaround):
     let isBootstrapData =
       protoFrameType == 0x0800'u16 or protoFrameType == 0x0806'u16

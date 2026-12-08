@@ -84,3 +84,23 @@ doAssert wifiRsnAkmInfoFromIeBuffer(addr ies[0], ies.len.uint32).authMask == Wif
 ies[1] = 30
 doAssert wifiRsnAkmInfoFromIeBuffer(addr ies[0], ies.len.uint32).authMask == 0
 ''')
+
+
+@pytest.mark.parametrize("defines", [(), ("bl808WifiTrialTransitionPsk",)])
+def test_transition_station_key_management(tmp_path: Path, defines: tuple[str, ...]) -> None:
+    source = (FW / "rsn_parse.nim").read_text()
+    run_program(tmp_path, "release", source + r'''
+const mixed = WifiAuthMaskSae or WifiAuthMaskPsk
+when defined(bl808WifiTrialTransitionPsk):
+  doAssert wifiPreferredKeyMgmtFromMask(mixed, pmfCapable = true) == WifiKeyMgmtPsk
+  doAssert wifiPreferredKeyMgmtFromMask(mixed or WifiAuthMaskPskSha256,
+    pmfCapable = true) == WifiKeyMgmtPskSha256
+else:
+  doAssert wifiPreferredKeyMgmtFromMask(mixed, pmfCapable = true) == WifiKeyMgmtSae
+doAssert wifiPreferredKeyMgmtFromMask(mixed, pmfCapable = true,
+  pmfRequired = true) == WifiKeyMgmtSae
+doAssert wifiPreferredKeyMgmtFromMask(WifiAuthMaskSae,
+  pmfCapable = true) == WifiKeyMgmtSae
+doAssert wifiPreferredKeyMgmtFromMask(WifiAuthMaskPsk,
+  pmfCapable = true) == WifiKeyMgmtPsk
+''', defines=defines)

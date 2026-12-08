@@ -192,6 +192,14 @@ proc wifiRsnAuthMaskFromIeBuffer*(ieStart: pointer; ieLen: uint32): uint32 =
 proc wifiPreferredKeyMgmtFromMask*(authMask: uint32; pmfCapable = false;
                                    pmfRequired = false): uint32 =
   ## Match the scan firmware's PMF-dependent AKM preference.
+  when defined(bl808WifiTrialTransitionPsk):
+    # Compare the handshake on transition-mode peers that advertise both.
+    # The caller still checks the negotiated cipher and PMF requirements.
+    if not pmfRequired and (authMask and WifiAuthMaskSae) != 0:
+      if pmfCapable and (authMask and WifiAuthMaskPskSha256) != 0:
+        return WifiKeyMgmtPskSha256
+      if (authMask and WifiAuthMaskPsk) != 0:
+        return WifiKeyMgmtPsk
   if pmfCapable or pmfRequired:
     if (authMask and WifiAuthMaskSae) != 0:
       return WifiKeyMgmtSae

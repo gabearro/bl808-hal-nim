@@ -304,6 +304,16 @@ proc dhcpStop*(netif: ptr Netif)
 proc dhcpSuppliedAddress*(netif: ptr Netif): uint8
   {.importc: "dhcp_supplied_address", header: "lwip/dhcp.h", cdecl.}
 
+when defined(bl808WifiRealLwipTcp):
+  {.emit: "#include \"lwip/dhcp.h\"".}
+
+  proc dhcpProgress*(netif: ptr Netif; state, tries: ptr uint8) =
+    {.emit: """{
+      struct dhcp *client = netif_dhcp_data(`netif`);
+      *`state` = client ? client->state : 0;
+      *`tries` = client ? client->tries : 0;
+    }""".}
+
 # =============================================================================
 # Raw API
 # =============================================================================
@@ -368,6 +378,9 @@ proc tcpBind*(pcb: ptr TcpPcb, ipaddr: ptr IpAddr,
 proc tcpListen*(pcb: ptr TcpPcb): ptr TcpPcb
   {.importc: "tcp_listen", header: "lwip/tcp.h".}
 
+proc tcpListenWithBacklog*(pcb: ptr TcpPcb; backlog: uint8): ptr TcpPcb
+  {.importc: "tcp_listen_with_backlog", header: "lwip/tcp.h".}
+
 proc tcpAccept*(pcb: ptr TcpPcb, accept: TcpAcceptFn)
   {.importc: "tcp_accept", header: "lwip/tcp.h".}
 
@@ -402,6 +415,24 @@ proc tcpRecved*(pcb: ptr TcpPcb, len: uint16)
 proc tcpSndbuf*(pcb: ptr TcpPcb): uint16 =
   ## Bytes `tcpWrite` will take right now.
   {.emit: "`result` = tcp_sndbuf(`pcb`);".}
+
+when not defined(bl808WifiRealLwip) or defined(bl808WifiRealLwipTcp):
+  {.emit: "#include \"lwip/priv/tcp_priv.h\"".}
+
+  proc tcpRetryState*(pcb: ptr TcpPcb; timeoutMs: ptr uint32;
+                      retries: ptr uint8) =
+    ## Current retransmission interval and retries since the last new ACK.
+    {.emit: """
+      *`timeoutMs` = `pcb`->rto > 0 ? (uint32_t)`pcb`->rto * TCP_SLOW_INTERVAL : 0;
+      *`retries` = `pcb`->nrtx;""".}
+
+proc tcpLimitSendMss*(pcb: ptr TcpPcb; maxMss: uint16) =
+  ## Apply a local send limit before the application queues any data.
+  {.emit: "if (`pcb`->mss > `maxMss`) `pcb`->mss = `maxMss`;".}
+
+proc tcpSendMss*(pcb: ptr TcpPcb): uint16 =
+  ## Effective send segment size, including the peer and application limits.
+  {.emit: "`result` = `pcb`->mss;".}
 
 proc tcpClose*(pcb: ptr TcpPcb): ErrT
   {.importc: "tcp_close", header: "lwip/tcp.h".}

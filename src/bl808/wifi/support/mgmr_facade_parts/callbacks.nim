@@ -2,6 +2,13 @@ proc connectCb(env, ind: pointer) {.cdecl.} =
   discard env
   lastStatusCode = loadU16(ind, WifiConnStatusOff).int32
   lastReasonCode = loadU16(ind, WifiConnReasonOff).int32
+  stationChannel = 0
+  if lastStatusCode == 0:
+    let mhz = loadU16(ind, WifiConnCenterFreqOff)
+    if mhz in 2412'u16..2472'u16 and (mhz - 2407) mod 5 == 0:
+      stationChannel = ((mhz - 2407) div 5).uint8
+    elif mhz == 2484:
+      stationChannel = 14
   connectDone = lastStatusCode
   when defined(bl808WifiConnectCacheHint):
     scanCacheRecordConnectResult(ptrAt(ind, WifiConnBssidOff), lastStatusCode.uint16)
@@ -10,6 +17,7 @@ proc disconnectCb(env, ind: pointer) {.cdecl.} =
   discard env
   disconnectDone = 1
   connectDone = -1
+  stationChannel = 0
   when defined(bl808WifiConnectCacheHint):
     scanCacheConnectPending = false
   if ind != nil:

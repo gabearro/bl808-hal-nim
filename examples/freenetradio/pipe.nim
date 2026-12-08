@@ -37,16 +37,19 @@ proc clear*(p: var BytePipe) =
 proc write*(p: var BytePipe; src: openArray[byte]): int =
   ## Append what fits; returns how many bytes were taken.
   result = min(src.len, p.free)
-  var tail = (p.head + p.count) mod PipeLen
-  for i in 0 ..< result:
-    p.data[tail] = src[i]
-    tail = if tail + 1 == PipeLen: 0 else: tail + 1
+  if result == 0: return
+  let tail = (p.head + p.count) mod PipeLen
+  let first = min(result, PipeLen - tail)
+  copyMem(addr p.data[tail], unsafeAddr src[0], first)
+  if first < result: copyMem(addr p.data[0], unsafeAddr src[first], result - first)
   p.count += result
 
 proc read*(p: var BytePipe; dst: var openArray[byte]): int =
   ## Move up to `dst.len` bytes out; returns how many.
   result = min(dst.len, p.count)
-  for i in 0 ..< result:
-    dst[i] = p.data[p.head]
-    p.head = if p.head + 1 == PipeLen: 0 else: p.head + 1
+  if result == 0: return
+  let first = min(result, PipeLen - p.head)
+  copyMem(addr dst[0], addr p.data[p.head], first)
+  if first < result: copyMem(addr dst[first], addr p.data[0], result - first)
+  p.head = (p.head + result) mod PipeLen
   p.count -= result

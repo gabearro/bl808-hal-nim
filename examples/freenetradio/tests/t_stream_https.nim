@@ -64,9 +64,9 @@ proc icyReply(mp3: string; titles: openArray[(int, string)]): string =
   ## the audio with a metadata block after every `Metaint` bytes. `titles`
   ## says which blocks (counted from 0) carry a new title; the rest are
   ## empty.
-  result = "HTTP/1.0 200 OK\r\nServer: Icecast 2.4.4\r\nContent-Type: audio/mpeg\r\n" &
+  let head = "HTTP/1.0 200 OK\r\nServer: Icecast 2.4.4\r\nContent-Type: audio/mpeg\r\n" &
     "icy-br:160\r\nicy-name:" & StationName & "\r\nicy-pub:0\r\n" &
-    "icy-metaint:" & $Metaint & "\r\n\r\n"
+    "icy-metaint:" & $Metaint & "\r\n"
   var pos = 0
   var blockIndex = 0
   while mp3.len - pos >= Metaint:
@@ -80,6 +80,7 @@ proc icyReply(mp3: string; titles: openArray[(int, string)]): string =
     result.add meta
     inc blockIndex
   result.add mp3[pos .. ^1]
+  result = head & "Content-Length: " & $result.len & "\r\n\r\n" & result
 
 proc startServer(reply: string; rsaCert: bool; tlsOptions: string;
                  connections = 1): Server =

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import secrets
 import socket
 import sys
 import time
@@ -86,6 +87,58 @@ def udp_echo_probe(host: str, port: int, timeout_s: float) -> bytes:
     raise TimeoutError(f"UDP echo probe timed out after {timeout_s}s")
 
 
+def udp_chunked_echo(
+    host: str, port: int, payload: bytes, timeout_s: float, source_port: int = 0
+) -> bytes:
+    """Reassemble a message from small verified echoes, retrying missing chunks."""
+    chunk_size = 224
+    max_attempts = 9
+    window = 2
+    nonce = secrets.token_bytes(8)
+    packets = iter(
+        (index, nonce + index.to_bytes(2, "big") + payload[offset:offset + chunk_size])
+        for index, offset in enumerate(range(0, len(payload), chunk_size))
+    )
+    chunk_count = (len(payload) + chunk_size - 1) // chunk_size
+    received = {}
+    pending = {}
+    deadline = time.monotonic() + timeout_s
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("0.0.0.0", source_port))
+        sock.connect((host, port))
+        while len(received) < chunk_count:
+            now = time.monotonic()
+            if now >= deadline:
+                raise TimeoutError(f"UDP echoes timed out at {len(received)}/{chunk_count} chunks")
+            while len(pending) < window:
+                packet = next(packets, None)
+                if packet is None:
+                    break
+                index, data = packet
+                pending[data] = (index, now, 0)
+            wake = deadline
+            for data, (index, due, attempts) in pending.items():
+                if now >= due and attempts < max_attempts:
+                    sock.send(data)
+                    # Stagger the two retry timers and cap the backoff.
+                    jitter = 0.025 * ((attempts + index) % 5)
+                    due = now + min(1.25, 0.30 * 2 ** attempts) + jitter
+                    attempts += 1
+                    pending[data] = (index, due, attempts)
+                if attempts < max_attempts:
+                    wake = min(wake, due)
+            sock.settimeout(max(0.001, wake - time.monotonic()))
+            try:
+                reply = sock.recv(chunk_size + 11)
+            except socket.timeout:
+                continue
+            entry = pending.pop(reply, None)
+            if entry is not None:
+                index, _, _ = entry
+                received[index] = reply[10:]
+    return b"".join(received[index] for index in range(chunk_count))
+
+
 def parse_http_diagnostics(response: str) -> dict[str, str]:
     diagnostics: dict[str, str] = {}
     for line in response.splitlines():
@@ -158,10 +211,23 @@ def main() -> int:
     parser.add_argument("--http-port", type=int, default=80)
     parser.add_argument("--udp-port", type=int, default=65000)
     parser.add_argument("--timeout", type=float, default=10.0)
+    parser.add_argument("--udp-chunked-only", action="store_true",
+                        help="Verify a 1200-byte message using small echoes. Skip HTTP.")
+    parser.add_argument("--udp-source-port", type=int, default=0,
+                        help="Use this local port for the chunked probe.")
     args = parser.parse_args()
 
     host = parse_lwip_ip(args.ip) if args.ip.startswith("0x") else args.ip
     print(f"device_ip={host}", flush=True)
+
+    if args.udp_chunked_only:
+        payload = bytes(index % 251 for index in range(1200))
+        start = time.monotonic()
+        if udp_chunked_echo(host, args.udp_port, payload, args.timeout, args.udp_source_port) != payload:
+            raise RuntimeError("UDP echo reassembly changed the payload")
+        elapsed = time.monotonic() - start
+        print(f"[PASS] lwIP chunked UDP echo bytes={len(payload)} seconds={elapsed:.3f}", flush=True)
+        return 0
 
     response = tcp_http_probe(host, args.http_port, args.timeout)
     status = response.splitlines()[0] if response else ""

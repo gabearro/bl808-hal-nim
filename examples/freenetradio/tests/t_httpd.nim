@@ -804,6 +804,50 @@ proc converse(w: var Wire; x: ptr Exchange; diagRoutes = false; limit = 100_000;
     advanceFakeTimeMs(1)
   finish(x[])
 
+block: # HTTP receive callback writes into the parser buffer
+  freshRadio()
+  let x = create(Exchange)
+
+  proc feed(data: string): int =
+    let room = x[].requestSpace()
+    result = min(room.size.int, data.len)
+    if result > 0:
+      copyMem(room.data, unsafeAddr data[0], result)
+      x[].received(result.uint16)
+
+  proc answer(): string =
+    var w = Wire(txStep: 4096)
+    while true:
+      w.txBlocked = false
+      if x[].pumpReply(addr w, wireSend): break
+    x[].finish()
+    w.outgoing
+
+  let prefix = "GET /radio HTTP/1.1\r\nX-Pad: "
+  let fits = prefix & repeat('x', RequestMax - prefix.len - 4) & "\r\n\r\n"
+  doAssert feed(fits[0 ..< 31]) == 31
+  doAssert not x[].beginReply(false)
+  doAssert feed(fits[31 .. ^1]) == RequestMax - 31
+  doAssert x[].requestBytes() == RequestMax and x[].beginReply(false)
+  doAssert feed("ignored while replying") == 0
+  doAssert answer().startsWith("HTTP/1.1 200 ")
+
+  x[].reset()
+  let oversize = prefix & repeat('x', RequestMax) & "\r\n\r\n"
+  doAssert feed(oversize) == RequestMax
+  doAssert x[].beginReply(false)
+  doAssert answer().startsWith("HTTP/1.1 413 ")
+
+  x[].reset()
+  let post = "POST /radio/volume HTTP/1.1\r\nContent-Length: 2\r\n\r\n"
+  doAssert feed(post & "6") == post.len + 1
+  doAssert not x[].beginReply(false)
+  doAssert feed("4trailing bytes") == 15
+  doAssert x[].beginReply(false)
+  advanceFakeTimeMs(20)
+  doAssert player.volume == 64 and answer().startsWith("HTTP/1.1 200 ")
+  dealloc(x)
+
 block: # pump
   freshRadio()
   whileWaiting = nil
@@ -833,6 +877,7 @@ block: # pump
   reset(x[])
   for i in 0 ..< 50:
     doAssert not pump(x[], addr w, wireSend, wireRecv, false)
+  doAssert not x[].responseStarted()
   doAssert w.outgoing.len == 0 and takeCommand() == cmdNone
   w.incoming.add "http://ytrailing"
   discard converse(w, x, resume = true)
@@ -863,6 +908,7 @@ block: # pump
   reset(x[])
   w.txBlocked = false
   doAssert not pump(x[], addr w, wireSend, wireRecv, false)
+  doAssert x[].responseStarted()
   doAssert w.outgoing.len == 10
   for i in 0 ..< 20:
     doAssert not pump(x[], addr w, wireSend, wireRecv, false)     # still blocked

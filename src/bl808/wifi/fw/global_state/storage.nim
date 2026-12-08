@@ -9,6 +9,9 @@ var mac_tid2ac* {.exportc.}: array[9, uint8] = [
   1'u8, 0, 0, 1, 2, 2, 3, 3, 3
 ]
 
+when defined(radioWeakLink):
+  var mmTrafficProbeLastAttempt {.wifiCtrl.}: array[MAX_VIFS, uint32]
+
 var
   # Kernel message queues: sent, saved, timer
   keMsgQueueSent* {.wifiCtrl.}: CoList

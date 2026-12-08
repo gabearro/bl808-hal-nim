@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FreeNetRadio</title>
+<link rel="icon" href="data:,">
 <style>
 :root { --bg: #f4f4f5; --fg: #18181b; --muted: #71717a; --line: #d4d4d8; --card: #ffffff; --accent: #18181b; --accent-fg: #ffffff; --bar: #3f3f46; --bar-bg: #e4e4e7; --err: #b91c1c; }
 @media (prefers-color-scheme: dark) { :root { --bg: #18181b; --fg: #f4f4f5; --muted: #a1a1aa; --line: #3f3f46; --card: #27272a; --accent: #f4f4f5; --accent-fg: #18181b; --bar: #d4d4d8; --bar-bg: #3f3f46; --err: #f87171; } }
@@ -173,13 +174,25 @@ async function post(path, body, type) {
   show(await res.json());
 }
 
+let polling = false;
+let pollTimer;
+let pollDelay = 1000;
 async function poll() {
+  if (polling) return;
+  clearTimeout(pollTimer);
+  polling = true;
   try {
-    const res = await fetch("/radio");
+    const res = await fetch("/radio", { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) throw new Error(res.status);
     show(await res.json());
+    pollDelay = 1000;
   } catch {
+    pollDelay = Math.min(10000, 2 * pollDelay);
     $("message").hidden = false;
     $("message").textContent = "Couldn't reach the board.";
+  } finally {
+    polling = false;
+    pollTimer = setTimeout(poll, pollDelay);
   }
 }
 
@@ -321,7 +334,6 @@ $("about-open").onclick = () => {
 $("about-close").onclick = () => $("about").close();
 
 poll();
-setInterval(poll, 1000);
 </script>
 </body>
 </html>

@@ -60,7 +60,9 @@
 #define LWIP_DHCP                      1
 
 #define LWIP_TCP                       1
+#ifndef TCP_MSS
 #define TCP_MSS                        1460
+#endif
 
 /* The window and send-buffer sizes below suit the single-connection HTTP
  * server. A TCP client (a stream, a download) can raise them without editing

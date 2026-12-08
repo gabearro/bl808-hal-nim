@@ -33,6 +33,7 @@ var ipcTrapIrqCount: uint32
 var ipcPollIrqCount: uint32
 var lastStatusCode = -1'i32
 var lastReasonCode = -1'i32
+var stationChannel: uint8
 var sm_state {.importc.}: uint16
 # Keep the diagnostic history and the optional connection cache in separate
 # linker sections so enabling scan reporting alone only retains the history.

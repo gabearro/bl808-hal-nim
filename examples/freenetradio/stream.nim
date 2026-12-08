@@ -29,6 +29,7 @@ const
     ## occasionally accept the request and then send nothing at all.
   StallTimeoutMs* = 5_000'u64
     ## Reconnect if a stream that was flowing goes quiet this long.
+  WeakStallTimeoutMs = 8_500'u64
   SocketTimeoutMs* = 15_000'u64
     ## Upstream's socket timeout: connecting, the TLS handshake, sending
     ## the request and reading a playlist give up after this long.
@@ -105,9 +106,12 @@ type
     afterOutage: bool         ## just back from a network outage
     netBusy: bool             ## a lookup, connect or connection is in progress
     tlsOpen: bool
+    hasAudio: bool            ## this fetch delivered audio to the decoder pipe
     deadlineMs: uint64
     handshakeStartMs: uint64
     stallStartMs: uint64
+    when defined(radioWeakLink):
+      stallBudgetMs: uint64
     outcome: Outcome
     failMsg: Msg
     failRetry: bool
@@ -414,6 +418,7 @@ proc feed(c: var StreamClient): bool =
       var n = c.dataEnd - c.dataPos
       if c.icy.metaint != 0: n = min(n, c.icy.untilMeta)
       let wrote = pipe.stream.write(c.bytesAt(c.dataPos).toOpenArray(0, n - 1))
+      if wrote > 0: c.hasAudio = true
       c.dataPos += wrote
       if c.icy.metaint != 0:
         c.icy.untilMeta -= wrote
@@ -535,8 +540,7 @@ proc processHead(c: var StreamClient; headLen: int) =
               elif has("mpeg"): scMp3
               else: scAuto
   if codec != scAuto:
-    if player.phase in {phPlaying, phBuffering} and
-        player.codec != scAuto and player.codec != codec:
+    if player.codec != scAuto and player.codec != codec:
       # The endpoint changed format on reconnect. Flush its old bytes.
       pipe.stream.clear()
       beginGeneration()
@@ -549,9 +553,17 @@ proc processHead(c: var StreamClient; headLen: int) =
     if not validUtf8(c.buf.toOpenArray(value.a, value.b)) or
         not parseNumber(c.buf.toOpenArray(value.a, value.b), high(int32).uint64, metaint):
       metaint = 0
-  if header(head, "icy-name", value):
+  let stationNamed = header(head, "icy-name", value)
+  if stationNamed:
     player.station.clear()
     player.station.addSanitized c.buf.toOpenArray(value.a, value.b)
+  let hasLength = header(head, "content-length", value)
+  player.liveStream = not hasLength and (stationNamed or metaint != 0 or
+    c.buf.toOpenArray(0, headLen - 1).startsWith("ICY "))
+  var bitrate = 0'u64
+  if header(head, "icy-br", value):
+    discard parseNumber(c.buf.toOpenArray(value.a, value.b), 512, bitrate)
+  player.bitrateHint = bitrate.uint32
   # After a reconnect the audio may still be playing from the buffer:
   # leave it be.
   if player.phase != phPlaying:
@@ -572,6 +584,22 @@ proc finishPlaylist(c: var StreamClient) =
     c.nextHop()
   else:
     c.fail "The playlist has no stream URL in it"
+
+proc noteStreamProgress(c: var StreamClient; now: uint64) {.inline.} =
+  c.stallStartMs = now
+  when defined(radioWeakLink): c.stallBudgetMs = 0
+
+proc streamStalled(c: var StreamClient; now: uint64): bool =
+  when defined(radioWeakLink):
+    if player.liveStream:
+      if c.stallBudgetMs == 0:
+        # Set the timeout once per gap. Recomputing as the pipe drains can
+        # expire a connection early while TCP is still retransmitting.
+        let kbps = max(1'u32, max(player.bitrateHint, player.bitrate))
+        let reserveMs = pipe.stream.len.uint64 * 8 div kbps
+        c.stallBudgetMs = WeakStallTimeoutMs + min(3_500'u64, reserveMs div 2)
+      return elapsedMs(c.stallStartMs, now) >= c.stallBudgetMs
+  elapsedMs(c.stallStartMs, now) >= StallTimeoutMs
 
 proc fetchStep(c: var StreamClient): StepHint =
   ## One non-blocking step of upstream's `fetch`. Sets `outcome` when the
@@ -681,7 +709,7 @@ proc fetchStep(c: var StreamClient): StepHint =
   of sgFirstAudio:
     if c.feed():
       stats.connectStage = 6
-      c.stallStartMs = now
+      c.noteStreamProgress(now)
       c.stage = sgStreaming
       result = shYield
 
@@ -689,7 +717,7 @@ proc fetchStep(c: var StreamClient): StepHint =
     if c.dataPos < c.dataEnd:
       # The pipe was full: the rest of the last read goes first.
       if c.feed():
-        c.stallStartMs = now
+        c.noteStreamProgress(now)
         result = shYield
       return
     case c.connRead(0, HeadCap, got)
@@ -698,14 +726,16 @@ proc fetchStep(c: var StreamClient): StepHint =
       c.dataPos = 0
       c.dataEnd = got
       if c.feed():
-        c.stallStartMs = nowMs()
+        c.noteStreamProgress(nowMs())
       # Decrypting a record takes a while: always let the other tasks run
       # after a read, even when more is queued.
       result = shYield
     of rrNone:
-      if elapsedMs(c.stallStartMs, now) >= StallTimeoutMs:
+      if c.streamStalled(now):
         c.fail("The stream stalled", retry = true)
-    of rrClosed: c.outcome = ocEnded
+    of rrClosed:
+      if player.liveStream: c.fail("The live stream disconnected", retry = true)
+      else: c.outcome = ocEnded
     of rrError: c.fail("Lost the connection to the stream", retry = true)
 
   of sgIdle, sgStart, sgWaitLink, sgWaitConfig, sgPause:
@@ -718,6 +748,7 @@ proc fetchStep(c: var StreamClient): StepHint =
 proc startFetch(c: var StreamClient) =
   c.url = c.playUrl
   c.hop = 0
+  c.hasAudio = false
   c.outcome = ocNone
   c.stage = sgHop
 
@@ -743,6 +774,9 @@ proc finishFetch(c: var StreamClient) =
   let outcome = c.outcome
   c.outcome = ocNone
   c.dropConn()
+  if c.hasAudio:
+    c.retries = 0
+    c.afterOutage = false
   if outcome == ocEnded:
     setPhase(phStopped, StreamEnded)
   elif not net.linkUp:
@@ -752,9 +786,6 @@ proc finishFetch(c: var StreamClient) =
     return
   elif (c.failRetry or c.afterOutage) and
       c.retries < (if c.afterOutage: MaxRetriesAfterOutage else: MaxRetries):
-    if stats.connectStage == 6:
-      c.retries = 0
-      c.afterOutage = false
     inc c.retries
     inc stats.reconnects
     # Keep playing what's buffered (the phase stays Playing) while
@@ -771,6 +802,12 @@ proc finishFetch(c: var StreamClient) =
   pipe.stream.clear()
   c.stage = sgIdle
 
+proc showNetworkWait(message: string) =
+  if player.liveStream and player.phase == phPlaying:
+    player.message.set message
+  else:
+    setPhase(phOffline, message)
+
 proc step*(c: var StreamClient): StepHint =
   ## Advance the client as far as it can go without waiting.
   if commandPending():
@@ -782,26 +819,31 @@ proc step*(c: var StreamClient): StepHint =
   of sgStart:
     if not net.linkUp or not net.hasIp:
       # No link, or no address yet: say so and wait.
-      pipe.stream.clear()
+      if not player.liveStream: pipe.stream.clear()
       if not net.linkUp:
-        setPhase(phOffline, LinkDown)
+        showNetworkWait(LinkDown)
         c.stage = sgWaitLink
       else:
-        setPhase(phOffline, GettingAddress)
+        showNetworkWait(GettingAddress)
         c.stage = sgWaitConfig
     else:
       c.startFetch()
     result = shYield
   of sgWaitLink:
-    if not net.linkUp: return shIdle
+    if not net.linkUp:
+      if player.phase == phBuffering: showNetworkWait(LinkDown)
+      return shIdle
     # Link up but no address yet (also the normal case at boot, for a
     # moment, before DHCP has answered).
-    setPhase(phOffline, GettingAddress)
+    showNetworkWait(GettingAddress)
     c.stage = sgWaitConfig
     result = shYield
   of sgWaitConfig:
-    if not net.hasIp: return shIdle
-    setPhase(phConnecting, NetworkBack)
+    if not net.hasIp:
+      if player.phase == phBuffering: showNetworkWait(GettingAddress)
+      return shIdle
+    if player.phase == phPlaying: player.message.set NetworkBack
+    else: setPhase(phConnecting, NetworkBack)
     # The access point, router or DHCP may need a moment, so also retry
     # the failures that are normally final (DNS, connect), and more times.
     c.retries = 0

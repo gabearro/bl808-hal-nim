@@ -3286,8 +3286,15 @@ proc mmCheckBeaconFrame(frameIdentity {.byref.}: RxFrameIdentity;
     let macTs = volatileLoad(cast[ptr uint32](0x24B00120'u32))
     let vifElapsed = vif.beaconTimeoutBase
     let threshold30s = 0x1C9C380'u32  # 30 seconds in microseconds
-    if cast[int32](threshold30s - macTs + vifElapsed) < 0:
-      # Beacon loss threshold exceeded - send null frame probe
+    var probeDue = cast[int32](threshold30s - macTs + vifElapsed) < 0
+    when defined(radioWeakLink):
+      # Correlated losses can consume the whole budget in a burst of beacons.
+      # Space attempts even when local TX admission fails.
+      let index = vif.vifIdx
+      probeDue = probeDue and index < MAX_VIFS.uint8 and
+        macTs - mmTrafficProbeLastAttempt[index] >= 1_000_000'u32
+      if probeDue: mmTrafficProbeLastAttempt[index] = macTs
+    if probeDue:
       when defined(bl808WifiDiagLinkDrop):
         inc nimFwDbgTrafficProbe[0]
       let probeStatus = txl_frame_send_null_frame(vif.staIdx,

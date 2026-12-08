@@ -68,9 +68,16 @@ when defined(bl808m0) and defined(radioProfiler):
 from std/volatile import volatileStore, volatileLoad
 when defined(bl808WifiDiagTcpFallbackAb) or defined(bl808WifiDiagTcpDmaTiming):
   import wifi/tcp_path_trace
-  from wifi/ipc_host/layout import SharedTxbufOff, SharedTxbufSize
   static:
     doAssert defined(bl808m0) and defined(bl808WifiDiagTcpPath)
+elif defined(radioWeakLink):
+  from wifi/tcp_path_trace import observeTcpPath
+when not defined(bl808WifiSplitTxSlots) and
+    (defined(bl808WifiDiagTcpFallbackAb) or defined(bl808WifiDiagTcpDmaTiming) or
+     defined(bl808WifiDhcpRateFallback) or defined(radioWeakLink)):
+  from wifi/ipc_host/layout import SharedTxbufOff, SharedTxbufSize
+when defined(bl808WifiDhcpRateFallback):
+  from wifi/dhcp_flow_trace import parseDhcpWire
 when defined(bl808WifiDiagTcpFallbackAb):
   static:
     doAssert not defined(bl808WifiBootstrapRetryWorkaround)

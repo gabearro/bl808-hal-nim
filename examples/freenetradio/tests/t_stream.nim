@@ -398,8 +398,8 @@ test "idle until told to play":
   doAssert client[].step() == shIdle and client[].step() == shIdle
   doAssert player.phase == phStopped and player.generation == 0 and fnet.hosts.len == 0
 
-test "a plain http stream, start to end":
-  fresh(server("HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\nicy-name: Caf\xC3\xA9 Radio\t1 \r\n\r\nMP3",
+test "a length-delimited http stream, start to end":
+  fresh(server("HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 11\r\nicy-name: Caf\xC3\xA9 Radio\t1 \r\n\r\nMP3",
                "DATA", "more"))
   player.station.set "old"
   player.title.set "old"
@@ -421,7 +421,7 @@ test "a plain http stream, start to end":
   doAssert client[].step() == shIdle
 
 test "the headers may arrive in pieces, and an ICY status line is fine":
-  fresh(server("ICY 200 OK\r\nicy-na", "me:X\r\n\r", "\naudio"))
+  fresh(server("ICY 200 OK\r\nContent-Length: 5\r\nicy-na", "me:X\r\n\r", "\naudio"))
   playNow("http://radio.example:8000")
   pumpUntil player.phase == phStopped
   doAssert audio == "audio" and player.station == "X" and fnet.ports == @[8000'u16]
@@ -460,7 +460,7 @@ test "titles are cut out of the audio, whatever the read boundaries":
              metaBlock("StreamUrl='x';") & "DDDDDDDD" &
              metaBlock("StreamTitle='Second';") & "EEEE"
   for size in [1, 2, 3, 7, 16, 64, 4096]:
-    var chunks = @["HTTP/1.0 200 OK\r\nicy-metaint: 8\r\n\r\n"]
+    var chunks = @["HTTP/1.0 200 OK\r\nContent-Length: " & $body.len & "\r\nicy-metaint: 8\r\n\r\n"]
     var i = 0
     while i < body.len:
       chunks.add body[i ..< min(i + size, body.len)]
@@ -475,8 +475,10 @@ test "titles are cut out of the audio, whatever the read boundaries":
 
 test "metadata that arrives with the headers; a block longer than the buffer":
   let long = "StreamTitle='" & repeat('t', 600) & "';"
-  fresh(server("HTTP/1.0 200 OK\r\nicy-metaint:4\r\n\r\nabcd" & metaBlock("StreamTitle='First';") & "ef",
-               "gh" & metaBlock(long) & "ijkl" & metaBlock("StreamTitle='Last';")))
+  let first = "abcd" & metaBlock("StreamTitle='First';") & "ef"
+  let rest = "gh" & metaBlock(long) & "ijkl" & metaBlock("StreamTitle='Last';")
+  fresh(server("HTTP/1.0 200 OK\r\nContent-Length: " & $(first.len + rest.len) &
+               "\r\nicy-metaint:4\r\n\r\n" & first, rest))
   playNow("http://radio.example/live")
   pumpUntil audio.len >= 6
   doAssert player.title == "First"
@@ -504,7 +506,8 @@ test "a bad icy-metaint means no metadata":
 
 test "a full pipe stops the reading, and that is not a stall":
   var chunks = @[Ok200]
-  for i in 0 ..< 12: chunks.add repeat(char('a'.ord + i), 2048)
+  const chunkCount = max(12, PipeLen div 2048 + 2)
+  for i in 0 ..< chunkCount: chunks.add repeat(char('a'.ord + i mod 26), 2048)
   fresh(quiet(chunks))
   draining = false
   playNow("http://radio.example/live")
@@ -515,9 +518,10 @@ test "a full pipe stops the reading, and that is not a stall":
   doAssert fnet.recvCalls == calls, "kept reading with the pipe full"
   doAssert player.phase == phBuffering and stats.reconnects == 0
   draining = true
-  pumpUntil audio.len == 12 * 2048
-  for i in 0 ..< 12:
-    doAssert audio[i * 2048] == char('a'.ord + i) and audio[i * 2048 + 2047] == char('a'.ord + i)
+  pumpUntil audio.len == chunkCount * 2048
+  for i in 0 ..< chunkCount:
+    doAssert audio[i * 2048] == char('a'.ord + i mod 26) and
+      audio[i * 2048 + 2047] == char('a'.ord + i mod 26)
   # ... and the stall clock starts once the pipe took everything.
   let t0 = nowMs()
   pumpUntil stats.reconnects == 1
@@ -641,7 +645,7 @@ test "AAC MIME types use the same ICY audio pipe":
   const U = "http://radio.example/live"
   for mime in ["audio/aac", "audio/AACP", "audio/MP4A-LATM"]:
     fresh(server("HTTP/1.0 200 OK\r\nContent-Type: " & mime &
-                 "\r\nIcy-MetaInt: 3\r\n\r\nabc\0def"))
+                 "\r\nContent-Length: 7\r\nIcy-MetaInt: 3\r\n\r\nabc\0def"))
     playNow(U)
     pumpUntil player.phase == phStopped
     doAssert player.codec == scAac
@@ -820,6 +824,63 @@ test "a reset connection mid-stream":
   doAssert msg() == "Reconnecting..."
   pumpUntil player.phase == phStopped
   doAssert audio == "abcdef"
+
+test "a live stream reconnects on EOF and retains queued audio":
+  const head = "HTTP/1.0 200 OK\r\nicy-name: Live\r\nicy-br: 128\r\n\r\n"
+  fresh(server(head & "abc"), quiet(head & "def"))
+  draining = false
+  playNow("http://radio.example/live")
+  pumpUntil stats.connectStage == 6
+  doAssert player.liveStream and player.bitrateHint == 128
+  player.phase = phPlaying
+  pumpUntil stats.reconnects == 1
+  doAssert player.phase == phPlaying and pipe.stream.len == 3
+  pumpUntil pipe.stream.len == 6
+  doAssert player.phase == phPlaying
+  drain()
+  doAssert audio == "abcdef"
+
+test "a live stream keeps its audio through loss of the Wi-Fi association":
+  const head = "HTTP/1.0 200 OK\r\nicy-name: Live\r\nicy-br: 128\r\n\r\n"
+  fresh(quiet(head & "abc"), quiet(head & "def"))
+  draining = false
+  playNow("http://radio.example/live")
+  pumpUntil stats.connectStage == 6
+  player.phase = phPlaying
+  net = NetState()
+  pump(20)
+  doAssert player.phase == phPlaying and pipe.stream.len == 3
+  net = NetState(linkUp: true, hasIp: true)
+  pumpUntil pipe.stream.len == 6
+  doAssert player.phase == phPlaying and stats.outages == 1
+
+test "an offline codec change discards queued bytes in the old format":
+  const live = "icy-name: Live\r\n\r\n"
+  fresh(quiet("HTTP/1.0 200 OK\r\nContent-Type: audio/aac\r\n" & live & "abc"),
+        quiet("HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\n" & live & "def"))
+  draining = false
+  playNow("http://radio.example/live")
+  pumpUntil stats.connectStage == 6
+  net = NetState()
+  pumpUntil player.phase == phOffline
+  doAssert pipe.stream.len == 3
+  net = NetState(linkUp: true, hasIp: true)
+  pumpUntil player.codec == scMp3 and stats.connectStage == 6
+  drain()
+  doAssert audio == "def" and player.generation == 2
+
+when defined(radioWeakLink):
+  test "a seven second live TCP gap keeps the original connection":
+    const head = "HTTP/1.0 200 OK\r\nicy-name: Live\r\nicy-br: 128\r\n\r\n"
+    fresh(quiet(head & "abc"))
+    draining = false
+    playNow("http://radio.example/live")
+    pumpUntil stats.connectStage == 6
+    pump(7000)
+    doAssert stats.reconnects == 0 and fnet.closes == 0
+    fnet.cur.chunks.add "def"
+    pumpUntil pipe.stream.len == 6
+    doAssert fnet.ips.len == 1
 
 test "a new command ends the pause between tries":
   fresh(server(), quiet(Ok200 & "other"))

@@ -67,6 +67,61 @@ capture. Other pins, including GPIO31, use GPIO edge interrupts.
 Wire the peripherals, then follow [Build and start playback](../../docs/freenetradio.md#build-and-start-playback).
 Open the address printed by the board once it has joined Wi-Fi.
 
+If DHCP takes 90 seconds while Wi-Fi is still associated, the radio restarts
+address discovery on that association. The console reports DHCP state, retry
+count, Discover and Request totals, and MAC acknowledgements when a lease
+attempt stalls or the link drops before a lease arrives. DHCP-attempt
+diagnostic builds also report the receive count.
+
+Pass `--nim-define WifiChannel=<channel>` to try a known 2.4 GHz channel first.
+After obtaining a lease, the radio remembers the associated channel for the
+next reconnect. If the channel-specific attempt fails, the next attempt scans
+all supported channels.
+
+Use `--nim-define bl808WifiDhcpRateFallback=1` to try the DHCP rate policy.
+It copies the station's negotiated 1 Mbps rate into the first reachable
+retry slot for DHCP Discover and Request frames when that rate is available.
+The first transmission and the retry limit use the ordinary station policy.
+Add `--nim-define WifiDhcpLegacyFirst=1` to start those frames at 1 Mbps
+and keep the ordinary primary rate as a fallback. Use
+`--nim-define WifiDhcpInitialRetryMs=2000` to test a shorter initial DHCP
+retry interval with the same jittered exponential backoff.
+
+On a mixed WPA2/WPA3 access point, `--nim-define bl808WifiTrialTransitionPsk=1`
+selects the advertised WPA2 path for comparison. The driver still checks
+the negotiated cipher and management frame protection requirements. Add
+`--nim-define bl808WifiDiagEapolCck=1` to send the EAPOL key exchange with
+the station's negotiated 1 Mbps rate and its calibrated power when available.
+
+The web server waits 5–30 seconds for TCP acknowledgements when a reply
+stalls. Weak Wi-Fi signal (−75 dBm or lower) raises the minimum to 15 seconds.
+TCP retries and longer retransmission intervals can raise it further.
+Each TCP acknowledgement of new bytes renews the idle window within the
+reply's 30-second total budget.
+
+For a weak Wi-Fi link, `--nim-define radioWeakLink=1` enables the radio's
+weak-link profile. The HTTP server queues up to two 256-byte TCP segments per
+connection and allows up to 60 seconds for the reply. Outgoing HTTP frames
+start at the station's negotiated 1 Mbps rate when available, with the
+ordinary primary rate available as a fallback.
+The firmware also spaces missed-traffic probes at least one second apart so
+a short loss burst cannot exhaust the reconnect threshold at beacon cadence.
+
+For streams, the profile advertises a 512-byte TCP MSS, enables selective
+ACKs, and uses a 24 KiB TCP receive window and 192 KiB compressed-audio pipe.
+TCP acknowledgements try the negotiated 1 Mbps Wi-Fi rate first when
+available. Live ICY playback targets about nine seconds of queued audio at
+startup, using the station's advertised bitrate when present. The target
+grows after an underrun, within the pipe's capacity. A TCP stall allows up to
+12 seconds for retransmission, depending on the buffered audio. The player
+keeps queued audio through a live-stream reconnect or Wi-Fi reassociation.
+
+To measure UDP on the same link, run `tools/probe_wifi_lwip_tcp_udp.py`
+with `--ip <device-ip> --udp-chunked-only --timeout 14` against a UDP echo
+test image. The probe verifies a 1,200-byte message using 224-byte chunks,
+keeps two chunks outstanding, and retries only missing echoes. This framing
+runs in the probe and uses a standard UDP echo endpoint.
+
 ## Prerequisites
 
 From the repository root, install the
@@ -118,7 +173,7 @@ supplicant. SAE uses the software scalar multiplication with blinding.
 
 | Define | Effect |
 |---|---|
-| `-d:radioDiag` | Adds `GET /stats`, `POST /stats/reset` and `GET /screen/stream`, lengthens the web request deadline from 5 s to 60 s, and measures stack use. |
+| `-d:radioDiag` | Adds `GET /stats`, `POST /stats/reset` and `GET /screen/stream`, gives requests and replies a 60 s total budget each, and measures stack use. |
 | `-d:radioProfiler` | Enables on-demand cycle counts, hardware events, and audio timing captures. |
 | `-d:radioNoTls` | Builds without `bl808/kernel/tls`; `https://` URLs then fail with a message. |
 | `-d:radioOledSpiSwap=true` | Swap the SPI0 data pads and default OLED SDIN to GPIO26 (see Wiring). |
@@ -220,7 +275,7 @@ In the settings menu, ▲/▼ pick a row, ◀/▶ change it, and OK goes in or o
 | `POST /stats/reset` (diag) | Restart the high/low-water marks. |
 | `GET /screen/stream?n=<frames>` (diag) | A screen recording: `n` whole frames (default 100), 8192 bytes each. |
 
-The `/radio/*` and `/remote/*` POSTs reply with the status JSON, and the preset POSTs with `ok`, or with `303 See Other` to `/` when the request's `Accept` header includes `text/html` (a plain HTML form submit). A failed preset change is a `500` with the reason. A request must fit in 1024 bytes (`413` otherwise) and be complete within 5 s. Two connections are served at a time; a third is refused.
+The `/radio/*` and `/remote/*` POSTs reply with the status JSON, and the preset POSTs with `ok`, or with `303 See Other` to `/` when the request's `Accept` header includes `text/html` (a plain HTML form submit). A failed preset change is a `500` with the reason. A request must fit in 1024 bytes (`413` otherwise) and be complete within 5 s on a standard build. The server then has up to 30 s to send the reply and receive its TCP acknowledgements. Each of the six reusable HTTP connections stores one request directly in a 1 KiB parser buffer. When the pool fills, a new client can reuse the oldest connection that has sent nothing for at least one second. If all slots are busy, it must reconnect later.
 
 ```sh
 # Set RADIO_URL to the URL printed by the board, without a trailing slash.
@@ -245,7 +300,7 @@ curl -s "$RADIO_URL/screen" | \
 - **Playback buffers** hold 12,288 stereo frames in the DAC ring (279 ms at 44.1 kHz) and 64 KiB of stream data. The audio task decodes at most one frame and mixes up to 512 stereo frames per turn.
 - **OLED rendering and transfer** use precomputed glyph rows and packed 4-bit framebuffer writes. The HAL sends the 8 KiB framebuffer through SPI0 DMA and reports completion after the bus goes idle. A frame that misses its 100 ms deadline is dropped.
 - **Preset saves at the same moment** (two browser tabs, a double click, a save straight after "reset to defaults") run one after the other in the order they arrived, each answering for itself. Upstream runs them interleaved, where two first saves can overwrite each other's slot.
-- **TCP receive window**: 10 KB for the stream, as upstream's plain-http connection (upstream's https one has 7 KB). It is lwIP's `TCP_WND`, set in `freenetradio.nims`, so the web server's two connections have the same window and a 10 KB receive buffer each.
+- The **TCP receive window** comes from lwIP's `TCP_WND` in `freenetradio.nims`. It is 10 KiB in the standard profile and 24 KiB in the weak-link profile. The outbound stream uses a matching receive ring. HTTP stores one 1 KiB request per connection and holds receive credit until close to bound trailing data during a reply.
 - **About page and `/licenses`** list this port's components instead of upstream's Rust crates.
 
 Not applicable on this board, and so not ported: the RJ45 jack LEDs, the `ram-split` flash/RAM option tool, the fast/slow flash placement of code, and the Ethernet PHY polarity handling.

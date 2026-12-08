@@ -31,7 +31,8 @@ func tcpPathFallbackTreatment*(packet: TcpPathPacket): bool {.inline.} =
 func tcpDoorbellDetail*(seqCtrl: uint16; ac, tid: uint8; appended: bool): uint32 {.inline.} =
   seqCtrl.uint32 or (ac.uint32 shl 16) or (appended.uint32 shl 19) or (tid.uint32 shl 24)
 
-proc observeTcpPath*(frame: pointer; available, wireLength: uint): TcpPathPacket =
+proc observeTcpPath*(frame: pointer; available, wireLength: uint;
+                     port = WifiTcpPathPort.uint16): TcpPathPacket =
   let limit = min(available, wireLength)
   if frame == nil or limit < 54: return
   let b = cast[ptr UncheckedArray[uint8]](frame)
@@ -49,7 +50,7 @@ proc observeTcpPath*(frame: pointer; available, wireLength: uint): TcpPathPacket
   if tcpLength < 20 or tcpLength > ipLength - ihl: return
   let src = be16(tcp)
   let dst = be16(tcp + 2)
-  if src != WifiTcpPathPort.uint32 and dst != WifiTcpPathPort.uint32: return
+  if port != 0 and src != port.uint32 and dst != port.uint32: return
   result = TcpPathPacket(ports: src or (dst shl 16), seq: be32(tcp + 4),
     ack: be32(tcp + 8), lengthId: (ipLength - ihl - tcpLength).uint32 or (be16(18) shl 16),
     ipv4Length: ipLength.uint16, flags: b[tcp + 13])
