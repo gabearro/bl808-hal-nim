@@ -175,11 +175,11 @@ proc irRxFifoRead*(): uint32 =
   regRead(IrFifoRdata)
 
 proc irRxStartNec*(pin: range[9'u32..23'u32]; xclkHz: uint32;
-                   interruptOnFrame = false) =
-  ## Receive from an active-low NEC demodulator. Use the configured XCLK
-  ## frequency to clock the receiver at 2 MHz, the SDK's NEC timing base.
+                   interruptOnFrame = false; sampleHz = 2_000_000'u32;
+                   deglitchCycles: range[0..15] = 3) =
+  ## Receive from an active-low NEC demodulator. The input filter counts
+  ## receiver clock cycles, so a slower sample clock rejects longer glitches.
   const
-    RxHz = 2_000_000'u32
     ClockCfg = GlbBase + 0x140'u
     PinCfg = GlbBase + 0x144'u
     ClockEnable = 1'u32 shl 23
@@ -187,36 +187,42 @@ proc irRxStartNec*(pin: range[9'u32..23'u32]; xclkHz: uint32;
     ClockDividerMask = 0x3f'u32 shl ClockDividerShift
     PinSelectShift = 8
     PinSelectMask = 0x0f'u32 shl PinSelectShift
-    EndThreshold = 9000'u32 - 1  # 4.5 ms of idle
-    DataThreshold = 3400'u32 - 1 # 1.7 ms per bit period
-  doAssert xclkHz mod RxHz == 0 and xclkHz div RxHz in 1'u32..64'u32
-  let divider = (xclkHz div RxHz) - 1
+  doAssert sampleHz > 0 and xclkHz mod sampleHz == 0 and
+    xclkHz div sampleHz in 1'u32..64'u32
+  let divisor = xclkHz div sampleHz
+  let endTicks = sampleHz.uint64 * 9 div 2000    # 4.5 ms of idle
+  let dataTicks = sampleHz.uint64 * 17 div 10_000 # 1.7 ms per bit period
+  doAssert dataTicks > 0 and endTicks <= uint16.high.uint64 + 1
   enablePeriphClock(periphIr)
   irRxDisable()
   regClear(ClockCfg, ClockEnable)
-  regModify(ClockCfg, ClockDividerMask, divider shl ClockDividerShift)
+  regModify(ClockCfg, ClockDividerMask, (divisor - 1) shl ClockDividerShift)
   regSet(ClockCfg, ClockEnable)
   gpioInitInput(pin.uint32, pullUp)
   gpioDisableInterrupt(pin.uint32)
   regModify(PinCfg, PinSelectMask, (pin.uint32 - 8) shl PinSelectShift)
   irRxInit(irNec)
-  regSet(IrRxCfg, 1'u32 shl IrRxInvert)
-  regWrite(IrRxPwCfg, (EndThreshold shl 16) or DataThreshold)
+  let invert = 1'u32 shl IrRxInvert
+  regModify(IrRxCfg, IrRxDeglitchCntMask or invert,
+    (deglitchCycles.uint32 shl IrRxDeglitchCntShift) or invert)
+  regWrite(IrRxPwCfg, ((endTicks.uint32 - 1) shl 16) or (dataTicks.uint32 - 1))
   let endMask = 1'u32 shl IrRxEndMask
   regModify(IrRxIntSts, endMask, (1'u32 shl IrRxEndEn) or
     (1'u32 shl IrRxEndClr) or (if interruptOnFrame: 0'u32 else: endMask))
   irRxEnable()
 
-proc irRxRearm*() =
-  ## Discard the current receive state and start a fresh capture.
+proc irRxRearm*(settle: proc() {.nimcall.} = nil) =
+  ## Discard the current receive state and start a fresh capture. The optional
+  ## delay lets a slower receiver clock observe the disable before restarting.
   irRxDisable()
   regSet(IrRxIntSts, 1'u32 shl IrRxEndClr)
+  if settle != nil: settle()
   irRxEnable()
 
-proc irRxPollFrame*(data, bitCount: var uint32): bool =
+proc irRxPollFrame*(data, bitCount: var uint32; settle: proc() {.nimcall.} = nil): bool =
   ## Pick up one completed hardware frame and rearm the receiver.
   if (regRead(IrRxIntSts) and (1'u32 shl IrRxEndInt)) == 0: return false
   bitCount = irRxGetBitCount()
   data = regRead(IrRxDataWord0)
-  irRxRearm()
+  irRxRearm(settle)
   true
