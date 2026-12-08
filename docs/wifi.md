@@ -10,17 +10,37 @@ vendored C sources. The vendor MAC and RF archives serve as comparison inputs.
 
 ## Service and DMA
 
-Wi-Fi service pumps posted firmware work and handles host completions.
-Deferred station TX wakes on work publication or a channel becoming
-eligible. Periodic reconciliation checks for work that still needs
-service. Keep the scheduler, channel gate, and DMA completion stages
-separate when tracing a delayed reply.
+Call `schedulerInit()` and await `wifiInitAsync()` to start Wi-Fi.
+Scan, connect, disconnect, and AP control return CPS futures. The scheduler
+dispatches firmware events and host completions. Deferred station TX wakes
+on work publication or a channel becoming eligible. Periodic reconciliation
+checks for work that still needs service. CPS uses the active poll interval while an operation is pending.
+Established links use posted work, timer deadlines, and the periodic
+backstop. Keep the scheduler, channel gate, and DMA completion stages
+separate when tracing a delayed reply. Mailbox callers await a CPS
+future. The scheduler resumes the caller after the ACK and any requested
+confirmation, or after a timeout. A timed-out command still owned by the
+mailbox stays allocated until its ACK arrives.
+
+The station records SAE queue admission, MAC completion, and the peer's
+response separately for Commit and Confirm. Each transmission carries the
+station operation's stamp, so a late MAC completion can update its own record
+without rescheduling a newer exchange. Queue rejection or a software TX
+discard allows recovery after 40 ms. A MAC no-ACK leaves up to 200 ms for a
+matching peer response. Both paths keep the original response deadline as an
+upper bound and use the existing four-retry budget. The host connect future
+still resolves from the station's connection result. After verifying the AP's
+SAE Confirm, the station waits for a MAC ACK for its own Confirm before
+starting association. A failed Confirm delivery retries after 10 ms within the
+same retry budget. JTAG can read the
+cumulative counters at `nimfw_sae_tx_stats`.
 [Wi-Fi service](../src/bl808/wifi/facade_parts/service_futures_parts/scheduler_hook.nim) ·
 [Deferred TX work](../src/bl808/wifi/fw/postponed_tx_work.nim).
 
 The native RX DMA ring defaults to 41 slots and accepts
-`WifiRxRingSlots` values from 8 through 41. FreeNetRadio defaults to eight
-to leave Wi-Fi RAM for the TX pools. When comparing ring sizes under the
+`WifiRxRingSlots` values from 8 through 41. The scan/AP smoke profile
+uses 16 slots. FreeNetRadio defaults to eight to leave Wi-Fi RAM for the
+TX pools. When comparing ring sizes under the
 same workload, track ring exhaustion, packet receipt, and audio underruns
 together.
 [RX configuration](../src/bl808/wifi/rx_ring_config.nim) ·
@@ -868,7 +888,7 @@ Compare phases that complete successfully under equivalent workloads.
 For the native probe, use `-d:bl808m0 -d:bl808kernel -d:bl808WifiNimFw`
 with `bl808WifiUseBl808Rf`, `bl808WifiNativeWlanCalibration`,
 `bl808WifiRealLwip`, `bl808WifiRealLwipTcp`, and
-`bl808WifiRxPbufInput`. Build the same source in the historical checkout
+`bl808WifiRxPbufInput`. Build that revision’s probe in the historical checkout
 with that revision's configuration, `-d:bl808m0 -d:bl808kernel
 -d:bl808WifiVendor`, and a clean SDK checkout. Inspect the ELF sections
 with `riscv64-unknown-elf-size -A` and the raw image with
@@ -996,6 +1016,61 @@ traffic counts, and whether the run ended on a disconnect or error. The
 `event=finished` marker also appears after early termination.
 See the [original connected-scan protocol](https://github.com/gabearro/bl808-hal-nim/blob/eb932dddbb56ac5131b3d398e5463f18008fc639/docs/wifi_connected_scan_ab.md).
 
+## Check link margin first
+
+Missed MAC ACKs during authentication, association or the four-way handshake
+are the symptom of a link without margin as well as of a firmware fault.
+Establish the link budget before reading firmware traces:
+
+- Build with `bl808WifiVerboseScan` and compare the Ox64's scan RSSI for the
+  target BSS with a nearby host's reading of the same BSS and channel.
+- Start the Ox64 AP on the target channel and read its beacon RSSI at the
+  host. On macOS run a CoreWLAN `scanForNetworks(withSSID:)` script through
+  `/usr/bin/swift`; a separately compiled binary has no Location permission
+  and only reports networks the Mac already knows.
+- Confirm that the last run that worked used the same AP. The scan log
+  prints a channel and an RSSI, which do not identify the AP. Check the SSID
+  compiled into the old image, and the BSSID when the log has one.
+- Reflash a cached `fw_boot2_image.bin` from a run that worked with
+  `--uart-anchor-flash-image ... --uart-anchor-flash-image-address 0x10000
+  --uart-anchor-flash-image-end 0x100000` and read its scan RSSI. An old
+  image that reports the same level as the current build rules out a receive
+  regression between the two builds.
+- Start the Ox64 AP with `bl808WifiApDiscoveryDiag` and send it directed
+  probe requests from the host. `nimfw_ap_probe_trace` counts the probe
+  responses that were ACKed, which measures the transmit and ACK path on a
+  link with margin.
+
+On the bench Ox64 on 2026-11-30 every AP on channels 1, 6 and 11 read 40 to
+42 dB lower at the Ox64 than at the Mac beside it. The target AP read
+-47 dBm at the Mac and -88 dBm at the Ox64. The Mac read the Ox64's beacons
+at -66 dBm and the Ox64 read the Mac's probe requests at -58 dBm. The Mac
+ACKed 15 of 21 probe responses. Other stations ACKed none of 94, and the
+Ox64 heard them at -89 dBm or lower where their level was recorded. The
+carrier offset between the Ox64 and the Mac was 1 to 2 ppm.
+
+Join results followed the level at which the Ox64 heard the AP. The joins
+that passed on 2026-11-26 used a different AP at about -63 dBm. On
+2026-11-29 the target AP read -72 to -79 dBm and 19 of 70 runs joined. On
+2026-11-30 it read -88 dBm and none joined, including three replays of an
+image that had joined the night before. The vendor blob showed the same
+loss on 2026-11-29: the AP ACKed 2 of 14 authentication frames at the
+20 dBm setting.
+
+The loss was not specific to that AP. On 2026-11-30 a bench build sent
+unicast probe requests to all 16 BSSes in range. At the 20 dBm setting the
+two BSSes heard at -77 dBm ACKed 17 of 60 frames with up to eight attempts
+each, the three at -82 dBm ACKed 12 of 84, and the target's three BSSIDs at
+-86 to -87 dBm ACKed none of 144. `bl808WifiDsssHighPower` raised those
+counts to 29, 22 and 1. A peer that the Ox64 hears at -77 dBm should ACK
+nearly every frame, so the board's uplink is much weaker than its downlink.
+
+`bl808WifiDsssHighPower` is an opt-in for the native RF path. It requests
+28 dBm for the DSSS/CCK rates, above the 20 dBm top row of the gain table,
+and raised the beacon level at the Mac to about -60 dBm. It exceeds the
+vendor's rated power and leaves the OFDM rates unchanged.
+[Startup profile](../src/bl808/wifi/support/backend_startup.nim).
+
 ## Measure packet loss
 
 Compare the same board and AP, channel, workload, firmware options, and
@@ -1003,6 +1078,16 @@ receive deadline across runs. Retain the number of offered probes, host
 replies, and underruns for each run. A MAC ACK is link-layer feedback.
 The host can still miss the corresponding reply if forwarding or delivery
 occurs past its receive window.
+
+On the Ox64 bench on 2026-12-05, FreeNetRadio completed 2 of 4 status
+requests, none of 3 full page requests, and 5 of 16 pings on the original
+access point. With the same firmware logic and board position, a nearby
+2.4 GHz access point on channel 11 measured -62 dBm at the Ox64. DHCP
+completed during the first discovery window, all 7 HTTP responses arrived
+in under 230 ms each, and all 16 pings returned. The comparison changed
+both the access point and channel. Back on the original access point, the
+Ox64 associated at -84 dBm and received MAC ACKs for 1 of its first 24
+DHCP transmissions. It still had no lease at the end of that check.
 
 For TX, correlate software queue admission, MAC submission and DONE,
 retry count, and host reception. For RX, record the ring depth together with

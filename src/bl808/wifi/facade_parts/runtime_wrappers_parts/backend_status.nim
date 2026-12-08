@@ -1,6 +1,3 @@
-proc wifiBackendPoll(count: uint32) {.inline.} =
-  bl808_wifi_backend_poll(count)
-
 proc wifiBackendConnected(): bool {.inline.} =
   bl808_wifi_backend_connected() != 0
 
@@ -19,11 +16,8 @@ proc wifiBackendConnectDone(): bool {.inline.} =
 proc wifiBackendDisconnectDone(): bool {.inline.} =
   bl808_wifi_backend_disconnect_done() != 0
 
-proc wifiBackendUsesEventFutures(): bool {.inline.} =
-  true
-
 proc wifiBackendStaDisconnect(): cint {.inline.} =
   wifi_mgmr_sta_disconnect()
 
-proc wifiBackendStaConnectAbort(): cint {.inline.} =
+proc wifiBackendStaConnectAbort(): CpsFuture[cint] {.inline.} =
   wifi_mgmr_sta_connect_abort()

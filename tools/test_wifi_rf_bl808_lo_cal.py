@@ -12,7 +12,12 @@ from test_wifi_rf_power_replay import RF, object_type
 
 def native_lo_source() -> str:
     rf = RF.read_text()
-    code = "var nativeDelayCalls: seq[uint32]\nproc rfBankUsesBl808LoCal(): bool = true\n" + packed_lo_source()
+    code = """var
+  nativeDelayCalls: seq[uint32]
+  tuneInvalidations: int
+proc rfBankUsesBl808LoCal(): bool = true
+proc invalidatePhyChannelTune() = inc tuneInvalidations
+""" + packed_lo_source()
     code = code.replace("type RfPriCalState = object\n  unused: uint32",
                         "type RfPriCalState = array[27, uint32]")
     delay_stub = """proc waitBl808RfCalUs(us: uint32) =
@@ -57,7 +62,8 @@ let target = VendorCnt[4][9]
 sampleValues = @[VendorRange[4][0] + 1, target - 100, target - 5,
                  target - 1, target + 10, VendorRange[4][2] + 1]
 let beforeFcal = registerStorage
-runRfPriLoFcal()
+doAssert runRfPriLoFcal()
+doAssert tuneInvalidations == 1
 doAssert nativeDelayCalls == @[10'u32, 50, 50, 100, 100, 100, 100, 100, 100]
 doAssert sampleIndex == 6 and halves[23] == 0xAD7F and channelFcalTable[9] == 0x7F
 doAssert rfLoFcal(9) == 0x7F and rfLoAcal(9) == 13
@@ -67,6 +73,7 @@ let beforeAcal = registerStorage
 for i in 0 ..< 21 * 5: comparatorBits.add(0)
 nativeDelayCalls.setLen(0)
 runRfPriLoAcal()
+doAssert tuneInvalidations == 2
 doAssert nativeDelayCalls.len == 21 * 6
 for delay in nativeDelayCalls: doAssert delay == 1
 doAssert comparatorIndex == 105 and halves[23] == 0xBF7F
@@ -86,7 +93,8 @@ rf70.channelCalStrobeB0 = 0xC0010000'u32
 rf70.channelCalStatusB4 = 0
 nativeDelayCalls.setLen(0)
 mmioWrites.setLen(0)
-rfPriConfigChannelForCal(9)
+doAssert rfPriConfigChannelForCal(9)
+doAssert tuneInvalidations == 3
 doAssert nativeDelayCalls == @[10'u32, 50, 10, 50]
 doAssert mmioWrites == @[
   (cast[uint](addr rf70.priModeCtrl30), 0x12F45678'u32),
@@ -99,23 +107,38 @@ doAssert mmioWrites == @[
   (cast[uint](addr rf70.channelCalStrobeB0), 0xD0010000'u32),
   (cast[uint](addr rf70.channelCalStrobeB0), 0xC0010000'u32)
 ]
+doAssert not rfPriConfigChannelForCal(-1)
+doAssert tuneInvalidations == 3
+rf70.channelCalStatusB4 = 0x01100000
+doAssert not rfPriConfigChannelForCal(9)
+doAssert tuneInvalidations == 4, "a failed calibration still strobed the synthesizer"
 ''')
 
 
 @pytest.mark.parametrize("mode", ["checked", "firmware"])
-def test_native_fcal_sweep_steps_as_a_halfword(tmp_path: Path, mode: str) -> None:
+def test_native_fcal_failure_restores_registers_without_publishing(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, native_lo_source() + r'''
-loSetup(4)
-let limits = VendorRange[4]
-sampleValues = @[limits[0] - 1, limits[0] - 1, limits[0] - 1, limits[0] - 1,
-                 limits[1] + 1, limits[1] + 1, limits[1] + 1]
-for i in 0 ..< 40: sampleValues.add(limits[0])
-rf70.fcalCtrlA0 = 0xABCD1200'u32
-runRfPriLoFcal()
-doAssert sampleIndex == 47
-var a0: seq[uint32]
-for event in mmioWrites:
-  if event.address == cast[uint](addr rf70.fcalCtrlA0): a0.add(event.value)
-doAssert a0[8 + 16] == 0xABCD1200'u32
-doAssert a0[8 + 17] == 0xABCDFFFF'u32
+for failure in [-1, 0, 9]:
+  loSetup(4)
+  let limits = VendorRange[4]
+  sampleValues = @[limits[0] - 1, limits[0] - 1, limits[0] - 1, limits[0] - 1,
+                   limits[1] + 1, limits[1] + 1, limits[1] + 1, limits[0]]
+  for i in 0 ..< 40: sampleValues.add(0)
+  failSampleAt = failure
+  rf70.fcalCtrlA0 = 0xABCD1200'u32
+  let previousCalibration = calibration
+  let previousCodes = channelFcalTable
+  doAssert not runRfPriLoFcal()
+  doAssert calibration == previousCalibration and channelFcalTable == previousCodes
+  doAssert (rf70.calMode14 and 0x30) == 0
+  doAssert rf70.fcalCtrlA0 == 0xABCD1200'u32
+  if failure == -1:
+    doAssert sampleIndex == 8 + 17
+    var a0: seq[uint32]
+    for event in mmioWrites:
+      if event.address == cast[uint](addr rf70.fcalCtrlA0): a0.add(event.value)
+    doAssert a0[9 + 16] == 0xABCD1200'u32
+    for value in a0: doAssert (value and 0x0000FF00'u32) == 0x1200
+  else:
+    doAssert sampleIndex == failure
 ''')

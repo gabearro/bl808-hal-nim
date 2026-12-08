@@ -38,13 +38,15 @@ proc prepareBl808Rccal() =
   updateReg32(addr rf.measureCtrl618, not RfMeasureRccalTriggerMask, 0'u32)
   updateReg32(addr rf.measureMode61c, 0x0000FFFF'u32, 0x04000000'u32)
   updateReg32(addr rf.measureCtrl618, not 0'u32, RfMeasureStartMask)
-  discard waitRfRccalMeasurementReady()
-  discard volatileLoad(addr rf.measureI620)
+  if waitRfRccalMeasurementReady(): discard volatileLoad(addr rf.measureI620)
   updateReg32(addr rf.measureCtrl618, not RfMeasureRccalTriggerMask, 0'u32)
 
-proc searchBl808Rccal(): bool =
+proc searchBl808Rccal(): tuple[ok: bool, code: uint32] =
   let rf = rfRegs()
   let baseline = sampleRfRccalPower()
+  # A zero reference lets noise cross a zero target and pass the search.
+  if baseline == 0'u32 or baseline == high(uint32):
+    return (false, high(uint32))
   # +0x2e2..0x302: truncate unsigned power * binary64 0.81. Across the
   # signed-16 I/Q power range this is floor(power * 81 / 100), without wrap.
   let target = (baseline div 100) * 81 + ((baseline mod 100) * 81) div 100
@@ -52,7 +54,7 @@ proc searchBl808Rccal(): bool =
   nim_wifi_rf_last_rccal_target = target
   clearRfRccalSearchLog()
   stageBl808RccalTone(false)
-  searchRfRccalLanes(addr rf.rbbRccalCtrl80, target, true).ok
+  searchRfRccalLanes(addr rf.rbbRccalCtrl80, target, true)
 
 proc publishBl808Rccal() =
   let word = storeRfRccalLanes(addr rfRegs().rbbRccalCtrl80)
@@ -71,12 +73,14 @@ proc runBl808Rccal() =
   inc nim_wifi_rf_pri_rccal_count
   updateReg32(addr rf.calMode14, not RfRccalModeMask, RfRccalStartMode)
   let saved = saveBl808CalibrationState()
+  let priorTrim = volatileLoad(addr rf.rbbRccalCtrl80)
   prepareBl808Rccal()
-  let converged = searchBl808Rccal()
-  publishBl808Rccal()
+  let search = searchBl808Rccal()
+  if search.ok: publishBl808Rccal()
   restoreBl808CalibrationState(saved)
   updateReg32(addr rf.calPathConfig8c, not 0x1000'u32, 0'u32)
-  if converged:
+  if search.ok:
     updateReg32(addr rf.calMode14, not 0'u32, RfRccalDoneMode)
   else:
+    volatileStore(addr rf.rbbRccalCtrl80, priorTrim)
     updateReg32(addr rf.calMode14, not RfRccalModeMask, RfRccalFailMode)

@@ -9,7 +9,8 @@ import pytest
 
 from test_wifi_disconnect_tx import ROOT, procedure
 
-SUPPORT = ROOT / "src/bl808/wifi/support"
+SUPPORT = ROOT / "src/bl808/wifi/support/mgmr_facade_parts"
+KERNEL = ROOT / "src/bl808/kernel"
 PLATFORM = r"""
 const
   Scale = sizeof(pointer).uint div 4
@@ -49,7 +50,7 @@ var
   cmdReady = true
   canRecover: bool
   abortResult, disconnectResult, connectResult, scanResult: cint
-  abortStatus: uint8
+  abortFuture: CpsFuture[cint]
   automatic = true
   polls: int
   calls: seq[string]
@@ -78,16 +79,16 @@ proc wifiCmdMgrRecoverIfCrashed(hw: pointer): bool =
   if canRecover: cmdReady = true
   canRecover
 proc wifiCmdMgrReady(hw: pointer): bool = cmdReady
-proc bl_main_connect_abort(status: ptr uint8): cint =
+proc bl_main_request_connect_abort(): CpsFuture[cint] =
   calls.add("abort")
-  status[] = abortStatus
   if onAbort != nil: onAbort()
-  abortResult
+  if abortFuture != nil: abortFuture else: completedLocalFuture(abortResult)
 proc bl_main_disconnect(): cint =
   calls.add("disconnect")
   if onAbort != nil: onAbort()
   disconnectResult
-proc vendorPollFor(count: uint32) =
+proc sleepUs(count: uint64): CpsVoidFuture =
+  doAssert count == 100
   calls.add("poll")
   inc polls
   if onPoll != nil:
@@ -98,6 +99,7 @@ proc vendorPollFor(count: uint32) =
     sm_state = 0
     fwStatus = 0
     connectDone = 25
+  completedLocalVoidFuture()
 proc sm_delete_resources(value: pointer) =
   calls.add("delete")
   sm_state = 0
@@ -122,90 +124,94 @@ var scanDoneCount, scanItemCount, scanConfirmationStatus: uint32
 var lastStaFrequency: uint16
 proc bl_main_connect(ssid: ptr uint8; ssidLen: cint; psk: ptr uint8; pskLen: cint;
                      pmk: ptr uint8; pmkLen: cint; address: ptr uint8; band: uint8;
-                     freq: uint16; flags: uint32): cint =
+                     freq: uint16; flags: uint32): CpsFuture[cint] =
   calls.add("connect")
   lastStaFrequency = freq
-  connectResult
+  completedLocalFuture(connectResult)
 proc bl_main_scan(nif: ptr Netif; channels: ptr uint16; count: uint16;
-                  address: ptr MacAddr; ssid: ptr MacSsid; mode: uint8; duration: uint32): cint =
+                  address: ptr MacAddr; ssid: ptr MacSsid; mode: uint8; duration: uint32): CpsFuture[cint] =
   calls.add("scan")
-  scanResult
+  completedLocalFuture(scanResult)
 const WifiApBeaconInterval = 100'u16
 proc bl_msg_get_channel_nums(): cint = 11
 var lastApChannel: cint
-proc bl_main_apm_start(ssid, password: cstring; channel: cint; hidden: uint8; interval: uint16): cint =
+proc bl_main_apm_start(ssid, password: cstring; channel: cint; hidden: uint8; interval: uint16): CpsFuture[cint] =
   calls.add("ap_start")
   lastApChannel = channel
-  connectResult
-proc bl_main_apm_stop(): cint =
+  completedLocalFuture(connectResult)
+proc bl_main_apm_stop(): CpsFuture[cint] =
   calls.add("ap_stop")
-  disconnectResult
+  completedLocalFuture(disconnectResult)
 """
 
 CHECKS = {
     "normal": """
-doAssert recover() == 0
+doAssert recover().read() == 0
 doAssert "abort" in calls and polls >= 2
 doAssert connectDone == -1 and disconnectDone == 1
 """,
-    "async_status": """
-abortStatus = 1
-doAssert recover() == 0
-doAssert polls >= 2
+    "pending_abort": """
+abortFuture = newLocalCpsFuture[cint]()
+let recovery = recover()
+doAssert not recovery.finished and polls == 0
+doAssert not beginStationControl()
+abortFuture.complete(0.cint)
+doAssert recovery.read() == 0 and polls >= 2
+doAssert beginStationControl()
+endStationControl()
 """,
     "transport_failure": """
 abortResult = -110
-doAssert recover() == -110
+doAssert recover().read() == -110
 doAssert polls == 0 and connectDone == 8
 """,
     "busy_mailbox": """
 cmdReady = false
-doAssert recover() < 0
+doAssert recover().read() < 0
 doAssert "abort" notin calls and polls == 0
 """,
     "mailbox_recovered": """
 cmdReady = false
 canRecover = true
-doAssert recover() == 0
+doAssert recover().read() == 0
 """,
     "idle_queue_failed": """
 sm_state = 0
 fwStatus = 0
 connectDone = -1
 cmdReady = false
-doAssert recover() < 0
+doAssert recover().read() < 0
 doAssert polls == 0
 """,
     "timeout": """
 automatic = false
-doAssert recover() == -110
+doAssert recover().read() == -110
 doAssert polls > 0 and polls <= 4
 doAssert sm_state == 6 and connectDone == 8
 """,
     "inactive_ap": """
-doAssert recover() == 0
+doAssert recover().read() == 0
 doAssert apEnabled
 """,
     "healthy_scan": """
 sm_state = 0
 connectDone = 0
-doAssert recover() == 0
+doAssert recover().read() == 0
 doAssert "abort" notin calls and "disconnect" notin calls and polls == 0
 doAssert connectDone == 0 and fwStatus == 1
 """,
     "replace_connection": """
 sm_state = 0
 connectDone = 0
-doAssert recover(true) == 0
+doAssert recover(true).read() == 0
 doAssert "disconnect" in calls and "abort" notin calls
 """,
     "disconnect_owns_recovery": """
 sm_state = SmDisconnectingState
 connectDone = 0
 storeU8(vifAt(0), BlVifLinksNumOff, 1)
-var iface: pointer
-doAssert wifi_mgmr_scan(nil, nil) == -16
-doAssert wifi_mgmr_sta_connect(addr iface, "ssid", "password", nil, nil, 0, 1) == -16
+doAssert wifi_mgmr_scan(nil, nil).read() == -16
+doAssert wifi_mgmr_sta_connect("ssid", "password", 1).read() == -16
 doAssert calls == @["recover", "recover"] and polls == 0
 doAssert connectDone == 0 and disconnectDone == 0
 doAssert loadU8(vifAt(0), BlVifLinksNumOff) == 1 and sm_state == SmDisconnectingState
@@ -214,40 +220,40 @@ fwStatus = 0
 connectDone = -1
 disconnectDone = 1
 storeU8(vifAt(0), BlVifLinksNumOff, 0)
-doAssert wifi_mgmr_scan(nil, nil) == 0
-doAssert wifi_mgmr_sta_connect(addr iface, "ssid", "password", nil, nil, 0, 1) == 0
+doAssert wifi_mgmr_scan(nil, nil).read() == 0
+doAssert wifi_mgmr_sta_connect("ssid", "password", 1).read() == 0
 doAssert calls == @["recover", "recover", "recover", "scan", "recover", "connect"]
 """,
     "disconnect_failure": """
 sm_state = 0
 connectDone = 0
 disconnectResult = -5
-doAssert recover(true) == -5
+doAssert recover(true).read() == -5
 doAssert connectDone == 0 and polls == 0
 """,
     "rebind": """
 onPoll = proc() = inc epoch
-doAssert recover() < 0
+doAssert recover().read() < 0
 doAssert connectDone != -1
 """,
     "netif_rebind": """
 onPoll = proc() = storePtr(vifAt(0), BlVifDevOff, addr alternateNetif[0])
-doAssert recover() < 0
+doAssert recover().read() < 0
 """,
     "missing_interface": """
 fwStatus = -1
-doAssert recover() < 0
+doAssert recover().read() < 0
 doAssert "abort" notin calls
 """,
     "queue_fails_during_poll": """
 onPoll = proc() = cmdReady = false
-doAssert recover() < 0
+doAssert recover().read() < 0
 doAssert connectDone != -1
 """,
     "nested_admission": """
 onAbort = proc() =
   doAssert not beginStationControl(), "nested operation entered recovery"
-doAssert recover() == 0
+doAssert recover().read() == 0
 doAssert beginStationControl()
 endStationControl()
 """,
@@ -255,8 +261,7 @@ endStationControl()
 cmdReady = false
 sm_state = 0
 fwStatus = 0
-var iface: pointer
-doAssert wifi_mgmr_sta_connect(addr iface, "ssid", "password", nil, nil, 0, 1) < 0
+doAssert wifi_mgmr_sta_connect("ssid", "password", 1).read() < 0
 doAssert "connect" notin calls
 doAssert connectDone != 0, "failed preparation reported a connected station"
 """,
@@ -265,32 +270,30 @@ sm_state = 0
 fwStatus = 0
 connectDone = -1
 connectResult = -5
-var iface: pointer
-doAssert wifi_mgmr_sta_connect(addr iface, "ssid", "password", nil, nil, 0, 1) == -5
+doAssert wifi_mgmr_sta_connect("ssid", "password", 1).read() == -5
 doAssert connectDone > 0
 """,
     "nested_connect": """
 onAbort = proc() =
-  var iface: pointer
   let before = connectDone
-  doAssert wifi_mgmr_sta_connect(addr iface, "ssid", "password", nil, nil, 0, 1) == -16
+  doAssert wifi_mgmr_sta_connect("ssid", "password", 1).read() == -16
   doAssert connectDone == before
-doAssert recover() == 0
+doAssert recover().read() == 0
 """,
     "scan_failure": """
 abortResult = -5
-doAssert wifi_mgmr_scan(nil, nil) == -5
+doAssert wifi_mgmr_scan(nil, nil).read() == -5
 doAssert "scan" notin calls
 """,
     "active_after_idle": """
 automatic = false
 onPoll = proc() = sm_state = 0
-doAssert recover() == -110
+doAssert recover().read() == -110
 doAssert fwStatus == 1 and connectDone == 8
 """,
     "host_link_pending": """
 storeU8(vifAt(0), BlVifLinksNumOff, 1)
-doAssert recover() == -110
+doAssert recover().read() == -110
 doAssert loadU8(vifAt(0), BlVifLinksNumOff) == 1
 """,
     "host_result_pending": """
@@ -299,61 +302,60 @@ automatic = false
 onPoll = proc() =
   fwStatus = 0
   sm_state = 0
-doAssert recover() == -110
+doAssert recover().read() == -110
 doAssert connectDone == 0
 """,
     "nested_ap_start": """
 onAbort = proc() =
-  doAssert wifi_mgmr_ap_start(nil, "ap", 0, "password", 1) == -16
+  doAssert wifi_mgmr_ap_start("ap", "password", 0, 1).read() == -16
   doAssert apEnabled
-doAssert recover() == 0
+doAssert recover().read() == 0
 doAssert "ap_start" notin calls
 """,
     "nested_ap_stop": """
 onAbort = proc() =
-  doAssert wifi_mgmr_ap_stop(nil) == -16
+  doAssert wifi_mgmr_ap_stop().read() == -16
   doAssert apEnabled
-doAssert recover() == 0
+doAssert recover().read() == 0
 doAssert "ap_stop" notin calls
 """,
     "ap_stop_failure": """
 disconnectResult = -5
-doAssert wifi_mgmr_ap_stop(nil) == -5
+doAssert wifi_mgmr_ap_stop().read() == -5
 doAssert apEnabled
 """,
     "ap_start_failure": """
 apEnabled = false
 apRegistered = false
 connectResult = -5
-doAssert wifi_mgmr_ap_start(nil, "ap", 0, "password", 1) == -5
+doAssert wifi_mgmr_ap_start("ap", "password", 0, 1).read() == -5
 doAssert not apEnabled and not apRegistered
 """,
     "ap_channel_plan": """
 apEnabled = false
 apRegistered = false
 for channel in [0.cint, 12, 13, 14, 255]:
-  doAssert wifi_mgmr_ap_start(nil, "ap", 0, nil, channel) == -1
+  doAssert wifi_mgmr_ap_start("ap", "", 0, channel).read() == -1
   doAssert not apEnabled and not apRegistered and calls.len == 0
 for channel in 1.cint .. 11.cint:
   apEnabled = false
   apRegistered = false
-  doAssert wifi_mgmr_ap_start(nil, "ap", 0, nil, channel) == 0
+  doAssert wifi_mgmr_ap_start("ap", "", 0, channel).read() == 0
   doAssert apEnabled and apRegistered and lastApChannel == channel
 doAssert calls.len == 11
 for call in calls: doAssert call == "ap_start"
 """,
     "sta_channel_plan": """
-var iface: pointer
 let before = connectDone
 for channel in [12'u8, 13, 14, 15, 255]:
-  doAssert wifi_mgmr_sta_connect(addr iface, "ssid", nil, nil, nil, 0, channel) == -1
-doAssert wifi_mgmr_sta_connect(addr iface, "ssid", nil, nil, nil, 1, 6) == -1
+  doAssert wifi_mgmr_sta_connect("ssid", "", channel).read() == -1
+doAssert wifi_mgmr_sta_connect("ssid", "", 6, band = 1).read() == -1
 doAssert calls.len == 0 and connectDone == before
 sm_state = 0
 fwStatus = 0
 connectDone = -1
 for channel in 0'u8 .. 11'u8:
-  doAssert wifi_mgmr_sta_connect(addr iface, "ssid", nil, nil, nil, 0, channel) == 0
+  doAssert wifi_mgmr_sta_connect("ssid", "", channel).read() == 0
   doAssert lastStaFrequency == (if channel == 0: 0'u16 else: 2407'u16 + 5'u16 * channel.uint16)
   doAssert calls == @["recover", "connect"]
   calls.setLen(0)
@@ -363,7 +365,7 @@ doAssert wifi_mgmr_sta_disconnect() == 0
 doAssert "disconnect" in calls and polls == 0 and disconnectDone == 0
 """,
     "abort_admission": """
-doAssert wifi_mgmr_sta_connect_abort() == 0
+doAssert wifi_mgmr_sta_connect_abort().read() == 0
 doAssert "abort" in calls and polls == 0 and disconnectDone == 0
 """,
     "disconnect_rejected": """
@@ -373,69 +375,58 @@ doAssert polls == 0 and connectDone == 8
 """,
     "abort_rejected": """
 abortResult = -110
-doAssert wifi_mgmr_sta_connect_abort() == -110
+doAssert wifi_mgmr_sta_connect_abort().read() == -110
 doAssert polls == 0 and connectDone == 8
 """,
 }
 
 
 def program(case: str, mutation: str | None = None) -> str:
-    scan = (SUPPORT / "mgmr_facade_parts/scan_connect.nim").read_text()
-    helper = SUPPORT / "mgmr_facade_parts/station_recovery.nim"
-    source = PLATFORM
+    scan = (SUPPORT / "scan_connect.nim").read_text()
+    source = f'import "{KERNEL / "runtime.nim"}"\nimport "{KERNEL / "transform.nim"}"\n'
+    source += PLATFORM
     names = sorted(set(re.findall(r"\bnimfwDbg\w+", scan)))
     source += "\nvar\n" + "".join(f"  {name}: uint32\n" for name in names)
     source += "\ntype ScanCompleteCb = proc(env: pointer) {.cdecl.}\n"
-    if helper.exists():
-        body = helper.read_text()
-        if mutation:
-            before, after = {
-                "ready": ("  if not wifiCmdMgrReady(cast[pointer](addr wifi_hw)): return -32\n", ""),
-                "abort": ("  if result != 0: return\n", ""),
-                "epoch": (" or\n      not rxHostSessionCurrent(identity.session)", ""),
-                "busy": ("  if stationControlBusy: return false\n", ""),
-                "idle": ("sm_state == 0 and bindingStatus == 0 and ", ""),
-                "host_link": (" and\n        loadU8(identity.hostVif, BlVifLinksNumOff) == 0", ""),
-                "host_result": (" and connectDone != 0", ""),
-                "identity": ("      loadPtr(identity.hostVif, BlVifDevOff) != identity.netif or\n", ""),
-            }[mutation]
-            assert before in body, mutation
-            body = body.replace(before, after)
-        source += body
-        source += """
-proc recover(join = false): cint =
-  doAssert beginStationControl()
-  defer: endStationControl()
-  wifi_mgmr_recover_terminal_connect_failure(join)
-"""
-    else:
-        source += """
-var busy = false
-proc beginStationControl(): bool =
-  if busy: return false
-  busy = true
-  true
-proc endStationControl() = busy = false
-"""
-        source += procedure(scan, "wifi_mgmr_recover_terminal_connect_failure")
-        source += "\nproc recover(join = false): cint =\n  if wifi_mgmr_recover_terminal_connect_failure(): 0 else: -1\n"
-    for name in ["wifi_mgmr_prepare_join_after_scan", "wifi_mgmr_scan", "wifi_mgmr_sta_connect",
-                 "wifi_mgmr_sta_disconnect", "wifi_mgmr_sta_connect_abort"]:
-        source += procedure(scan, name)
+    body = (SUPPORT / "station_recovery.nim").read_text()
+    if mutation:
+        before, after = {
+            "ready": ("  if not wifiCmdMgrReady(cast[pointer](addr wifi_hw)): return -32\n", ""),
+            "abort": ("  if status != 0: return status\n", ""),
+            "epoch": (" or\n      not rxHostSessionCurrent(identity.session)", ""),
+            "busy": ("  if stationControlBusy: return false\n", ""),
+            "idle": ("sm_state == 0 and bindingStatus == 0 and ", ""),
+            "host_link": (" and\n        loadU8(identity.hostVif, BlVifLinksNumOff) == 0", ""),
+            "host_result": (" and connectDone != 0", ""),
+            "identity": ("      loadPtr(identity.hostVif, BlVifDevOff) != identity.netif or\n", ""),
+        }[mutation]
+        assert before in body, mutation
+        body = body.replace(before, after)
+    source += body + scan
     source += """
-proc wifiApReleaseInterface(): cint =
+proc recover(join = false): CpsFuture[cint] {.cps.} =
+  doAssert beginStationControl()
+  var status: cint
+  try:
+    status = await wifi_mgmr_recover_terminal_connect_failure(join)
+  finally:
+    endStationControl()
+  return status
+"""
+    source += """
+proc wifiApReleaseInterface(): CpsFuture[cint] =
   apRegistered = false
-  0
-proc wifiApRegisterInterface(): cint =
+  completedLocalFuture(0.cint)
+proc wifiApRegisterInterface(): CpsFuture[cint] =
   apRegistered = true
-  0
+  completedLocalFuture(0.cint)
 proc apIface(): pointer = staIface()
 proc netif_set_up(netif: ptr Netif) = discard
 proc netif_set_link_up(netif: ptr Netif) = discard
 proc netif_set_link_down(netif: ptr Netif) = discard
 """
-    ap = (SUPPORT / "mgmr_facade_parts/ap_control.nim").read_text()
-    for name in ["wifi_mgmr_ap_start", "wifi_mgmr_ap_stop"]:
+    ap = (SUPPORT / "ap_control.nim").read_text()
+    for name in ["startAp", "wifi_mgmr_ap_start", "stopAp", "wifi_mgmr_ap_stop"]:
         source += procedure(ap, name)
     source += """
 storePtr(vifAt(0), BlVifDevOff, addr netif[0])

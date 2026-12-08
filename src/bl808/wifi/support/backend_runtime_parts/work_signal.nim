@@ -1,4 +1,4 @@
-## A scheduler callback is optional: bare-loop images never install one.
+## The scheduler hook is installed before starting the backend.
 ## The hook is a plain function pointer, so signaling from a trap does not
 ## allocate or touch a CPS future in interrupt context.
 

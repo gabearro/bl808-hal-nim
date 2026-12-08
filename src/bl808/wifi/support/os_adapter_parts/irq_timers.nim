@@ -18,6 +18,24 @@ proc osWorkqueueSubmit(work, worker, argv: pointer; tick: clong): cint {.cdecl.}
   osTaskNotify(work)
   0
 
+var
+  osTimerFirst: ptr SimpleTimer
+  osTimerFirstDirty: bool
+
+proc osTimerEarliestLocked(): ptr SimpleTimer =
+  ## The list retains its callback rotation order. Cache only its next deadline.
+  if osTimerFirstDirty:
+    osTimerFirst = nil
+    var timer = osTimerHead
+    while timer != nil:
+      if timer.active and not timer.running and
+          (osTimerFirst == nil or
+           cast[int64](timer.deadlineUs - osTimerFirst.deadlineUs) < 0):
+        osTimerFirst = timer
+      timer = timer.next
+    osTimerFirstDirty = false
+  osTimerFirst
+
 proc osTimerLink(timer: pointer): ptr ptr SimpleTimer =
   var link = addr osTimerHead
   while link[] != nil and cast[pointer](link[]) != timer:
@@ -60,6 +78,9 @@ proc osTimerDelete(timer: pointer; tick: uint32): cint {.cdecl.} =
   state.next = nil
   state.header.deleted = true
   state.active = false
+  if state == osTimerFirst:
+    osTimerFirst = nil
+    osTimerFirstDirty = true
   let dispose = state.header.users == 0
   osExitCritical(saved)
   if dispose:
@@ -86,24 +107,17 @@ proc osTimerStart(timer: pointer; tSec, tNsec: clong;
   state.deadlineUs = now + interval
   state.periodic = periodic
   state.active = true
+  osTimerFirstDirty = true
   osExitCritical(saved)
   vendorNotifyWork()
   0
 
 proc osTimerNextDelayUs(nowUs: uint64): uint64 =
-  ## Timer objects are not stored in deadline order. Inspect them under the
-  ## same lock as osTimerStart and osTimerPoll, then return a relative delay.
-  result = high(uint64)
   let saved = osEnterCritical()
   defer: osExitCritical(saved)
-  var timer = osTimerHead
-  while timer != nil:
-    if timer.active and not timer.running:
-      let remaining = cast[int64](timer.deadlineUs - nowUs)
-      if remaining <= 0:
-        return 0
-      result = min(result, remaining.uint64)
-    timer = timer.next
+  let first = osTimerEarliestLocked()
+  if first == nil: return high(uint64)
+  max(cast[int64](first.deadlineUs - nowUs), 0'i64).uint64
 
 proc osTimerStartOnce(timer: pointer; tSec, tNsec: clong): cint {.cdecl.} =
   osTimerStart(timer, tSec, tNsec, false)
@@ -123,6 +137,12 @@ proc osTimerPoll() =
   while budget != 0:
     dec budget
     let saved = osEnterCritical()
+    # Use the cached deadline to skip idle scans. A dirty cache can wait
+    # for the next deadline query while due callbacks drain in list order.
+    if not osTimerFirstDirty and (osTimerFirst == nil or
+        cast[int64](now - osTimerFirst.deadlineUs) < 0):
+      osExitCritical(saved)
+      return
     var link = addr osTimerHead
     while link[] != nil:
       if link[].active and not link[].running and
@@ -138,6 +158,8 @@ proc osTimerPoll() =
       return
     inc timer.header.users
     timer.running = true
+    if timer == osTimerFirst:
+      osTimerFirstDirty = true
     let callback = timer.callback
     let arg = timer.arg
     if timer.periodic:
@@ -157,5 +179,7 @@ proc osTimerPoll() =
     finally:
       let callbackSaved = osEnterCritical()
       timer.running = false
+      if timer.active:
+        osTimerFirstDirty = true
       osExitCritical(callbackSaved)
       osObjectRelease(cast[pointer](timer))

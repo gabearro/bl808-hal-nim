@@ -22,9 +22,9 @@
 ##   `let`/`var` of a seq, table or ref, and any other top-level statement
 ##   compile into the module's init procedure. In an image without Wi-Fi that
 ##   procedure never runs, and the variable stays zero.
-## * In an M0 Wi-Fi image `wifiInit()` runs the init procedures of every
+## * In an M0 Wi-Fi image `wifiInitAsync()` runs the init procedures of every
 ##   *imported* module once (it calls Nim's `PreMain`), in the middle of
-##   `main`: globals of that kind are zero before `wifiInit()` and are reset
+##   `main`: globals of that kind are zero before `wifiInitAsync()` and are reset
 ##   to their initial values by it. The main module's own top-level code never
 ##   runs.
 ##
@@ -34,11 +34,11 @@
 ## (such as a trailing `main()`), `NimMain` runs it and re-enters `main`.
 ## Calling `PreMain()` yourself is only safe before anything has stored into
 ## such globals, after `heapInit()`, and not in an image that also calls
-## `wifiInit()`, which would run every init procedure a second time.
+## `wifiInitAsync()`, which would run every init procedure a second time.
 ##
 ## `_start` does not do this for you because the init procedures may allocate
 ## and the heap (in PSRAM on some profiles) is not up until `main` has set it
-## up, and because `wifiInit()` would then run them twice.
+## up, and because `wifiInitAsync()` would then run them twice.
 
 import core, irq
 import kernel/fault

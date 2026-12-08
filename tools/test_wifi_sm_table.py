@@ -108,6 +108,7 @@ def callbacks() -> str:
     scan = (FW / "scan_station_ap_me.nim").read_text()
     tasks = (FW / "task_handlers.nim").read_text()
     return (station_sm_source("smDeauthGuardExpired", "smDeauthWait", record=False)
+            + "proc smScheduleProtectedDeauthRetry(status: uint32): bool = false\n"
             + "".join(procedure(scan, name) for name in
                       ("sm_connect_abort_process", "sm_disconnect_deauth_cfm",
                        "sm_connect_abort_deauth_cfm"))
@@ -248,7 +249,15 @@ def test_one_writer_of_sm_state() -> None:
 def test_state_10_is_entered_only_by_the_teardown() -> None:
     entries = sorted({path.name for path in _wifi_sources()
                       if "smGo(SmDisconnectingState" in _code(path)})
-    assert entries == ["station_cleanup.nim", "station_sm.nim"], entries
+    assert entries == ["scan_station_ap_me.nim", "station_cleanup.nim", "station_sm.nim"], entries
+    station = (FW / "scan_station_ap_me.nim").read_text()
+    retry = procedure(station, "smScheduleProtectedDeauthRetry")
+    completion = procedure(station, "sm_disconnect_deauth_cfm")
+    assert "smGo(SmDisconnectingState, tdDeauthWait)" in retry
+    assert station.count("smScheduleProtectedDeauthRetry(") == 2
+    assert completion.index("if smDeauthConfirmed(param):") < completion.index(
+        "if not smScheduleProtectedDeauthRetry(txStatus):"
+    )
     assert "smGo(SmDisconnectingState, tdCleanup)" in procedure(
         (FW / "station_cleanup.nim").read_text(), "smCleanupBegin")
     assert "smGo(SmDisconnectingState, tdDeauthWait)" in procedure(

@@ -33,7 +33,8 @@ def source() -> str:
     keys: Keys
     ht: Ht
     bss: BssStatus""", 1)
-    code = code.replace("    channelDuration: uint32", "    channelDuration: uint32\n    chanType: uint8", 1)
+    code = code.replace("    channelDuration: uint32",
+                        "    channelDuration: uint32\n    chanType, authType: uint8", 1)
     code = code.replace("joinBssFlag, cancelRequested: uint8]",
                         "connectFlags, joinBssFlag, cancelRequested, connectModeFlags: uint8]", 1)
     code = code.replace("cast[pointer](addr indication), 7'u8, 0'u8)",
@@ -58,6 +59,7 @@ var
   nimFwDbgSmChanCtxReq0, nimFwDbgSmChanCtxReq1: uint32
   nimFwDbgSmChanCtxPtrs, nimFwDbgSmChanCtxResult: uint32
   lastChannel: ChanCtxtDefView
+proc scanu_prune_scanresult_raw_frames() = discard
 proc vifApConfig(v: ptr Vif): ptr Ap = addr v.ap
 proc vifKeyPointers(v: ptr Vif): ptr Keys = addr v.keys
 proc vifHtCapabilities(v: ptr Vif): ptr Ht = addr v.ht

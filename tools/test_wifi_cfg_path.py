@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from test_wifi_disconnect_tx import FW, procedure
+from test_wifi_disconnect_tx import ROOT, FW, procedure
 from test_wifi_message_allocation import run_program
 
 DEBUG = FW / "mac_config_debug.nim"
@@ -198,16 +198,16 @@ def source(include_messages: bool = True, unsigned_pack_abi: bool = False) -> st
     if include_messages:
         code += procedure(HANDLERS.read_text(), "cfg_start_req_handler")
         code += r'''
-proc blSendMsg(p: ptr BlHw; body: pointer; wait: cint; cfm: uint16; output: pointer): cint =
+proc blSendMsgAsync(p, body: pointer; wait: cint; cfm: uint16; output: pointer): CpsFuture[cint] =
   doAssert p == (addr hw) and body == cast[pointer](addr request.body[0])
   doAssert wait == 1 and cfm == CFG_START_CFM and output == nil
   inc sent
   if dispatch: discard cfg_start_req_handler(body)
-  sendResult
+  completedLocalFuture(sendResult)
 '''
         code += SENDER.read_text()
     code += SETUP
-    return code
+    return f'import "{ROOT / "src/bl808/kernel/runtime.nim"}"\n' + code
 
 
 CASES = {
@@ -298,7 +298,7 @@ for (task, element) in [(0'u32, 5'u32), (1'u32, 0'u32), (1'u32, 1'u32), (4'u32, 
   dispatch = true
   sendResult = 0
   var value = 0xF1234567'u32
-  doAssert bl_send_cfg_task_req(addr hw, 0, task, element, 7, addr value, nil) == 0
+  doAssert bl_send_cfg_task_req(addr hw, 0, task, element, 7, addr value, nil).read() == 0
   doAssert allocated == 1 and sent == 1 and confirmed == 1
   doAssert word(0) == 0 and word(4) == task and word(8) == element and word(12) == 7
   doAssert word(16) == 4 and word(20) == value
@@ -311,7 +311,7 @@ for enabled in [false, true]:
   setup()
   dispatch = true
   var value = enabled
-  discard bl_send_cfg_task_req(addr hw, 0, 0, 0, 1, addr value, nil)
+  discard bl_send_cfg_task_req(addr hw, 0, 0, 0, 1, addr value, nil).read()
   doAssert word(16) == 4 and word(20) == enabled.uint32
   doAssert mm.flagsHigh == enabled.uint8 and confirmed == 1
 ''',
@@ -332,7 +332,7 @@ doAssert confirmed == 1
 for operation in [1'u32, 2, 3]:
   setup()
   var value = 0x12345678'u32
-  doAssert bl_send_cfg_task_req(addr hw, operation, 9, 17, 7, addr value, nil) == -19
+  doAssert bl_send_cfg_task_req(addr hw, operation, 9, 17, 7, addr value, nil).read() == -19
   doAssert allocated == 1 and sent == 1 and word(0) == operation
   if operation == 3:
     doAssert word(4) == 9 and word(8) == 17 and word(16) == 0
@@ -341,12 +341,12 @@ for operation in [1'u32, 2, 3]:
 setup()
 allocationFails = true
 var validValue = 1'u32
-doAssert bl_send_cfg_task_req(addr hw, 0, 1, 0, 7, addr validValue, nil) == -12
+doAssert bl_send_cfg_task_req(addr hw, 0, 1, 0, 7, addr validValue, nil).read() == -12
 doAssert sent == 0
 for typ in [1'u32, 7'u32, 3'u32]:
   setup()
   let input = if typ == 3: addr validValue else: nil
-  doAssert bl_send_cfg_task_req(addr hw, 0, 0, 0, typ, input, nil) == -2
+  doAssert bl_send_cfg_task_req(addr hw, 0, 0, 0, typ, input, nil).read() == -2
   doAssert allocated == 0 and sent == 0
 ''',
     "short_tlv_and_payload_guards": r'''

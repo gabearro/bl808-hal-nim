@@ -57,8 +57,7 @@ proc wifiDrainScheduledWork(): bool =
 '''
     main = (FW / "task_init_main.nim").read_text()
     code += "var wifiStepActive: bool\n"
-    for name in ["wifiStepEnter", "wifiStepLeave", "wifiWaitForWorkIfIdle", "wifiMainServiceStep",
-                 "wifiMainServiceNonblocking", "wifi_main_poll_once"]:
+    for name in ["wifiStepEnter", "wifiStepLeave", "wifiFirmwareServiceStep"]:
         code += procedure(main, name)
     return code
 
@@ -90,7 +89,7 @@ doAssert osCheckTimeout(timeout, addr ticks) == 0 and ticks == 1
 clock = 11000
 doAssert osCheckTimeout(timeout, addr ticks) == 1 and ticks == 0
 doAssert osCheckTimeout(timeout, addr ticks) == 1 and ticks == 0
-doAssert polls == 0 and allocations == 1
+doAssert delayCalls == 0 and allocations == 1
 osFree(timeout)
 ''',
     "timeout_boundaries": r'''
@@ -192,9 +191,9 @@ let task = osTaskNotifyCreate()
 for i in 0 ..< 20: osTaskNotify(task)
 doAssert osTaskNotifications == 20
 osTaskWait(task, 1)
-doAssert osTaskNotifications == 0 and polls == 0 and samples == 0
+doAssert osTaskNotifications == 0 and delayCalls == 0 and samples == 0
 osTaskWait(task, 0)
-doAssert polls == 0
+doAssert delayCalls == 0
 osTaskNotify(task)
 osTaskWait(nil, 0)  # The SDK take consumes the current task, not this parameter.
 doAssert osTaskNotifications == 0
@@ -202,15 +201,15 @@ doAssert osTaskNotifications == 0
     "notification_timeout_wakeup": r'''
 let task = osTaskNotifyCreate()
 osTaskWait(task, 2)
-doAssert polls == 20 and delayed == 2000
-pollHook = proc() = osTaskNotify(task)
+doAssert delayCalls == 20 and delayed == 2000
+duringDelay = proc() = osTaskNotify(task)
 osTaskWait(task, BlOsWaitingForever)
-doAssert polls == 21 and osTaskNotifications == 0
-polls = 0
-pollHook = proc() =
-  if polls == 10: osTaskNotify(task)
+doAssert delayCalls == 21 and osTaskNotifications == 0
+delayCalls = 0
+duringDelay = proc() =
+  if delayCalls == 10: osTaskNotify(task)
 osTaskWait(task, 1)
-doAssert polls == 10 and osTaskNotifications == 0
+doAssert delayCalls == 10 and osTaskNotifications == 0
 ''',
     "notification_isr_masked": r'''
 let task = osTaskNotifyCreate()
@@ -221,14 +220,14 @@ osYieldFromIsr(1)
 osTaskWait(task, BlOsWaitingForever)
 doAssert osTaskNotifications == 0 and not interrupts
 osTaskWait(task, BlOsWaitingForever)
-doAssert polls == 0 and samples == 0 and not interrupts
+doAssert delayCalls == 0 and samples == 0 and not interrupts
 interrupts = true
 ''',
     "notification_foreign_handle": r'''
 osTaskNotify(nil)
 osTaskNotify(cast[pointer](1))
 doAssert osTaskNotifyIsr(nil) == 0
-doAssert osTaskNotifications == 0 and polls == 0
+doAssert osTaskNotifications == 0 and delayCalls == 0
 ''',
     "notification_counter_wrap": r'''
 osTaskNotifications = high(uint32) - 1
@@ -243,22 +242,22 @@ doAssert osTaskNotifications == 0
 ''',
     "notification_exception_cleanup": r'''
 let task = osTaskNotifyCreate()
-pollHook = proc() = raise newException(ValueError, "poll")
+duringDelay = proc() = raise newException(ValueError, "poll")
 try:
   osTaskWait(task, 1)
   doAssert false
 except ValueError: discard
 doAssert interrupts and osTaskNotifications == 0
-pollHook = nil
+duringDelay = nil
 osTaskNotify(task)
 osTaskWait(task, 0)
 doAssert osTaskNotifications == 0
 ''',
     "ipc_notification_bridge": r'''
 ipcEmbEnv = osTaskNotifyCreate()
-pollHook = proc() = bl_irq_handler()
+duringDelay = proc() = bl_irq_handler()
 ipc_emb_wait()
-doAssert ipc_emb_counter == 1 and polls == 1
+doAssert ipc_emb_counter == 1 and delayCalls == 1
 doAssert disableCalls == 1 and pendingEvents == 0x80 and assertions == 0
 doAssert osTaskNotifications == 0
 interrupts = false
@@ -275,14 +274,14 @@ ipcEmbEnv = nil
 ipc_emb_notify(1)
 ipc_emb_wait()
 doAssert assertions == 2 and ipc_emb_counter == 0
-doAssert osTaskNotifications == 0 and polls == 0
+doAssert osTaskNotifications == 0 and delayCalls == 0
 ipcEmbEnv = osTaskNotifyCreate()
 missingOperationSlot = 0x4C
 ipc_emb_notify(1)
 missingOperationSlot = 0x50
 ipc_emb_wait()
 doAssert assertions == 4 and ipc_emb_counter == 0
-doAssert osTaskNotifications == 0 and polls == 0
+doAssert osTaskNotifications == 0 and delayCalls == 0
 missingOperationSlot = -1
 ipc_emb_notify(1)
 ipc_emb_wait()
@@ -291,23 +290,16 @@ doAssert osTaskNotifications == 0
 ''',
     "nonblocking_service_preserved": r'''
 ipcEmbEnv = osTaskNotifyCreate()
-maxPolls = 0
-wifi_main_poll_once()
-doAssert polls == 0 and ipc_emb_counter == 0 and serviceSteps == 1 and drains == 1
+maxDelayCalls = 0
+wifiFirmwareServiceStep()
+doAssert delayCalls == 0 and ipc_emb_counter == 0 and serviceSteps == 1 and drains == 1
 bl_irq_handler()
 doAssert osTaskNotifications == 1
-wifi_main_poll_once()
-doAssert polls == 0 and ipc_emb_counter == 0 and serviceSteps == 2 and drains == 2
+wifiFirmwareServiceStep()
+doAssert delayCalls == 0 and ipc_emb_counter == 0 and serviceSteps == 2 and drains == 2
 doAssert pendingEvents == 0 and osTaskNotifications == 1
 osTaskWait(ipcEmbEnv, 0)
 doAssert osTaskNotifications == 0
-''',
-    "blocking_service_explicit": r'''
-ipcEmbEnv = osTaskNotifyCreate()
-pollHook = proc() = bl_irq_handler()
-doAssert wifiMainServiceStep(blockWhenIdle = true)
-doAssert polls == 1 and ipc_emb_counter == 1 and serviceSteps == 1 and drains == 1
-doAssert pendingEvents == 0 and osTaskNotifications == 0
 ''',
 }
 

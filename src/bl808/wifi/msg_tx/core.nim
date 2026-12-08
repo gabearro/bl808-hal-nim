@@ -10,60 +10,52 @@ proc blMsgZalloc(id: uint16; dest, src: uint8; paramLen: uint16): pointer =
   storeU16(msg, LmacMsgParamLenOff, paramLen)
   ptrAt(msg, LmacMsgParamOff)
 
-proc isNonBlockingMsg(id: uint16): bool {.inline.} =
-  id == MM_TIM_UPDATE_REQ or id == ME_RC_SET_RATE_REQ or
-    id == MM_BFMER_ENABLE_REQ or id == ME_TRAFFIC_IND_REQ or
-    id == SM_DISCONNECT_REQ
-
-proc blSendMsg(blHw: ptr BlHw; msgParams: pointer; reqcfm: cint;
-               reqid: uint16; cfm: pointer): cint =
-  let hw = cast[pointer](blHw)
+proc makeCommand(hw, msgParams: pointer; reqcfm: cint; reqid: uint16;
+                 cfm: pointer; nonblock: bool; cmd: var pointer): cint =
   let msg = ptrAt(msgParams, 0'u - LmacMsgHeaderLen)
-  if loadPtr(hw, BlHwIpcEnvOff) == nil:
-    bl_os_printf("%s: bypassing (restart must have failed)\r\n", "bl_send_msg")
+  if loadPtr(hw, BlHwIpcEnvOff) == nil or loadPtr(hw, BlHwCmdMgrQueueOff) == nil:
     osFree(msg)
     return -Ebusy
-
-  let cmd = osMalloc(BlCmdSize)
+  cmd = osMalloc(BlCmdSize)
   if cmd == nil:
     osFree(msg)
-    bl_os_printf("%s: failed to allocate mem for cmd, size is %d\r\n",
-                 "bl_send_msg", BlCmdSize.cint)
     return -Enomem
   zero(cmd, BlCmdSize)
-
-  let id = loadU16(msg, LmacMsgIdOff)
-  storeI32(cmd, BlCmdResultOff, Eintr)
-  storeU16(cmd, BlCmdIdOff, id)
+  storeU16(cmd, BlCmdIdOff, loadU16(msg, LmacMsgIdOff))
   storeU16(cmd, BlCmdReqidOff, reqid)
   storePtr(cmd, BlCmdA2eMsgOff, msg)
   storePtr(cmd, BlCmdE2aMsgOff, cfm)
-  var flags = 0'u16
-  let nonblock = isNonBlockingMsg(id)
-  if nonblock:
-    flags = flags or RwnxCmdFlagNonblock
-  if reqcfm != 0:
-    flags = flags or RwnxCmdFlagReqCfm
+  var flags = if nonblock: RwnxCmdFlagNonblock else: 0'u16
+  if reqcfm != 0: flags = flags or RwnxCmdFlagReqCfm
   storeU16(cmd, BlCmdFlagsOff, flags)
 
-  let queue = cast[CmdQueueProc](loadPtr(hw, BlHwCmdMgrQueueOff))
-  if queue == nil:
-    osFree(msg)
-    osFree(cmd)
-    return -Ebusy
-  queue(hw, cmd)
-
-proc sendEmpty(blHw: ptr BlHw; id: uint16; dest: uint8; reqcfm: cint;
+proc blSendMsg(blHw: ptr BlHw; msgParams: pointer; reqcfm: cint;
                reqid: uint16; cfm: pointer): cint =
-  let req = blMsgZalloc(id, dest, DRV_TASK_ID, 0)
-  if req == nil: -Enomem else: blSendMsg(blHw, req, reqcfm, reqid, cfm)
+  var cmd: pointer
+  let status = makeCommand(blHw, msgParams, reqcfm, reqid, cfm, true, cmd)
+  if status != 0: return status
+  let hw = cast[pointer](blHw)
+  cast[CmdQueueProc](loadPtr(hw, BlHwCmdMgrQueueOff))(hw, cmd)
 
-proc staVifIdx(blHw: ptr BlHw): uint8 {.inline.} =
+proc blSendMsgAsync(blHw, msgParams: pointer; reqcfm: cint;
+                    reqid: uint16; cfm: pointer): CpsFuture[cint] =
+  var cmd: pointer
+  let status = makeCommand(blHw, msgParams, reqcfm, reqid, cfm, false, cmd)
+  if status != 0: return completedLocalFuture(status)
+  cmdMgrQueueAsync(blHw, cmd)
+
+proc sendEmpty(blHw: pointer; id: uint16; dest: uint8; reqcfm: cint;
+               reqid: uint16; cfm: pointer): CpsFuture[cint] =
+  let req = blMsgZalloc(id, dest, DRV_TASK_ID, 0)
+  if req == nil: completedLocalFuture(-Enomem)
+  else: blSendMsgAsync(blHw, req, reqcfm, reqid, cfm)
+
+proc staVifIdx(blHw: pointer): uint8 {.inline.} =
   loadU8(ptrAt(cast[pointer](blHw), BlHwVifTableOff), BlVifVifIdxOff)
 
-proc sendByteRequest(blHw: ptr BlHw; id: uint16; dest: uint8; length: uint16;
-                     offset: uint; value: uint8; reply: uint16): cint {.noinline.} =
+proc sendByteRequest(blHw: pointer; id: uint16; dest: uint8; length: uint16;
+                     offset: uint; value: uint8; reply: uint16): CpsFuture[cint] {.noinline.} =
   let req = blMsgZalloc(id, dest, DRV_TASK_ID, length)
-  if req == nil: return -Enomem
+  if req == nil: return completedLocalFuture(-Enomem)
   storeU8(req, offset, value)
-  blSendMsg(blHw, req, 1, reply, nil)
+  blSendMsgAsync(blHw, req, 1, reply, nil)

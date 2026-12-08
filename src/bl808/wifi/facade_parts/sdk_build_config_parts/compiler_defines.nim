@@ -12,6 +12,8 @@ when defined(bl808WifiConnectTraceRawRx):
   {.passC: "-DBL808_WIFI_CONNECT_TRACE_RAW_RX".}
 when defined(bl808WifiPacketSnapshots):
   {.passC: "-DBL808_WIFI_WPA_SNAPSHOTS".}
+  when defined(bl808WifiDiagSaeTx):
+    {.passC: "-DBL808_WIFI_DIAG_SAE_RX".}
 when defined(bl808WifiConnectCacheHint):
   {.passC: "-DBL808_WIFI_CONNECT_CACHE_HINT".}
 when defined(bl808WifiVerboseConnect):

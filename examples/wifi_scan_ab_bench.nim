@@ -87,9 +87,9 @@ proc scanAbTick(bench: var ScanAbBench) =
       kvWrite("scan", scanAbTreatment(bench.window).uint32)
       kvWrite("ms", now)
     if connected and ip == httpLastIp and scanAbTreatment(bench.window):
-      # Same manager entry as wifiScanAsync; this example drives the backend
-      # in its existing polling loop and does not start a CPS scheduler.
-      let status = wifi_mgmr_scan(nil, nil)
+      # Submit through the same manager entry as wifiScanAsync. The
+      # example's scheduler loop handles the scan confirmation.
+      let status = waitForWifi(wifi_mgmr_scan(nil, nil))
       # The command waits for firmware and can dispatch a link event inline.
       now = nowMs()
       ip = scanAbIp()

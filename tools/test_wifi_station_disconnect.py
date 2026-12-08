@@ -23,8 +23,9 @@ var
   connected = true
   sm_state: uint16
   issueResult: cint
+  issueFuture: CpsFuture[cint]
   disconnectDone: bool
-  disconnectCalls, abortCalls, polls, timerCalls: int
+  disconnectCalls, abortCalls, polls, pauses, timerCalls: int
   automatic = true
   onIssue, onComplete: proc()
   wifiScanFuture, wifiConnectFuture, wifiStaIdleFuture, wifiDisconnectFuture: Future
@@ -37,20 +38,26 @@ proc wifiBackendScanDone(): bool = false
 proc wifiBackendScanCount(): uint32 = 0
 proc bl808_wifi_backend_scan_confirmation(): uint32 = 0
 proc noteWifiScan(stage, detail: uint32) = discard
+proc bl808_wifi_backend_signal_work() = discard
 proc wifiBackendConnectDone(): bool = false
 proc wifiBackendStaDisconnect(): cint =
   inc disconnectCalls
   if onIssue != nil: onIssue()
   issueResult
-proc wifiBackendStaConnectAbort(): cint =
+proc wifiBackendStaConnectAbort(): CpsFuture[cint] =
   inc abortCalls
   if onIssue != nil: onIssue()
-  issueResult
-proc wifiBackendPoll(count: uint32) =
+  if issueFuture != nil: issueFuture else: completedLocalFuture(issueResult)
+proc udelay(us: uint32) =
+  doAssert us == 100
+  inc pauses
+proc bl808_wifi_backend_service(count: uint32): uint32 =
+  doAssert count == 1
   inc polls
   if automatic and polls >= 3:
     connected = false
     sm_state = 0
+  1
 proc wifiDisconnectTrace(message: cstring) = discard
 proc wifiDisconnectTraceRc(message: cstring; value: cint) = discard
 proc wifiNimFirmwareForceStaIdle() =
@@ -74,44 +81,20 @@ proc addTimerMs(delay: uint64; callback: proc()): uint32 =
 """
 
 CASES = {
-    "sync_connected": """
-doAssert wifiDisconnect() == wifiOk
-doAssert disconnectCalls == 1 and polls >= 3 and not connected
-""",
-    "sync_abort": """
+    "await_mailbox_abort": """
 connected = false
 sm_state = 6
-doAssert wifiDisconnect() == wifiOk
-doAssert abortCalls == 1 and polls >= 3 and sm_state == 0
-""",
-    "sync_peer_cleanup": """
-connected = false
-sm_state = SmDisconnectingState
-issueResult = -5
-doAssert wifiDisconnect() == wifiOk
-doAssert abortCalls == 0 and disconnectCalls == 0
-doAssert polls == 3 and sm_state == SmIdleState
-""",
-    "sync_failure": """
-issueResult = -110
-automatic = false
-doAssert wifiDisconnect() == wifiFail
-doAssert polls == 1 and connected
-""",
-    "sync_abort_failure": """
-issueResult = -5
-automatic = false
-connected = false
-sm_state = 6
-doAssert wifiDisconnect() == wifiFail
-doAssert sm_state == 6 and polls == 1
-""",
-    "sync_timeout": """
-automatic = false
-connected = false
-sm_state = 6
-doAssert wifiDisconnect() == wifiFail
-doAssert sm_state == 6 and polls == 5
+issueFuture = newLocalCpsFuture[cint]()
+let pending = Future()
+wifiDisconnectFuture = pending
+wifiDisconnectIssuePending = true
+wifiCompletePendingEvents()
+doAssert abortCalls == 1 and not pending.finished
+sm_state = SmIdleState
+wifiCompletePendingEvents()
+doAssert not pending.finished
+complete(issueFuture, 0.cint)
+doAssert pending.finished and pending.value == wifiOk
 """,
     "async_wait": """
 let original = Future()
@@ -120,6 +103,8 @@ wifiDisconnectIssuePending = true
 wifiDisconnectIssueTimeoutMs = 100
 wifiCompletePendingEvents()
 doAssert not original.finished and timerCalls == 1
+wifiCompletePendingEvents()
+doAssert not original.finished, "idle firmware is insufficient while the host link is up"
 connected = false
 wifiCompletePendingEvents()
 doAssert original.finished and original.value == wifiOk
@@ -204,21 +189,19 @@ doAssert wifiDisconnectFuture == replacement and not replacement.finished
 
 def program(case: str, mutation: str | None = None) -> str:
     runtime = (FACADE / "runtime_wrappers_parts/firmware_station.nim").read_text()
-    source = PLATFORM
-    for name in ["wifiNimFirmwareStaIdle", "wifiNimFirmwareIssueDisconnect", "wifiNimFirmwareDisconnectNeedsDrain"]:
+    source = f'import "{ROOT / "src/bl808/kernel/runtime.nim"}"\n' + PLATFORM
+    for name in ["wifiNimFirmwareStaIdle", "wifiNimFirmwareIssueDisconnect"]:
         source += procedure(runtime, name)
     if "proc wifiNimFirmwareStaDisconnected" in runtime:
         source += procedure(runtime, "wifiNimFirmwareStaDisconnected")
     else:
         source += "\nproc wifiNimFirmwareStaDisconnected(): bool = not connected and sm_state == 0\n"
-    source += "\nconst WifiDisconnectPollLimit = 4\n"
-    source += procedure((FACADE / "station_api_parts/disconnect.nim").read_text(), "wifiDisconnect")
-    events = procedure((FACADE / "service_futures_parts/pending_events.nim").read_text(), "wifiCompletePendingEvents")
+    events = (FACADE / "service_futures_parts/pending_events.nim").read_text()
     if mutation:
         before, after = {
-            "identity": ("    if wifiDisconnectFuture != pending or pending.finished: return\n", ""),
-            "terminal": ("    if wifiNimFirmwareStaDisconnected():\n", "    if wifiNimFirmwareStaIdle():\n"),
-            "continuation": ("      completeWifiDisconnect(wifiFail)\n      return\n", "      completeWifiDisconnect(wifiFail)\n"),
+            "identity": ("      if wifiDisconnectFuture != pending or pending.finished: return\n", ""),
+            "terminal": ("    if wifiDisconnectCommand == nil and wifiNimFirmwareStaDisconnected():\n", "    if wifiNimFirmwareStaIdle():\n"),
+            "continuation": ("      elif wifiNimFirmwareStaDisconnected():\n", "      if wifiNimFirmwareStaDisconnected():\n"),
         }[mutation]
         assert before in events
         events = events.replace(before, after)

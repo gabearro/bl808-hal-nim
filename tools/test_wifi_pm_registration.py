@@ -32,7 +32,7 @@ var
   registrationResult: cint
   calls: seq[string]
   values: seq[uint32]
-  resultCode: uint32
+  resultCode, channelResult: uint32
   doze = (dozeInProgress: 1'u32, unused: 0)
 proc blDozeEnvView(): ptr typeof(doze) = addr doze
 proc wait_mac_goto_idle(): uint32 {.cdecl.} =
@@ -63,7 +63,7 @@ proc coex_pta_force_autocontrol_set(mode: uint32): uint32 {.cdecl.} =
 proc rfc_channel_ops(channel: uint32): uint32 {.cdecl.} =
   calls.add("channel")
   values.add(channel)
-  0'u32
+  channelResult
 proc wifi_hosal_rf_turn_on(argument: pointer = nil): cint {.cdecl, discardable.} =
   doAssert argument == nil
   calls.add("rf-on")
@@ -88,6 +88,7 @@ proc reset() =
   values.setLen(0)
   napSleepActive = 0
   resultCode = 0
+  channelResult = 0
   registrationResult = 0
 '''
 
@@ -202,9 +203,11 @@ doAssert invoke(1) == 0
 doAssert invoke(4) == 0
 doAssert invoke(16) == 0
 doAssert values == @[2'u32, 1'u32, 0'u32]
-for index in [6, 13, 15]:
-  doAssert invoke(index) == 0
-doAssert values[^3 .. ^1] == @[0'u32, 0'u32, 0'u32]
+for status in [0'u32, 1'u32]:
+  channelResult = status
+  for index in [6, 13, 15]:
+    doAssert invoke(index) == status.cint
+  doAssert values[^3 .. ^1] == @[0'u32, 0'u32, 0'u32]
 calls.setLen(0)
 doAssert invoke(3) == -3
 for index in [5, 12, 14]: doAssert invoke(index) == 17

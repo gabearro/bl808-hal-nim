@@ -41,7 +41,7 @@ def txcal_source(names: tuple[str, ...]) -> str:
         "RfTxcalParam2EnableBit", "RfTxcalParam3Mask", "RfTxcalParam3SignBit",
         "RfMeasureRccalTriggerMask", "RfMeasureFrequencyShift",
         "RfMeasureTriggerClearMask", "RfMeasureModeKeepMask", "RfMeasureStartMask",
-        "RfTxcalAverageMeasureMode",
+        "RfTxcalAverageMeasureMode", "RfTxcalSingenAmplitudeMask",
         "RfTxcalSampleTraceEntries", "RfPriTxcalSearchRecords", "RfPriBzTxcalSearchRecords",
         "RfTxcalGainAmp", "RfTxcalGainAdcMax", "RfTxcalGainAdcMin",
         "RfTxcalSearchFreqIq", "RfTxcalSearchFreqOsdac",
@@ -107,8 +107,8 @@ for parameter in [0'u32, 1, 2, 3, 4, high(uint32)]:
 
 
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
-def test_ready_wait_preserves_busy_polling_and_never_returns_unfinished_data(tmp_path: Path, mode: str) -> None:
-    run_program(tmp_path, mode, txcal_source(("waitRfTxcalMeasurementReady",)) + r'''
+def test_ready_wait_has_a_deadline_and_never_returns_unfinished_data(tmp_path: Path, mode: str) -> None:
+    run_program(tmp_path, mode, txcal_source(SAMPLER) + r'''
 for delay in [10001, 0, 1, 20017]:
   rxcalSetup()
   pending = true
@@ -118,6 +118,15 @@ for delay in [10001, 0, 1, 20017]:
   doAssert waitRfTxcalMeasurementReady(), "TXCAL returned before READY"
   doAssert polls == delay + 1 and events.len == 0 and registerStorage == before
   doAssert nim_wifi_rf_txcal_wait_timeout_count == previous + (delay div RfMeasureWaitLimit).uint32
+
+rxcalSetup()
+readyAfter = 3 * RfMeasureWaitLimit + 1
+let before = nim_wifi_rf_txcal_wait_timeout_count
+let sample = sampleRfTxcalPower(0)
+doAssert not sample.ok and sample.power == high(uint32)
+doAssert adcIndex == 0 and polls == 3 * RfMeasureWaitLimit + 1
+doAssert nim_wifi_rf_txcal_wait_timeout_count == before + 3
+doAssert (rf70.measureCtrl618 and RfMeasureRccalTriggerMask) == 0
 ''')
 
 
@@ -421,10 +430,10 @@ const Results = [20'i32, 21, 22, 23, 1000, -32, 1100, -25]
 const Powers = [1'u32, 2, 0x30004, 0x50008, 16, 32, 64, 128]
 proc saveRfPriCalState(): uint32 = 0
 proc restoreRfPriCalState(saved: uint32) = discard
-proc prepareRfPriTxcal() = discard
-proc prepareRfPriBzTxcal() = discard
+proc prepareRfPriTxcal(): bool = true
+proc prepareRfPriBzTxcal(): bool = true
 proc rfPriPopulateWb03TxcalRf70ReplayFields() = discard
-proc rfPriPopulateTxcalRf70ReplayFields() = discard
+proc rfPriPopulateTxcalRf70ReplayFields(): bool = true
 proc publishRfTxcalActiveRecord() = discard
 proc rfPriApplyTxcalLowBandRf70ReplayNibble() = discard
 proc chooseRfTxcalMixerCs(): uint32 = 0

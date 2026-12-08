@@ -156,6 +156,8 @@ type ConnectInfoView = object
   bssid: array[6, uint8]
 var reconnectScans, reconnectJoins: int
 var reconnectConfirmations: seq[uint8]
+var scanu_env: tuple[filterSsidLen: uint8]
+var scanuDiscoveryNeedsRefresh: bool
 proc sm_connect_req_handler*(param: pointer): cint {.exportc, cdecl.}
 '''
     code = prefix + code
@@ -337,14 +339,16 @@ var
   hostConnected = true
   polls = 0
 proc wifiBackendConnected(): bool = hostConnected
-proc wifiBackendPoll(count: uint32) =
-  inc polls
-  for i in 0'u32 ..< count:
-    discard wifiDrainScheduledWork()
-proc wifiNimFirmwareServiceTx(count: uint32) = discard
-proc wifiCompletePendingEvents() = discard
-''' + procedure(pump.read_text(), "wifiServiceWanted") + \
-        procedure(pump.read_text(), "wifiServicePump")
+''' + procedure(pump.read_text(), "wifiServiceAwaitingProgress") + \
+        procedure(pump.read_text(), "wifiServiceWanted") + r'''
+proc schedulerWifiTurn(rounds = 8) =
+  if wifiServiceWanted():
+    inc polls
+    # Let the modeled scheduler take successive ready turns.
+    for _ in 0 ..< rounds:
+      discard wifiDrainScheduledWork()
+'''
+
 
 
 @pytest.mark.parametrize("mode", ["checked", "asan"])
@@ -357,7 +361,7 @@ sm_disconnect_process(addr vifs[0], 7, 7)
 doAssert not hostConnected and notifications.len == 1
 doAssert smState == SmDisconnectingState
 
-wifiServicePump()
+schedulerWifiTurn()
 doAssert polls == 1, "link-down stopped firmware polling during cleanup"
 doAssert smOwn.answer != nil and smCleanup.step == 2 and retryArmed
 doAssert mmStaDelRetryMask == 4 and deleteAttempts == 1
@@ -365,17 +369,17 @@ doAssert deleteConfirmations == 0
 
 failDeletion = false
 retryNow = mmStaDelRetryTimer.expiry - 1
-wifiServicePump()
+schedulerWifiTurn()
 doAssert deleteAttempts == 1 and smState == SmDisconnectingState
 inc retryNow
-wifiServicePump()
+schedulerWifiTurn()
 doAssert deleteAttempts == 2 and deleteConfirmations == 1 and removed == @[2'u8]
 doAssert not retryArmed and smOwn.teardown == tdNone and smState == 0
 doAssert keMsgQueueSaved.first == nil and allocated.len == 0
 doAssert notifications.len == 1
 
 let finalPolls = polls
-wifiServicePump()
+schedulerWifiTurn()
 doAssert polls == finalPolls, "quiescent station did not stop polling"
 ''')
 

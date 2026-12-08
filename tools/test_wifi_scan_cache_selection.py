@@ -99,7 +99,9 @@ proc storeAgain(entry: ScanCacheItem) =
 def test_station_join_uses_only_one_successful_scan_hint(tmp_path: Path, mode: str) -> None:
     manager = (SUPPORT / "mgmr_facade_parts/scan_connect.nim").read_text()
     manager = manager.split("\nproc wifi_mgmr_sta_disconnect*", 1)[0]
-    run_program(tmp_path, mode, source() + r'''
+    kernel = ROOT / "src/bl808/kernel"
+    imports = f'import "{kernel / "runtime"}", "{kernel / "transform"}"\n'
+    run_program(tmp_path, mode, imports + source() + r'''
 type
   ScanCompleteCb = proc()
   MacAddr = array[6, uint8]
@@ -124,7 +126,8 @@ proc beginStationControl(): bool =
   busy = true
   true
 proc endStationControl() = busy = false
-proc wifi_mgmr_recover_terminal_connect_failure(joinAfterScan = false): cint = recoveryStatus
+proc wifi_mgmr_recover_terminal_connect_failure(joinAfterScan = false): CpsFuture[cint] =
+  completedLocalFuture(recoveryStatus)
 proc staIface(): pointer = nil
 proc ifaceNetif(iface: pointer): pointer = nil
 proc hwPtr(): pointer = nil
@@ -135,22 +138,22 @@ proc loadU32(p: pointer; offset: uint): uint32 = copyMem(addr result, ptrAt(p, o
 proc loadU16(p: pointer; offset: uint): uint16 = copyMem(addr result, ptrAt(p, offset), 2)
 proc c_strlen(s: cstring): csize_t = s.len.csize_t
 proc wifiChannelToFreq(ch: uint8): uint16 = (2407 + 5 * ch.int).uint16
-proc bl_main_scan(nif: ptr Netif; channels: ptr uint16; count: uint16; bssid: ptr MacAddr;
-                  ssid: pointer; scanMode: uint8; duration: uint32): cint = submitStatus
+proc bl_main_scan(nif: pointer; channels: ptr uint16; count: uint16; bssid: pointer;
+                  ssid: pointer; scanMode: uint8; duration: uint32): CpsFuture[cint] =
+  completedLocalFuture(submitStatus)
 proc bl_main_connect(s: ptr uint8; slen: cint; psk: ptr uint8; plen: cint;
                      pmk: ptr uint8; mlen: cint; bssid: ptr uint8; band: uint8;
-                     freq: uint16; flags: uint32): cint =
+                     freq: uint16; flags: uint32): CpsFuture[cint] =
   hasBssid = bssid != nil
   if hasBssid: lastBssid = cast[ptr MacAddr](bssid)[]
   lastFreq = freq
-  0
+  completedLocalFuture(0.cint)
 ''' + manager + r'''
-var iface: pointer
 proc join(bssid: ptr uint8 = nil) =
-  doAssert wifi_mgmr_sta_connect(addr iface, "mesh", nil, nil, bssid, 0, 6) == 0
+  doAssert wifi_mgmr_sta_connect("mesh", "", 6, mac = bssid).read() == 0
   doAssert lastFreq == 2437
 proc populate() =
-  doAssert wifi_mgmr_scan(nil, nil) == 0
+  doAssert wifi_mgmr_scan(nil, nil).read() == 0
   candidate(0, -30, 0)
   scanConfirmationStatus = 0
   scanDoneCount = 1
@@ -158,25 +161,25 @@ proc populate() =
 populate()
 let prior = scanCache
 busy = true
-doAssert wifi_mgmr_scan(nil, nil) == -16
+doAssert wifi_mgmr_scan(nil, nil).read() == -16
 busy = false
 join()
 doAssert not hasBssid and scanCache == prior and not scanCacheConnectPending
 
 populate()
 recoveryStatus = -5
-doAssert wifi_mgmr_scan(nil, nil) == -5
+doAssert wifi_mgmr_scan(nil, nil).read() == -5
 recoveryStatus = 0
 join()
 doAssert not hasBssid and scanCache == prior
 
-doAssert wifi_mgmr_scan(nil, nil) == 0
+doAssert wifi_mgmr_scan(nil, nil).read() == 0
 scanConfirmationStatus = 0
 scanDoneCount = 1
 join()
 doAssert not hasBssid
 
-doAssert wifi_mgmr_scan(nil, nil) == 0
+doAssert wifi_mgmr_scan(nil, nil).read() == 0
 candidate(0, -30, 0)
 scanDoneCount = 1 # Notification without an actual confirmation is insufficient.
 join()
@@ -188,7 +191,7 @@ join()
 doAssert not hasBssid and scanCache == prior
 
 submitStatus = -12
-doAssert wifi_mgmr_scan(nil, nil) == -12
+doAssert wifi_mgmr_scan(nil, nil).read() == -12
 candidate(0, -30, 0)
 scanConfirmationStatus = 0
 scanDoneCount = 1

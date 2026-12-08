@@ -3,7 +3,7 @@ const MgmrPmQueueCapacity = 16
 var
   mgmrPmModes: array[MgmrPmQueueCapacity, cint]
   mgmrPmReadIndex, mgmrPmWriteIndex, mgmrPmCount: int
-  mgmrPmDispatchActive: bool
+  mgmrPmDispatchActive, mgmrPmPosted: bool
   mgmrPmStartRegistered, mgmrPmStopRegistered: bool
 
 proc wifi_mgmr_api_fw_powersaving*(mode: cint): cint {.exportc, cdecl.} =
@@ -20,25 +20,34 @@ proc wifi_mgmr_api_fw_powersaving*(mode: cint): cint {.exportc, cdecl.} =
   0
 
 proc mgmrPmPending(): bool =
-  wifiStarted and mgmrPmCount != 0
+  wifiStarted and mgmrPmCount != 0 and not mgmrPmPosted
 
-proc mgmrPmProcessOne(): bool =
+proc mgmrPmProcessOne(): CpsVoidFuture {.cps.} =
   if not wifiStarted:
-    return false
+    return
   let saved = osEnterCritical()
   if mgmrPmDispatchActive or mgmrPmCount == 0:
     osExitCritical(saved)
-    return false
+    return
   let mode = mgmrPmModes[mgmrPmReadIndex]
   mgmrPmReadIndex = (mgmrPmReadIndex + 1) mod MgmrPmQueueCapacity
   dec mgmrPmCount
   mgmrPmDispatchActive = true
   osExitCritical(saved)
-  discard bl_main_powersaving(mode)
-  let finished = osEnterCritical()
-  mgmrPmDispatchActive = false
-  osExitCritical(finished)
-  true
+  try:
+    discard await bl_main_powersaving(mode)
+  finally:
+    let finished = osEnterCritical()
+    mgmrPmDispatchActive = false
+    osExitCritical(finished)
+
+proc wifiBackendSchedulePm*() =
+  if not mgmrPmPending(): return
+  mgmrPmPosted = true
+  let operation = mgmrPmProcessOne()
+  operation.addCallback(proc() =
+    mgmrPmPosted = false
+    if mgmrPmPending(): vendorNotifyWork())
 
 proc wifi_mgmr_sta_pm_ops*(arg: pointer): cint {.exportc, cdecl.} =
   discard wifi_mgmr_api_fw_powersaving(cast[uint](arg).cint)

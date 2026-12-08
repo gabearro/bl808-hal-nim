@@ -27,9 +27,10 @@ def platform_source() -> str:
     captured: bool
   ChannelContext = object
     status, contextIndexOrMarker, altIdx: uint8
+    channel: uint16
   TxVif = object
     chanCtxt: ptr ChannelContext
-    vifIdx: uint8
+    vifIdx, vifType: uint8
   ChannelEnv = object
     currentCtxt, scheduledCtxt: ptr ChannelContext
     flags, ctxtCount: uint8
@@ -47,6 +48,9 @@ def platform_source() -> str:
   replacementHardware: HwDesc
   replacementLink: LinkDesc
   incomingIrq: bool
+  rfMatches: bool
+  nimFwBleWifiRoleWindowEnabled: uint32
+  rfRepairCalls, rfRepairOutcome: int
 """
     for name in ["txl_int_fake_transfer", "txl_payload_handle_backup", "nimFwTrace2U32", "nimFwMgmtFcTrace"]:
         source = source.replace(procedure(source, name), "")
@@ -60,6 +64,13 @@ proc vifChannelForIdx(index: uint8): ptr TxVif =
 proc vifChannelAt(p: pointer): ptr TxVif = cast[ptr TxVif](p)
 proc chanEnvView(): ptr ChannelEnv = addr channel
 proc chanCtxtAt(p: ptr ChannelContext): ptr ChannelContext = p
+const
+  VIF_TYPE_STA = 0'u8
+  WifiAuthForceFreq = 0
+proc chan_is_on_operational_channel(p: pointer): bool =
+  channel.currentCtxt != nil and vifChannelAt(p).chanCtxt == channel.currentCtxt
+proc phyChannelTuneMatches(p: ptr uint16): bool = rfMatches
+proc wifiTryPrepareStaTxChannel(): bool
 proc nimFwMgmtFcTrace(fc: uint8): bool = (fc and 12) == 0
 proc nimFwTrace2U32(s: string; a, b: uint32) = observe(s)
 proc nimFwConnectTrace2U32(s: string; a, b: uint32) = observe(s)
@@ -99,6 +110,19 @@ proc reuseFrame() =
   replacementHardware = hostTxHwDescAt(replacementFrame.hwDesc)[]
   replacementLink = hostTxLinkDescAt(replacementFrame.bufDesc)[]
   watching = before
+
+proc wifiTryPrepareStaTxChannel(): bool =
+  doAssert interruptsEnabled == incomingIrq
+  doAssert txEnv.packetCounter == 0 and frameEnv.postponedCount == 0
+  inc rfRepairCalls
+  case rfRepairOutcome
+  of 1: profile = 1
+  of 2: reuseFrame()
+  of 3: return true
+  of 4: return false
+  else: discard
+  rfMatches = true
+  true
 
 proc observe(label: string) =
   if not watching: return
@@ -175,6 +199,10 @@ proc initialize(caseProfile, ac: int) =
   profile = caseProfile
   selectedAc = ac
   drainReuse = false
+  rfMatches = true
+  nimFwBleWifiRoleWindowEnabled = 0
+  rfRepairCalls = 0
+  rfRepairOutcome = 0
   watching = true
 
 proc checkReplacement() =
@@ -248,6 +276,42 @@ for ac in [5'u8, 31, 255]:
     doAssert co_list_cnt(addr frameEnv.freeList) == 1
 doAssert txl_cntrl_push_int(nil, 0) == 0
 doAssert txl_cntrl_push_int_force(nil, 0) == 0
+
+for outcome in 0..3:
+  initialize(0, 2)
+  stopAt = 0
+  rfMatches = false
+  rfRepairOutcome = outcome
+  let accepted = txl_cntrl_push_int(held[0], 2)
+  doAssert interruptsEnabled and rfRepairCalls == 1
+  case outcome
+  of 0:
+    doAssert accepted == 1 and drainCalls == 1 and postponeCalls == 0
+  of 2:
+    doAssert accepted == 0 and drainCalls == 0 and postponeCalls == 0
+    checkReplacement()
+  else:
+    doAssert accepted == 1 and drainCalls == 0 and postponeCalls == 1
+
+# Off-channel deferral leaves RF alone until the frame is retried on-channel.
+initialize(1, 2)
+stopAt = 0
+rfMatches = false
+doAssert txl_cntrl_push_int(held[0], 2) == 1 and rfRepairCalls == 0
+discard co_list_pop_front(addr stas[1].postponedList)
+dec frameEnv.postponedCount
+held[0].postponeFlag = 0
+postponeCalls = 0
+profile = 0
+doAssert txl_cntrl_push_int(held[0], 2) == 1 and rfRepairCalls == 1 and drainCalls == 1
+
+# A matching cached channel still needs BLE reclaim before management TX.
+initialize(0, 2)
+stopAt = 0
+nimFwBleWifiRoleWindowEnabled = 1
+rfRepairOutcome = 4
+doAssert txl_cntrl_push_int(held[0], 2) == 0
+doAssert rfRepairCalls == 1 and drainCalls == 0 and postponeCalls == 0
 """
 
 
@@ -271,7 +335,7 @@ def test_internal_preparation(tmp_path: Path, mode: str, mutation: str | None) -
     force = procedure(tx, "txl_cntrl_push_int_force")
     if mutation == "checkpoints":
         push, count = re.subn(r"(?m)^\s+ensureInternalPreparation\(\)\n", "\n", push)
-        assert count == 20
+        assert count == 22
     elif mutation == "generation":
         push = push.replace("    if not txlFrameLeaseMatches(desc, generation):\n      return 0'u8\n", "")
     elif mutation == "post_handoff":
@@ -295,7 +359,8 @@ def test_internal_preparation(tmp_path: Path, mode: str, mutation: str | None) -
     options = {"checked": [], "release": ["-d:release", "--assertions:on"],
         "asan": ["--cc:clang", "--passC:-fsanitize=address", "--passL:-fsanitize=address"]}
     result = subprocess.run([nim, "c", "-r", "--skipParentCfg:on", "--skipProjCfg:on", "--skipUserCfg:on",
-        "-d:bl808WifiConnectTrace", f"--nimcache:{tmp_path / 'cache'}", f"-o:{tmp_path / 'test'}",
+        "-d:bl808WifiConnectTrace", "-d:bl808WifiNativeWlanCalibration",
+        f"--nimcache:{tmp_path / 'cache'}", f"-o:{tmp_path / 'test'}",
         *options[mode], str(source)], cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
     if mutation is None:
         assert result.returncode == 0, result.stdout
@@ -308,7 +373,7 @@ def test_internal_publication_has_no_reentrant_gap() -> None:
     for name in ["txl_cntrl_push_int", "txl_cntrl_push_int_force"]:
         body = procedure(tx, name)
         assert body.index("irqSave()") < body.index("txlStationAdmits(desc)")
-        assert body.count("irqRestore(saved)") == 2
+        assert body.count("irqRestore(saved)") == (2 if name.endswith("force") else 3)
         assert "if irqHeld: irqRestore(saved)" in body
         assert body.index("txCtrl.packetCounter = txCtrl.packetCounter + 1") < body.index("txl_payload_handle_backup(param)")
         indent = "  " if name.endswith("force") else "      "

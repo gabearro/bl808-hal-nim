@@ -2,22 +2,9 @@ const MgmrProgressLog = not defined(bl808m0) or
   defined(bl808WifiVerboseConnect) or defined(bl808WifiConnectTrace) or
   defined(bl808WifiNimFwDiag)
 
-proc wifi_mgmr_prepare_join_after_scan(): cint =
-  wifi_mgmr_recover_terminal_connect_failure(true)
-
-proc wifi_mgmr_scan*(data: pointer; cb: ScanCompleteCb): cint {.exportc, cdecl.} =
-  when defined(bl808WifiDiagWarmScan):
-    defer: nimFwDbgWarmScanSubmitStatus = result
-  when defined(bl808WifiConnectCacheHint):
-    # Even a rejected new scan must not authorize pinning a previous result.
-    scanCacheHintArmed = false
-  discard data
-  if cb != nil: discard
-  if not staEnabled: return -1
-  if not beginStationControl(): return -16
-  defer: endStationControl()
-  result = wifi_mgmr_recover_terminal_connect_failure()
-  if result != 0: return
+proc submitScan(): CpsFuture[cint] {.cps.} =
+  let recovery = await wifi_mgmr_recover_terminal_connect_failure()
+  if recovery != 0: return recovery
   var broadcastBssid: array[6, uint8]
   for bssidByteIndex in 0 ..< broadcastBssid.len:
     broadcastBssid[bssidByteIndex] = 0xff
@@ -27,49 +14,47 @@ proc wifi_mgmr_scan*(data: pointer; cb: ScanCompleteCb): cint {.exportc, cdecl.}
   when defined(bl808WifiConnectCacheHint):
     scanCacheReset()
     scanCacheHintArmed = true
-  result = bl_main_scan(cast[ptr Netif](ifaceNetif(staIface())), nil, 0,
+  let status = await bl_main_scan(cast[ptr Netif](ifaceNetif(staIface())), nil, 0,
                         cast[ptr MacAddr](addr broadcastBssid[0]), nil,
                         ScanActive, 0)
   when defined(bl808WifiConnectCacheHint):
-    if result != 0: scanCacheHintArmed = false
+    if status != 0: scanCacheHintArmed = false
   when MgmrProgressLog or defined(bl808WifiVerboseScan) or
       defined(bl808WifiScanTrace):
     vendorPutsRaw("[WIFI] scan start rc=")
-    if result < 0:
+    if status < 0:
       vendorPutsRaw("-")
-      vendorPrintU32(uint32(-result), 10)
+      vendorPrintU32(uint32(-status), 10)
     else:
-      vendorPrintU32(result.uint32, 10)
+      vendorPrintU32(status.uint32, 10)
     vendorPutsRaw("\r\n")
+  return status
 
-proc wifi_mgmr_sta_connect*(iface: ptr pointer; ssid, psk, pmk: cstring; mac: ptr uint8;
-                            band: uint8; chanId: uint8): cint {.exportc, cdecl.} =
-  discard iface
-  if not staEnabled or ssid == nil or band != 0 or
-      (chanId != 0 and chanId.cint > bl_msg_get_channel_nums()): return -1
-  if not beginStationControl(): return -16
-  defer: endStationControl()
-  nimfwDbgStaConnectStage = 1
-  nimfwDbgStaConnectResult = 0xFFFF_FFFF'u32
-  nimfwDbgStaConnectState = sm_state.uint32
-  when MgmrProgressLog:
-    vendorPutsRaw("[WIFI] sta_connect enter\r\n")
-  nimfwDbgStaConnectStage = 2
-  result = wifi_mgmr_prepare_join_after_scan()
-  if result != 0:
-    when MgmrProgressLog:
-      vendorPutsRaw("[WIFI] sta_connect prepare fail\r\n")
-    nimfwDbgStaConnectStage = 3
-    nimfwDbgStaConnectState = sm_state.uint32
-    nimfwDbgStaConnectResult = cast[uint32](result)
-    return
-  when MgmrProgressLog:
-    vendorPutsRaw("[WIFI] sta_connect prepare ok\r\n")
-  nimfwDbgStaConnectStage = 4
-  nimfwDbgStaConnectState = sm_state.uint32
+proc wifi_mgmr_scan*(data: pointer; cb: ScanCompleteCb): CpsFuture[cint] {.cps.} =
+  discard data
+  when defined(bl808WifiConnectCacheHint):
+    # Even a rejected new scan must not authorize pinning a previous result.
+    scanCacheHintArmed = false
+  var status: cint
+  if not staEnabled:
+    status = -1
+  elif not beginStationControl():
+    status = -16
+  else:
+    try:
+      status = await submitScan()
+    finally:
+      endStationControl()
+  when defined(bl808WifiDiagWarmScan):
+    nimFwDbgWarmScanSubmitStatus = status
+  return status
+
+proc submitConnectRequest(network, passphrase, pmk: string; chanId, band: uint8;
+                          mac: ptr uint8): CpsFuture[cint] =
+  let ssid = network.cstring
+  let psk = passphrase.cstring
   let ssidLen = c_strlen(ssid)
   let pskLen = if psk != nil: c_strlen(psk) else: 0.csize_t
-  let pmkLen = if pmk != nil: c_strlen(pmk) else: 0.csize_t
   var freq = wifiChannelToFreq(chanId)
   nimfwDbgStaConnectFreq = freq.uint32 or (chanId.uint32 shl 16)
   var connectBssid: ptr uint8 = nil
@@ -109,11 +94,32 @@ proc wifi_mgmr_sta_connect*(iface: ptr pointer; ssid, psk, pmk: cstring; mac: pt
   else:
     nimfwDbgStaConnectBssidLo = 0
     nimfwDbgStaConnectBssidHi = 0
-  result = bl_main_connect(cast[ptr uint8](ssid), ssidLen.cint,
+  bl_main_connect(cast[ptr uint8](ssid), ssidLen.cint,
                            cast[ptr uint8](psk), pskLen.cint,
-                           cast[ptr uint8](pmk), pmkLen.cint,
+                           cast[ptr uint8](pmk.cstring), pmk.len.cint,
                            connectBssid, band, freq, flags)
-  if result != 0:
+
+proc submitConnect(network, passphrase, pmk: string; chanId, band: uint8; mac: ptr uint8): CpsFuture[cint] {.cps.} =
+  nimfwDbgStaConnectStage = 1
+  nimfwDbgStaConnectResult = 0xFFFF_FFFF'u32
+  nimfwDbgStaConnectState = sm_state.uint32
+  when MgmrProgressLog:
+    vendorPutsRaw("[WIFI] sta_connect enter\r\n")
+  nimfwDbgStaConnectStage = 2
+  let recovery = await wifi_mgmr_recover_terminal_connect_failure(true)
+  if recovery != 0:
+    when MgmrProgressLog:
+      vendorPutsRaw("[WIFI] sta_connect prepare fail\r\n")
+    nimfwDbgStaConnectStage = 3
+    nimfwDbgStaConnectState = sm_state.uint32
+    nimfwDbgStaConnectResult = cast[uint32](recovery)
+    return recovery
+  when MgmrProgressLog:
+    vendorPutsRaw("[WIFI] sta_connect prepare ok\r\n")
+  nimfwDbgStaConnectStage = 4
+  nimfwDbgStaConnectState = sm_state.uint32
+  let status = await submitConnectRequest(network, passphrase, pmk, chanId, band, mac)
+  if status != 0:
     when defined(bl808WifiConnectCacheHint):
       scanCacheConnectPending = false
     if connectDone < 0:
@@ -121,11 +127,23 @@ proc wifi_mgmr_sta_connect*(iface: ptr pointer; ssid, psk, pmk: cstring; mac: pt
       lastStatusCode = 8
       lastReasonCode = -1
   nimfwDbgStaConnectStage = 6
-  nimfwDbgStaConnectResult = cast[uint32](result)
+  nimfwDbgStaConnectResult = cast[uint32](status)
   nimfwDbgStaConnectState = sm_state.uint32
   when MgmrProgressLog:
     vendorPutsRaw("[WIFI] sta_connect dispatched\r\n")
-  discard mac
+  return status
+
+proc wifi_mgmr_sta_connect*(ssid, password: string; channel: uint8; pmk = "";
+                            mac: ptr uint8 = nil; band: uint8 = 0): CpsFuture[cint] {.cps.} =
+  if not staEnabled or band != 0 or (channel != 0 and channel.cint > bl_msg_get_channel_nums()):
+    return -1
+  if not beginStationControl(): return -16
+  var status: cint
+  try:
+    status = await submitConnect(ssid, password, pmk, channel, band, mac)
+  finally:
+    endStationControl()
+  return status
 
 proc wifi_mgmr_sta_disconnect*(): cint {.exportc, cdecl.} =
   if not staEnabled: return -1
@@ -134,10 +152,13 @@ proc wifi_mgmr_sta_disconnect*(): cint {.exportc, cdecl.} =
   disconnectDone = 0
   result = bl_main_disconnect()
 
-proc wifi_mgmr_sta_connect_abort*(): cint {.exportc, cdecl.} =
+proc wifi_mgmr_sta_connect_abort*(): CpsFuture[cint] {.cps.} =
   if not staEnabled: return -1
   if not beginStationControl(): return -16
-  defer: endStationControl()
   disconnectDone = 0
-  var status: uint8
-  result = bl_main_connect_abort(addr status)
+  var status: cint
+  try:
+    status = await bl_main_request_connect_abort()
+  finally:
+    endStationControl()
+  return status

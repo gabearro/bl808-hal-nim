@@ -1407,10 +1407,19 @@ proc scanu_join_req_handler*(param: pointer): cint {.exportc, cdecl.} =
     scanu_confirm(SCAN_STATUS_BAD_PARAM)
     return KeMsgNoFree
 
-  # A cached frame of the target is replayed through the frame handler, and
-  # the SCAN_DONE_IND SCANU sends itself after it ends the join (pinned
-  # scan_done_ind_handler). Without that message the join scans instead.
-  let existing = scanu_search_by_bssid(addr req.bssid[0])
+  # Automatic joins use the cached BSSID and advertised channel to schedule
+  # a fresh directed dwell. A cached frame can come from an adjacent channel.
+  let connection = if reqHdr.srcId == TASK_SM: smEnvView().connectInfo else: nil
+  let automaticJoin = connection != nil and
+    not connectInfoHasChannelHint(connectInfoView(connection))
+  if automaticJoin:
+    # The request already owns the selected BSSID and channel. Release raw
+    # discovery frames before the fresh dwell allocates its own messages.
+    let epoch = scanuOwn.op.serial
+    scanu_prune_scanresult_raw_frames()
+    if not scanuRequestCurrent(param, epoch): return KeMsgNoFree
+  let existing = if automaticJoin: nil else: scanu_search_by_bssid(addr req.bssid[0])
+  # Replay, when eligible, ends with SCANU's own SCAN_DONE_IND.
   if existing != nil:
     let existingEntry = scanuResultAt(existing)
     let cachedRxuMgtInd = existingEntry.cachedRxuMgtInd
@@ -1455,6 +1464,13 @@ proc scanu_join_cfm_handler*(param: pointer): cint {.exportc, cdecl, discardable
   let apConfig = vifApConfig(vif)
   let securityFlagsSigned = cast[int32](apConfig.securityFlags)
   if securityFlagsSigned < 0:  # bit31 set (has channel context to add)
+    if connectInfo.authType == 3:
+      # The directed BSS handler has copied the security IEs and channel
+      # parameters. Give SAE the shared heap space before it derives keys.
+      let stamp = smOwn.op.serial
+      scanu_prune_scanresult_raw_frames()
+      if not opCurrent(smOwn.op, stamp) or sm.connectInfo != connectInfoPtr:
+        return KeMsgConsumed
     # The registration of the AP station with MM (state 3). The request and
     # the channel context are set up before any of it is published.
     var prepared = MmStaAddReqPayload(vifIdx: vifIdx, bssid: vif.bssid,
@@ -1760,7 +1776,10 @@ proc sm_connect_req_handler*(param: pointer): cint {.exportc, cdecl.} =
         hintedBssidSpecific = false
         selectedBssResult = cast[pointer](addr req.bssid[0])
         selectedBssChannel = connectInfoChannelHint(param)
-      else:
+      elif smConnectReqHasSpecificBssid(req) or
+          (scanu_env.filterSsidLen != 0 and not scanuDiscoveryNeedsRefresh):
+        # The bounded wildcard scan cache can fill on the first channels.
+        # Only reuse an SSID-filtered cache for automatic BSS selection.
         sm_get_bss_params(addr selectedBssResult, addr selectedBssChannel)
       if current():
         hasBssid = selectedBssResult != nil
@@ -1890,18 +1909,51 @@ proc sm_rsp_timeout_ind_handler*(param: pointer): cint {.exportc, cdecl, discard
   # A MAC ACK does not carry the authentication status or association AID.
   let retryCount = connectInfoAuthRetry(connEnv)[]
   let maxRetries = sm.authRetryLimit
+  let retryLimitReached = retryCount.uint32 >= maxRetries
+  if state == SmAuthenticatingState:
+    let confirm = saeVerifiedConfirm(stamp)
+    if confirm != nil:
+      # We verified the peer's Confirm. If the MAC still reports no ACK for
+      # our Confirm after bounded retries, let the Association Response and
+      # key handshake determine whether the peer advanced.
+      if confirm.mac == mgmtAcked or (retryLimitReached and confirm.mac == mgmtNoAck):
+        when defined(bl808WifiConnectTrace):
+          if confirm.mac == mgmtNoAck:
+            nimFwConnectTrace2U32("[WIFI-CT] sae_confirm_no_ack_assoc ", stamp, retryCount.uint32)
+        connectInfoAuthRetry(connEnv)[] = 0
+        sm_assoc_req_send_pre()
+      elif retryLimitReached:
+        inc nimFwSaeTxStats.exhausted
+        sm_connect_ind(WLAN_FW_AUTH_OR_ASSOC_RESPONSE_TIMEOUT_FAILURE, 0xFFFF'u16)
+      else:
+        inc nimFwSaeTxStats.retries
+        connectInfoAuthRetry(connEnv)[] = retryCount + 1
+        sm_auth_send_pre(2, nil)
+      return KeMsgConsumed
   when defined(bl808WifiConnectTrace):
     nimFwTrace2U32("[WIFI-NIMFW] sm_rsp_retry ",
                    retryCount.uint32, maxRetries)
     nimFwConnectTrace2U32("[WIFI-CT] sm_rsp_retry ",
                           retryCount.uint32, maxRetries)
-  if retryCount.uint32 >= maxRetries:
+  var exhausted = retryLimitReached
+  if exhausted and state == SmAuthenticatingState:
+    # A temporary refusal can arrive on the last ordinary Commit. Give the
+    # deferred attempt one follow-up at the deadline. The next Commit clears
+    # retryDeferred, and saeRefusalDeferred prevents another deferral.
+    let attempt = mgmtTxAttempt(stamp)
+    exhausted = attempt == nil or not attempt.retryDeferred
+  mgmtTxResponseTimeout(stamp, exhausted)
+  if exhausted:
     # Retries exhausted: report timeout failure
     sm_connect_ind(WLAN_FW_AUTH_OR_ASSOC_RESPONSE_TIMEOUT_FAILURE, 0xFFFF'u16)
     return KeMsgConsumed
-  # Increment retry count
-  connectInfoAuthRetry(connEnv)[] = retryCount + 1
+  if not retryLimitReached:
+    connectInfoAuthRetry(connEnv)[] = retryCount + 1
   if state == SmAuthenticatingState:
+    when defined(bl808WifiNimFw):
+      if connectInfoView(connEnv).authType == 3:
+        sm_auth_send_pre(smAuthExpected.txSequence, nil)
+        return KeMsgConsumed
     if wpa_cbs != nil:
       let wpaCbFn = wpaCallbacks().authTimeout
       if wpaCbFn != nil:
@@ -4141,6 +4193,10 @@ proc rxu_mgt_frame_check*(param: pointer, staIdxArg: uint8): uint32 {.exportc, c
         if not currentFrame(): return 0
         if staIdx < STA_INFO_TAB_ENTRIES.uint8:
           staRxSequence(staInfoForIdx(staIdx)).nonQosSeqCtrl = envSeq
+        elif staIdx == 0xFF'u8:
+          # Allocation/copy failure must leave the peer's retransmission eligible.
+          env.bssidSeq = envSeq
+          rxu_mgmt_dup_addr = frame.addr2
       # Send message via ke_msg_send (blob 0x504)
       ownedMsg = nil
       ke_msg_send(msg)
@@ -4186,7 +4242,9 @@ proc rxu_mgt_ind_handler_sm(param: pointer): cint {.exportc: "rxu_mgt_ind_handle
   of 0xB0: # Authentication
     inc nimFwDbgAuthSmDispatch
     nimFwDbgAuthSmState = ke_state_get(TASK_SM).uint32
-    if nimFwDbgAuthSmState != SmAuthenticatingState: return KeMsgConsumed
+    if nimFwDbgAuthSmState.uint16 notin
+        [SmAuthenticatingState, SmAssociatingState, SmAssocRspState, SM_ACTIVATING_STATE]:
+      return KeMsgConsumed
     sm_auth_handler(param)
   of 0x10: # Association Response
     when defined(bl808WifiConnectTrace):

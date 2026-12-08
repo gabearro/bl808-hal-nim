@@ -85,20 +85,11 @@ proc setupConsole() =
   ), BoardXclkHz)
   logInit(console)
 
-proc main() {.exportc, cdecl.} =
-  when DiagEnabled:
-    paintStack()
-  systemInit()
-  setupMemory()
-  setupConsole()
-  logInfo "=== FreeNetRadio (BL808) ==="
-  schedulerInit()
-  setClock(kernelNowUs)
-
-  # Wi-Fi first: wifiInit() runs Nim's module initialisers (PreMain), which
+proc startApplication(): CpsVoidFuture {.cps.} =
+  # Wi-Fi first: wifiInitAsync() runs Nim's module initialisers (PreMain), which
   # this bare-metal startup otherwise never runs. Everything below sets its
   # state explicitly, after that has happened.
-  netStart()
+  await netStart()
 
   diagInit()
   statusInit()
@@ -116,4 +107,16 @@ proc main() {.exportc, cdecl.} =
   controlsStart()     # flash store, saved settings, IR, digits, NTP
   streamStart()       # after the settings are restored: it may start playing
   httpStart()
+
+proc main() {.exportc, cdecl.} =
+  when DiagEnabled:
+    paintStack()
+  systemInit()
+  setupMemory()
+  setupConsole()
+  logInfo "=== FreeNetRadio (BL808) ==="
+  schedulerInit()
+  setClock(kernelNowUs)
+
+  discard startApplication()
   runScheduler()

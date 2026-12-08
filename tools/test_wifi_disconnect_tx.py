@@ -12,8 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "src/bl808/wifi/fw"
 
 PLATFORM = r"""
-proc txlFrameCallbackCurrent(): bool = true
+var deauthClock: uint32
+proc macTimeNow(): uint32 = deauthClock
 const
+  MgmtTxHardwareDone = 1'u32 shl 31
+  MgmtTxSoftwareDone = 1'u32 shl 30
+  MgmtTxHardwareAck = 1'u32 shl 23
+  MgmtTxRetryLimit = 1'u32 shl 16
   MAX_VIFS = 2
   STA_INFO_TAB_ENTRIES = 7
   TASK_SM = 4'u8
@@ -172,6 +177,7 @@ proc reset(vifIndex, staIndex: uint8) =
 CHECKS = r"""
 proc resetAll(vif, station: uint8) =
   reset(vif, station)
+  deauthClock = 0
   smOwn = default(typeof(smOwn))
   smGo(SmIdleState)  # SM's live operation, as after sm_init
   events.setLen(0)
@@ -281,6 +287,43 @@ doAssert getCalls == 1 and pushCalls == 1 and releases == 0
 let abortCallback = cast[proc(p: pointer; status: uint32) {.cdecl.}](desc.callback)
 abortCallback(desc.callbackArg, 0xFFFFFFFF'u32)
 doAssert events[^1] == ("abort", nil, 23'u16, 3'u16)
+
+for recoverAfter in 1 .. 3:
+  resetAll(1, 4)
+  mode = 1
+  sm_disconnect(1)
+  for attempt in 1 .. recoverAfter:
+    let callback = cast[proc(p: pointer; status: uint32) {.cdecl.}](desc.callback)
+    let stamp = desc.callbackArg
+    callback(stamp, if recoverAfter < 3 and attempt == recoverAfter:
+      0x80800000'u32 else: 0x80010700'u32)
+    if attempt < recoverAfter:
+      doAssert smOwn.teardown == tdDeauthWait and not smDeauthConfirmed(stamp)
+      doAssert smGuardArmed and pushCalls == attempt
+      let retry = cast[proc(env: pointer) {.cdecl.}](smOwn.guard.callback)
+      retry(opStampEnv(smOwn.guard.env))
+      doAssert pushCalls == attempt + 1 and protectCalls == pushCalls
+  doAssert events[^1] == ("disconnect", cast[pointer](addr vifs[1]), 19'u16, 3'u16)
+
+resetAll(1, 4)
+mode = 1
+sm_disconnect(1)
+let noAck = cast[proc(p: pointer; status: uint32) {.cdecl.}](desc.callback)
+noAck(desc.callbackArg, 0x80010700'u32)
+let retryStamp = opStampEnv(smOwn.guard.env)
+let retry = cast[proc(env: pointer) {.cdecl.}](smOwn.guard.callback)
+allocFail = true
+retry(retryStamp)
+doAssert pushCalls == 1 and getCalls == 2
+doAssert events[^1] == ("disconnect", cast[pointer](addr vifs[1]), 19'u16, 3'u16)
+
+resetAll(1, 4)
+mode = 1
+sm_disconnect(1)
+deauthClock = SmDeauthGuardLimitUs - 1
+noAck(desc.callbackArg, 0x80010700'u32)
+doAssert pushCalls == 1 and getCalls == 1
+doAssert events[^1] == ("disconnect", cast[pointer](addr vifs[1]), 19'u16, 3'u16)
 """
 
 
@@ -433,6 +476,9 @@ def station_sm_source(*names: str, record: bool = True) -> str:
         code += SM_SA_QUERY
     if "smAbandon" in names:
         code += SM_RELEASE
+    if "smDeauthWait" in names:
+        index = names.index("smDeauthWait")
+        names = names[:index] + ("smArmDeauthGuard",) + names[index:]
     return code + "".join(procedure(sm, name) for name in names)
 
 
@@ -442,12 +488,16 @@ def test_disconnect_frame_and_completion(tmp_path: Path) -> None:
         pytest.skip("nim is not installed")
     sm = (FW / "scan_station_ap_me.nim").read_text()
     tasks = (FW / "task_handlers.nim").read_text()
-    source = PLATFORM + "const VIF_TYPE_STA = 0'u8\n" + station_sm_source(
+    source = PLATFORM + "proc txlFrameCallbackCurrent(): bool = true\n"
+    source += "const VIF_TYPE_STA = 0'u8\n" + station_sm_source(
         "smGo", "smDeauthConfirmed", "smDeauthVif", "smDeauthGuardExpired", "smDeauthWait")
     source += procedure(sm, "me_build_deauthenticate")
+    source += "type MacDataFrameHeaderView = Header\n" + procedure(sm, "copyTxMacHeaderAddresses")
+    source += procedure(sm, "smSendDisconnectDeauth")
+    source += procedure(sm, "smRetryProtectedDeauth")
+    source += procedure(sm, "smScheduleProtectedDeauthRetry")
     source += procedure(sm, "sm_disconnect_deauth_cfm")
     source += procedure(sm, "sm_connect_abort_deauth_cfm")
-    source += "type MacDataFrameHeaderView = Header\n" + procedure(sm, "copyTxMacHeaderAddresses")
     source += procedure(sm, "sm_handle_connection")
     source += procedure(tasks, "sm_disconnect") + CHECKS
     path = tmp_path / "disconnect.nim"

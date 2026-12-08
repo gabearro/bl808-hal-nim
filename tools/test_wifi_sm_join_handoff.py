@@ -68,16 +68,24 @@ for bssid in [[2'u8, 3, 4, 5, 6, 7],
   let specific = bssid[0] == 2'u8
   doAssert joins == specific.int and scans == (not specific).int
 
-reset()
-directJoin = false
-lookups = 0
-handedBssid = default(typeof(handedBssid))
-handedChannel = 0
-request.bssid = [0xFF'u8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
-doAssert sm_connect_req_handler(addr request) == KeMsgNoFree
-doAssert lookups == 1 and joins == 1 and scans == 0
-doAssert handedBssid == cachedBssid
-doAssert handedChannel == cachedChannel.prim20Freq
+for cache in [(false, false), (true, false), (true, true)]:
+  reset()
+  directJoin = false
+  let (filtered, needsRefresh) = cache
+  scanu_env.filterSsidLen = if filtered: 7'u8 else: 0'u8
+  scanuDiscoveryNeedsRefresh = needsRefresh
+  lookups = 0
+  handedBssid = default(typeof(handedBssid))
+  handedChannel = 0
+  request.bssid = [0xFF'u8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+  doAssert sm_connect_req_handler(addr request) == KeMsgNoFree
+  if filtered and not needsRefresh:
+    doAssert lookups == 1 and joins == 1 and scans == 0
+    doAssert handedBssid == cachedBssid
+    doAssert handedChannel == cachedChannel.prim20Freq
+  else:
+    doAssert lookups == 0 and joins == 0 and scans == 1
+    doAssert handedChannel == 0, "automatic discovery was pinned to a channel"
 
 for bad in [ScanChannelEntry(prim20Freq: 2472),
             ScanChannelEntry(prim20Freq: 2437, band: 1)]:

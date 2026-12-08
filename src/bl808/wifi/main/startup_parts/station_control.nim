@@ -1,18 +1,18 @@
-proc bl_cfg80211_connect*(blHw: ptr BlHw; sme: ptr Cfg80211ConnectParams): cint =
+proc bl_cfg80211_connect*(blHw: ptr BlHw; sme: ptr Cfg80211ConnectParams): CpsFuture[cint] {.cps.} =
   var cfm: array[SizeSmConnectCfm, uint8]
   zero(addr cfm[0], cfm.len)
-  result = bl_send_sm_connect_req(blHw, sme, cast[ptr SmConnectCfm](addr cfm[0]))
-  if result != 0:
-    return result
+  let status = await bl_send_sm_connect_req(blHw, sme, cast[ptr SmConnectCfm](addr cfm[0]))
+  if status != 0:
+    return status
   case loadU8(addr cfm[0], SmConnectStatusOff)
   of CoOk:
-    result = 0
+    return 0
   of CoBusy:
-    result = -Einprogress
+    return -Einprogress
   of CoOpInProgress:
-    result = -Ealready
+    return -Ealready
   else:
-    result = -Eio
+    return -Eio
 
 proc bl_cfg80211_disconnect*(blHw: ptr BlHw): cint {.exportc, cdecl.} =
   bl_send_sm_disconnect_req(blHw)

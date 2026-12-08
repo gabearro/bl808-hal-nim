@@ -21,7 +21,10 @@ var
   writes: seq[tuple[reg: pointer, value: uint32]]
   delays: seq[uint32]
   states: seq[uint32]
-  stateReads: int
+  stateReads, tuneInvalidations: int
+proc invalidatePhyChannelTune() =
+  doAssert writes.len == 0
+  inc tuneInvalidations
 proc rfRegs(): ptr RfRegs = addr bank
 proc volatileLoad(reg: ptr uint32): uint32 =
   if reg == addr bank.fcalAc:
@@ -74,8 +77,10 @@ for lowBits in 0'u32 .. 7'u32:
       delays.setLen(0)
       states = if retry: @[0'u32, 3'u32, 1'u32] else: @[1'u32]
       stateReads = 0
+      tuneInvalidations = 0
       let original = bank
       rf_pri_manual_incremental_cal_start()
+      doAssert tuneInvalidations == 1
 
       # rf_pri.c.o +0x6a..0xa2 copies 8:9 -> 14:15, 0:2 ->
       # 11:13, then 4:5 -> 16:17 in the status word.

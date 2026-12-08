@@ -13,6 +13,9 @@ import bl808/core
 import bl808/glb, bl808/gpio, bl808/uart
 import bl808/mmio
 import bl808/wifi
+from bl808/wifi/support import wifi_mgmr_scan, wifi_mgmr_sta_connect, wifi_mgmr_sta_connect_abort, wifi_mgmr_sta_enable
+import bl808/kernel/sched
+import wifi_example_scheduler
 import bl808/panicoverride
 import bl808/kernel/alloc
 when defined(bl808WifiNimFw):
@@ -153,7 +156,7 @@ when defined(bl808WifiScanOwnershipBench):
     template pollUntil(condition: untyped): bool =
       block:
         for _ in 0 ..< 8_000:
-          bl808_wifi_backend_poll(8)
+          pollScheduler()
           if condition: break
           delayUs(1_000)
         condition
@@ -164,7 +167,7 @@ when defined(bl808WifiScanOwnershipBench):
         if not ok: return
 
     let controlBefore = snapshotDwells()
-    require("control scan submitted", wifi_mgmr_scan(addr iface, nil) == 0)
+    require("control scan submitted", waitForWifi(wifi_mgmr_scan(addr iface, nil)) == 0)
     require("control scan completed", pollUntil(bl808_wifi_backend_scan_done_count() == 1))
     let control = snapshotDwells()
     let channels = control.starts - controlBefore.starts
@@ -174,23 +177,22 @@ when defined(bl808WifiScanOwnershipBench):
       control.admitted - controlBefore.admitted == 1 and
       benchScanConfirmation() == 0)
 
-    require("overlap scan submitted", wifi_mgmr_scan(addr iface, nil) == 0)
+    require("overlap scan submitted", waitForWifi(wifi_mgmr_scan(addr iface, nil)) == 0)
     require("public dwell active", pollUntil(snapshotDwells().starts > control.starts and
       bl808_wifi_backend_scan_done_count() == 0))
     let savedBefore = firmware.nimFwDbgScanOwnershipSaved
     let cancelledBefore = firmware.nimFwDbgScanOwnershipCancelled
     # A nonexistent target keeps the exercise independent of network credentials.
-    require("station scan submitted", wifi_mgmr_sta_connect(addr iface,
-      "Ox64-scan-ownership-bench", nil, nil, nil, 0, 0) == 0)
+    require("station scan submitted", waitForWifi(wifi_mgmr_sta_connect("Ox64-scan-ownership-bench", "", 0)) == 0)
     require("station scan saved behind public scan", pollUntil(
       firmware.nimFwDbgScanOwnershipSaved == savedBefore + 1 and
       bl808_wifi_backend_scan_done_count() == 0 and
       snapshotDwells().admitted == control.admitted + 1))
-    require("queued station scan cancelled", wifi_mgmr_sta_connect_abort() == 0)
+    require("queued station scan cancelled", waitForWifi(wifi_mgmr_sta_connect_abort()) == 0)
     require("both commands completed", pollUntil(
       bl808_wifi_backend_scan_done_count() == 1 and bl808_wifi_backend_connect_done() != 0))
     for _ in 0 ..< 100:
-      bl808_wifi_backend_poll(8)
+      pollScheduler()
       delayUs(1_000)
     let overlap = snapshotDwells()
     require("public scan visited all control channels",
@@ -1276,34 +1278,35 @@ when defined(bl808WifiNimFw):
   var nimfw_dbg_sae_build          {.importc.}: uint32
   var nimfw_dbg_sae_parse          {.importc.}: uint32
   var nimfw_dbg_sae_auth_algo      {.importc.}: uint32
-  var nimfw_dbg_auth_tx_len        {.importc.}: uint32
-  var nimfw_dbg_auth_tx_meta       {.importc.}: uint32
-  var nimfw_dbg_auth_tx_desc       {.importc.}: uint32
-  var nimfw_dbg_auth_tx_raw        {.importc.}: array[96, uint8]
-  var nimfw_dbg_auth_rf_pre_push   {.importc.}: array[8, uint32]
-  var nimfw_dbg_auth_hw_pre_push   {.importc.}: array[32, uint32]
-  var nimfw_dbg_auth_cfm_push      {.importc.}: uint32
-  var nimfw_dbg_auth_cfm_frame     {.importc.}: uint32
-  var nimfw_dbg_auth_cfm_evt       {.importc.}: uint32
-  var nimfw_dbg_auth_cfm_status    {.importc.}: uint32
-  var nimfw_dbg_auth_cfm_hw_status {.importc.}: uint32
-  var nimfw_dbg_auth_cfm_final_fail16 {.importc.}: uint32
-  var nimfw_dbg_auth_cfm_ack_ok23 {.importc.}: uint32
-  var nimfw_dbg_auth_cfm_ack_fail {.importc.}: uint32
-  var nimfw_dbg_auth_cfm_desc      {.importc.}: uint32
-  var nimfw_dbg_auth_cfm_meta      {.importc.}: uint32
-  var nimfw_dbg_auth_cfm_fc        {.importc.}: uint32
-  var nimfw_dbg_assoc_cfm_push      {.importc.}: uint32
-  var nimfw_dbg_assoc_cfm_frame     {.importc.}: uint32
-  var nimfw_dbg_assoc_cfm_evt       {.importc.}: uint32
-  var nimfw_dbg_assoc_cfm_status    {.importc.}: uint32
-  var nimfw_dbg_assoc_cfm_hw_status {.importc.}: uint32
-  var nimfw_dbg_assoc_cfm_final_fail16 {.importc.}: uint32
-  var nimfw_dbg_assoc_cfm_ack_ok23 {.importc.}: uint32
-  var nimfw_dbg_assoc_cfm_ack_fail {.importc.}: uint32
-  var nimfw_dbg_assoc_cfm_desc      {.importc.}: uint32
-  var nimfw_dbg_assoc_cfm_meta      {.importc.}: uint32
-  var nimfw_dbg_assoc_cfm_fc        {.importc.}: uint32
+  when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+    var nimfw_dbg_auth_tx_len        {.importc.}: uint32
+    var nimfw_dbg_auth_tx_meta       {.importc.}: uint32
+    var nimfw_dbg_auth_tx_desc       {.importc.}: uint32
+    var nimfw_dbg_auth_tx_raw        {.importc.}: array[96, uint8]
+    var nimfw_dbg_auth_rf_pre_push   {.importc.}: array[8, uint32]
+    var nimfw_dbg_auth_hw_pre_push   {.importc.}: array[32, uint32]
+    var nimfw_dbg_auth_cfm_push      {.importc.}: uint32
+    var nimfw_dbg_auth_cfm_frame     {.importc.}: uint32
+    var nimfw_dbg_auth_cfm_evt       {.importc.}: uint32
+    var nimfw_dbg_auth_cfm_status    {.importc.}: uint32
+    var nimfw_dbg_auth_cfm_hw_status {.importc.}: uint32
+    var nimfw_dbg_auth_cfm_final_fail16 {.importc.}: uint32
+    var nimfw_dbg_auth_cfm_ack_ok23 {.importc.}: uint32
+    var nimfw_dbg_auth_cfm_ack_fail {.importc.}: uint32
+    var nimfw_dbg_auth_cfm_desc      {.importc.}: uint32
+    var nimfw_dbg_auth_cfm_meta      {.importc.}: uint32
+    var nimfw_dbg_auth_cfm_fc        {.importc.}: uint32
+    var nimfw_dbg_assoc_cfm_push      {.importc.}: uint32
+    var nimfw_dbg_assoc_cfm_frame     {.importc.}: uint32
+    var nimfw_dbg_assoc_cfm_evt       {.importc.}: uint32
+    var nimfw_dbg_assoc_cfm_status    {.importc.}: uint32
+    var nimfw_dbg_assoc_cfm_hw_status {.importc.}: uint32
+    var nimfw_dbg_assoc_cfm_final_fail16 {.importc.}: uint32
+    var nimfw_dbg_assoc_cfm_ack_ok23 {.importc.}: uint32
+    var nimfw_dbg_assoc_cfm_ack_fail {.importc.}: uint32
+    var nimfw_dbg_assoc_cfm_desc      {.importc.}: uint32
+    var nimfw_dbg_assoc_cfm_meta      {.importc.}: uint32
+    var nimfw_dbg_assoc_cfm_fc        {.importc.}: uint32
   var nimfw_dbg_scan_key_mgmt      {.importc.}: uint32
   var nimfw_dbg_scan_at            {.importc.}: uint32
   var nimfw_dbg_scan_smf           {.importc.}: uint32
@@ -1438,34 +1441,35 @@ when defined(bl808WifiNimFw):
     discard console.sendString(" last_fc=")
     console.sendHex32(nimfw_dbg_txint_last_fc)
     discard console.sendLine("")
-    discard console.sendString("[WIFI-NIMFW] tx_counters auth_len=")
-    console.sendHex32(nimfw_dbg_auth_tx_len)
-    discard console.sendString(" meta=")
-    console.sendHex32(nimfw_dbg_auth_tx_meta)
-    discard console.sendString(" desc=")
-    console.sendHex32(nimfw_dbg_auth_tx_desc)
-    discard console.sendLine("")
-    discard console.sendString("[WIFI-NIMFW] tx_counters auth_cfm=")
-    console.sendHex32((nimfw_dbg_auth_cfm_push and 0xff'u32) or
-      ((nimfw_dbg_auth_cfm_frame and 0xff'u32) shl 8) or
-      ((nimfw_dbg_auth_cfm_evt and 0xff'u32) shl 16))
-    discard console.sendString(" st=")
-    console.sendHex32(nimfw_dbg_auth_cfm_status)
-    discard console.sendString(" hw=")
-    console.sendHex32(nimfw_dbg_auth_cfm_hw_status)
-    discard console.sendString(" desc=")
-    console.sendHex32(nimfw_dbg_auth_cfm_desc)
-    discard console.sendString(" meta=")
-    console.sendHex32(nimfw_dbg_auth_cfm_meta)
-    discard console.sendString(" fc=")
-    console.sendHex32(nimfw_dbg_auth_cfm_fc)
-    discard console.sendString(" ack=")
-    console.sendHex32(nimfw_dbg_auth_cfm_ack_ok23)
-    discard console.sendString(" failed=")
-    console.sendHex32(nimfw_dbg_auth_cfm_ack_fail)
-    discard console.sendString(" final_fail16=")
-    console.sendHex32(nimfw_dbg_auth_cfm_final_fail16)
-    discard console.sendLine("")
+    when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+      discard console.sendString("[WIFI-NIMFW] tx_counters auth_len=")
+      console.sendHex32(nimfw_dbg_auth_tx_len)
+      discard console.sendString(" meta=")
+      console.sendHex32(nimfw_dbg_auth_tx_meta)
+      discard console.sendString(" desc=")
+      console.sendHex32(nimfw_dbg_auth_tx_desc)
+      discard console.sendLine("")
+      discard console.sendString("[WIFI-NIMFW] tx_counters auth_cfm=")
+      console.sendHex32((nimfw_dbg_auth_cfm_push and 0xff'u32) or
+        ((nimfw_dbg_auth_cfm_frame and 0xff'u32) shl 8) or
+        ((nimfw_dbg_auth_cfm_evt and 0xff'u32) shl 16))
+      discard console.sendString(" st=")
+      console.sendHex32(nimfw_dbg_auth_cfm_status)
+      discard console.sendString(" hw=")
+      console.sendHex32(nimfw_dbg_auth_cfm_hw_status)
+      discard console.sendString(" desc=")
+      console.sendHex32(nimfw_dbg_auth_cfm_desc)
+      discard console.sendString(" meta=")
+      console.sendHex32(nimfw_dbg_auth_cfm_meta)
+      discard console.sendString(" fc=")
+      console.sendHex32(nimfw_dbg_auth_cfm_fc)
+      discard console.sendString(" ack=")
+      console.sendHex32(nimfw_dbg_auth_cfm_ack_ok23)
+      discard console.sendString(" failed=")
+      console.sendHex32(nimfw_dbg_auth_cfm_ack_fail)
+      discard console.sendString(" final_fail16=")
+      console.sendHex32(nimfw_dbg_auth_cfm_final_fail16)
+      discard console.sendLine("")
     discard console.sendString("[WIFI-NIMFW] tx_counters sta_tx_chan src=")
     console.sendHex32(nimfw_dbg_sta_tx_channel_source)
     discard console.sendString(" req0=")
@@ -1484,118 +1488,119 @@ when defined(bl808WifiNimFw):
     discard console.sendString(" result=")
     console.sendHex32(nimfw_dbg_sm_chan_ctx_result)
     discard console.sendLine("")
-    discard console.sendString("[WIFI-NIMFW] tx_counters assoc_cfm=")
-    console.sendHex32((nimfw_dbg_assoc_cfm_push and 0xff'u32) or
-      ((nimfw_dbg_assoc_cfm_frame and 0xff'u32) shl 8) or
-      ((nimfw_dbg_assoc_cfm_evt and 0xff'u32) shl 16))
-    discard console.sendString(" st=")
-    console.sendHex32(nimfw_dbg_assoc_cfm_status)
-    discard console.sendString(" hw=")
-    console.sendHex32(nimfw_dbg_assoc_cfm_hw_status)
-    discard console.sendString(" desc=")
-    console.sendHex32(nimfw_dbg_assoc_cfm_desc)
-    discard console.sendString(" meta=")
-    console.sendHex32(nimfw_dbg_assoc_cfm_meta)
-    discard console.sendString(" fc=")
-    console.sendHex32(nimfw_dbg_assoc_cfm_fc)
-    discard console.sendString(" ack=")
-    console.sendHex32(nimfw_dbg_assoc_cfm_ack_ok23)
-    discard console.sendString(" failed=")
-    console.sendHex32(nimfw_dbg_assoc_cfm_ack_fail)
-    discard console.sendString(" final_fail16=")
-    console.sendHex32(nimfw_dbg_assoc_cfm_final_fail16)
-    discard console.sendLine("")
-    dumpHexBytes("[WIFI-NIMFW] tx_counters auth_raw=",
-                 cast[ptr UncheckedArray[uint8]](addr nimfw_dbg_auth_tx_raw[0]),
-                 32)
-    discard console.sendString("[WIFI-NIMFW] tx_counters auth_host desc4=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[0])
-    discard console.sendString(" cfm=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[1])
-    discard console.sendString(" flen_seq=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[2])
-    discard console.sendString(" idx=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[3])
-    discard console.sendString(" buf0=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[4])
-    discard console.sendString(" blen0=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[5])
-    discard console.sendLine("")
-    discard console.sendString("[WIFI-NIMFW] tx_counters auth_host ptime=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[6])
-    discard console.sendString(" policy=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[7])
-    discard console.sendString(" hqs=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[8])
-    discard console.sendString(" txflags=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[9])
-    discard console.sendLine("")
-    discard console.sendString("[WIFI-NIMFW] tx_counters auth_thd st=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[10])
-    discard console.sendString(" pstart=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[11])
-    discard console.sendString(" pend=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[12])
-    discard console.sendString(" flen=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[13])
-    discard console.sendString(" w32=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[14])
-    discard console.sendString(" w36=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[15])
-    discard console.sendLine("")
-    discard console.sendString("[WIFI-NIMFW] tx_counters auth_thd chain=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[16])
-    discard console.sendString(" w44=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[17])
-    discard console.sendString(" w48=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[18])
-    discard console.sendString(" ctrl=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[19])
-    discard console.sendLine("")
-    discard console.sendString("[WIFI-NIMFW] tx_counters auth_thd w52=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[20])
-    discard console.sendString(" w56=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[21])
-    discard console.sendString(" cfm=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[22])
-    discard console.sendLine("")
-    discard console.sendString("[WIFI-NIMFW] tx_counters auth_rate magic=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[23])
-    discard console.sendString(" ntx=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[24])
-    discard console.sendString(" bw=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[25])
-    discard console.sendString(" policy=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[26])
-    discard console.sendString(" rate=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[27])
-    discard console.sendString(" pwr=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[28])
-    discard console.sendLine("")
-    discard console.sendString("[WIFI-NIMFW] tx_counters auth_rate w40=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[29])
-    discard console.sendString(" w44=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[30])
-    discard console.sendString(" w48=")
-    console.sendHex32(nimfw_dbg_auth_hw_pre_push[31])
-    discard console.sendLine("")
-    discard console.sendString("[WIFI-NIMFW] tx_counters rf_pre_push r70=")
-    console.sendHex32(nimfw_dbg_auth_rf_pre_push[0])
-    discard console.sendString(" r88=")
-    console.sendHex32(nimfw_dbg_auth_rf_pre_push[1])
-    discard console.sendString(" r8c=")
-    console.sendHex32(nimfw_dbg_auth_rf_pre_push[2])
-    discard console.sendString(" rfa0=")
-    console.sendHex32(nimfw_dbg_auth_rf_pre_push[3])
-    discard console.sendString(" rfb4=")
-    console.sendHex32(nimfw_dbg_auth_rf_pre_push[4])
-    discard console.sendString(" rfbc=")
-    console.sendHex32(nimfw_dbg_auth_rf_pre_push[5])
-    discard console.sendString(" rfd0=")
-    console.sendHex32(nimfw_dbg_auth_rf_pre_push[6])
-    discard console.sendString(" r1600=")
-    console.sendHex32(nimfw_dbg_auth_rf_pre_push[7])
-    discard console.sendLine("")
+    when defined(bl808WifiPacketSnapshots) or not defined(bl808m0):
+      discard console.sendString("[WIFI-NIMFW] tx_counters assoc_cfm=")
+      console.sendHex32((nimfw_dbg_assoc_cfm_push and 0xff'u32) or
+        ((nimfw_dbg_assoc_cfm_frame and 0xff'u32) shl 8) or
+        ((nimfw_dbg_assoc_cfm_evt and 0xff'u32) shl 16))
+      discard console.sendString(" st=")
+      console.sendHex32(nimfw_dbg_assoc_cfm_status)
+      discard console.sendString(" hw=")
+      console.sendHex32(nimfw_dbg_assoc_cfm_hw_status)
+      discard console.sendString(" desc=")
+      console.sendHex32(nimfw_dbg_assoc_cfm_desc)
+      discard console.sendString(" meta=")
+      console.sendHex32(nimfw_dbg_assoc_cfm_meta)
+      discard console.sendString(" fc=")
+      console.sendHex32(nimfw_dbg_assoc_cfm_fc)
+      discard console.sendString(" ack=")
+      console.sendHex32(nimfw_dbg_assoc_cfm_ack_ok23)
+      discard console.sendString(" failed=")
+      console.sendHex32(nimfw_dbg_assoc_cfm_ack_fail)
+      discard console.sendString(" final_fail16=")
+      console.sendHex32(nimfw_dbg_assoc_cfm_final_fail16)
+      discard console.sendLine("")
+      dumpHexBytes("[WIFI-NIMFW] tx_counters auth_raw=",
+                   cast[ptr UncheckedArray[uint8]](addr nimfw_dbg_auth_tx_raw[0]),
+                   32)
+      discard console.sendString("[WIFI-NIMFW] tx_counters auth_host desc4=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[0])
+      discard console.sendString(" cfm=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[1])
+      discard console.sendString(" flen_seq=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[2])
+      discard console.sendString(" idx=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[3])
+      discard console.sendString(" buf0=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[4])
+      discard console.sendString(" blen0=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[5])
+      discard console.sendLine("")
+      discard console.sendString("[WIFI-NIMFW] tx_counters auth_host ptime=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[6])
+      discard console.sendString(" policy=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[7])
+      discard console.sendString(" hqs=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[8])
+      discard console.sendString(" txflags=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[9])
+      discard console.sendLine("")
+      discard console.sendString("[WIFI-NIMFW] tx_counters auth_thd st=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[10])
+      discard console.sendString(" pstart=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[11])
+      discard console.sendString(" pend=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[12])
+      discard console.sendString(" flen=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[13])
+      discard console.sendString(" w32=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[14])
+      discard console.sendString(" w36=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[15])
+      discard console.sendLine("")
+      discard console.sendString("[WIFI-NIMFW] tx_counters auth_thd chain=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[16])
+      discard console.sendString(" w44=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[17])
+      discard console.sendString(" w48=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[18])
+      discard console.sendString(" ctrl=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[19])
+      discard console.sendLine("")
+      discard console.sendString("[WIFI-NIMFW] tx_counters auth_thd w52=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[20])
+      discard console.sendString(" w56=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[21])
+      discard console.sendString(" cfm=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[22])
+      discard console.sendLine("")
+      discard console.sendString("[WIFI-NIMFW] tx_counters auth_rate magic=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[23])
+      discard console.sendString(" ntx=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[24])
+      discard console.sendString(" bw=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[25])
+      discard console.sendString(" policy=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[26])
+      discard console.sendString(" rate=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[27])
+      discard console.sendString(" pwr=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[28])
+      discard console.sendLine("")
+      discard console.sendString("[WIFI-NIMFW] tx_counters auth_rate w40=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[29])
+      discard console.sendString(" w44=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[30])
+      discard console.sendString(" w48=")
+      console.sendHex32(nimfw_dbg_auth_hw_pre_push[31])
+      discard console.sendLine("")
+      discard console.sendString("[WIFI-NIMFW] tx_counters rf_pre_push r70=")
+      console.sendHex32(nimfw_dbg_auth_rf_pre_push[0])
+      discard console.sendString(" r88=")
+      console.sendHex32(nimfw_dbg_auth_rf_pre_push[1])
+      discard console.sendString(" r8c=")
+      console.sendHex32(nimfw_dbg_auth_rf_pre_push[2])
+      discard console.sendString(" rfa0=")
+      console.sendHex32(nimfw_dbg_auth_rf_pre_push[3])
+      discard console.sendString(" rfb4=")
+      console.sendHex32(nimfw_dbg_auth_rf_pre_push[4])
+      discard console.sendString(" rfbc=")
+      console.sendHex32(nimfw_dbg_auth_rf_pre_push[5])
+      discard console.sendString(" rfd0=")
+      console.sendHex32(nimfw_dbg_auth_rf_pre_push[6])
+      discard console.sendString(" r1600=")
+      console.sendHex32(nimfw_dbg_auth_rf_pre_push[7])
+      discard console.sendLine("")
     discard console.sendString("[WIFI-NIMFW] tx_counters rf_live r70=")
     console.sendHex32(rfReg(0x20001070'u))
     discard console.sendString(" r88=")
@@ -2082,6 +2087,7 @@ when defined(bl808WifiNimFw):
 proc main() {.exportc, cdecl.} =
   systemInit()
   heapInit()
+  schedulerInit()
 
   enableAllPeriphClocks()
   enablePeriphClock(periphUart0)
@@ -2111,7 +2117,7 @@ proc main() {.exportc, cdecl.} =
   let credsOk = WifiSsid.len > 0 and WifiPassword.len > 0
   when defined(bl808WifiNimFw) and defined(bl808WifiRealLwip):
     lwipInit()
-  let initOk = wifiInit() == wifiOk
+  let initOk = waitForWifi(wifiInitAsync()) == wifiOk
   when defined(bl808WifiNimFw):
     discard console.sendLine("[WIFI-NIMFW] bl_init done")
   when not WifiScanOnly:
@@ -2140,15 +2146,15 @@ proc main() {.exportc, cdecl.} =
     discard console.sendLine("")
     for _ in 0 ..< WifiScanDebugDelayMs:
       delayUs(1000)
-  check("wifi scan", wifi_mgmr_scan(addr iface, nil) == 0)
+  check("wifi scan", waitForWifi(wifi_mgmr_scan(addr iface, nil)) == 0)
   when defined(bl808WifiNimFw):
     for _ in 0 ..< 30000:
-      bl808_wifi_backend_poll(8)
+      pollScheduler()
       if bl808_wifi_backend_scan_done_count() > 0'u32:
         break
       delayUs(1000)
     for _ in 0 ..< 500:
-      bl808_wifi_backend_poll(8)
+      pollScheduler()
       delayUs(1000)
     discard console.sendString("[WIFI] scan items=")
     console.sendHex32(bl808_wifi_backend_scan_count())
@@ -2185,11 +2191,11 @@ proc main() {.exportc, cdecl.} =
   when WifiScanOnly:
     when defined(bl808WifiDirectCsiProbe):
       dumpDirectCsiProbe()
-    check("wifi ap start", wifiStartAp("bl808-hal-ap", "12345678", 1) == wifiOk)
+    check("wifi ap start", waitForWifi(wifiStartApAsync("bl808-hal-ap", "12345678", 1)) == wifiOk)
     when defined(bl808WifiNimFw):
       let apNetif = wifiGetApNetif()
       check("wifi ap netif distinct", apNetif != nil and apNetif != wifiGetNetif())
-    check("wifi ap stop", wifiStopAp() == wifiOk)
+    check("wifi ap stop", waitForWifi(wifiStopApAsync()) == wifiOk)
     when defined(bl808WifiNimFw):
       check("wifi ap netif released", wifiGetApNetif() == nil)
     discard rfReadRevision()
@@ -2199,7 +2205,7 @@ proc main() {.exportc, cdecl.} =
 
   discard console.sendString("[WIFI] connecting ssid=")
   discard console.sendLine(WifiSsid)
-  let connectResult = wifiConnect(WifiSsid, WifiPassword, WifiChannel.uint8)
+  let connectResult = waitForWifi(wifiConnectAsync(WifiSsid, WifiPassword, WifiChannel.uint8))
   when defined(bl808WifiNimFw):
     when WifiExpectConnectFailure:
       discard console.sendString("[WIFI] connect failure status=")
@@ -2218,7 +2224,7 @@ proc main() {.exportc, cdecl.} =
       let failureReason = bl808_wifi_backend_last_reason()
       check("wifi credential failure classified",
             wifiCredentialFailureMatches(failureStatus, failureReason))
-    discard wifiDisconnect()
+    discard waitForWifi(wifiDisconnectAsync())
     when defined(bl808WifiDirectCsiProbe):
       dumpDirectCsiProbe()
   else:
@@ -2249,12 +2255,12 @@ proc main() {.exportc, cdecl.} =
             inc txFailures
           let serviceRounds = if busy: 10 else: 250
           for _ in 0 ..< serviceRounds:
-            wifiServicePump(8)
+            pollScheduler()
             delayUs(1000)
         var confirmPolls = 0
         while wifiStaKeepaliveConfirmCount() < txFrames.uint32 and
             confirmPolls < 5000:
-          wifiServicePump(8)
+          pollScheduler()
           delayUs(1000)
           inc confirmPolls
         discard console.sendString("[WIFI] keepalive tx=")
@@ -2285,7 +2291,7 @@ proc main() {.exportc, cdecl.} =
       discard console.sendString("[DISCONNECT] pre sm_state=")
       console.sendHex32(ke_state_get(4'u16).uint32)
       discard console.sendLine("")
-    let discResult = wifiDisconnect()
+    let discResult = waitForWifi(wifiDisconnectAsync())
     when defined(bl808WifiNimFwDiag):
       discard console.sendString("[DISCONNECT] post sm_state=")
       console.sendHex32(ke_state_get(4'u16).uint32)
@@ -2293,8 +2299,8 @@ proc main() {.exportc, cdecl.} =
       dumpNimFwDisconnectCounters()
     check("wifi disconnect", discResult == wifiOk)
   when not defined(bl808WifiKeepaliveStaOnly):
-    check("wifi ap start", wifiStartAp("bl808-hal-ap", "12345678", 1) == wifiOk)
-    check("wifi ap stop", wifiStopAp() == wifiOk)
+    check("wifi ap start", waitForWifi(wifiStartApAsync("bl808-hal-ap", "12345678", 1)) == wifiOk)
+    check("wifi ap stop", waitForWifi(wifiStopApAsync()) == wifiOk)
   discard rfReadRevision()
   check("wifi rf revision read", true)
 

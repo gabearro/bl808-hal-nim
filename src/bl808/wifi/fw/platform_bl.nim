@@ -223,8 +223,7 @@ proc pmSetCoexMode(argument: pointer): cint {.cdecl.} =
   0
 
 proc pmRestoreChannel(argument: pointer): cint {.cdecl.} =
-  discard rfc_channel_ops(cast[uint](argument).uint32)
-  0
+  rfc_channel_ops(cast[uint](argument).uint32).cint
 
 proc pmBleRf(argument: pointer): cint {.cdecl.} =
   discard ble_rf_ops(cast[uint](argument).uint32)

@@ -45,6 +45,7 @@ proc wifi_mgmr_scan(iface, callback: pointer): cint =
     lastReason = 7
     clock += 5
   submitStatus
+proc waitForWifi(status: cint): cint = status
 template phaseMark(phase: Phase; kind: Kind; body: untyped) =
   log.add(initTable[string, string]())
   body

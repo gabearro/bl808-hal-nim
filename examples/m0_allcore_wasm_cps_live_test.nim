@@ -1297,16 +1297,6 @@ when defined(bl808AllcoreWasmHttp):
     proc scanForAllcoreReconnect(): CpsFuture[uint32] = wifiScanAsync(30_000'u32)
 
   proc pollNetwork() {.inline.} =
-    bl808_wifi_backend_poll(64)
-    discard wifi_nimfw_service_sta_postponed(8)
-    # txl_* are ISR-table handlers that mutate MAC TX descriptor lists; the
-    # real WiFi CLIC trap runs the same machinery. Mask interrupts around the
-    # thread-context calls so the two contexts never interleave mid-update.
-    for _ in 0 ..< 8:
-      let savedIrq = irqSaveMstatus()
-      txl_transmit_trigger()
-      txl_frame_evt()
-      irqRestoreMstatus(savedIrq)
     sysCheckTimeouts()
 
   proc allcoreWifiWpaReady(): bool {.inline.} =
@@ -2652,7 +2642,7 @@ when defined(bl808AllcoreWasmHttp):
           array[ApSurveyChannels, AllcoreApSample]
         allcoreApSurveyMask {.exportc: "allcore_ap_survey_mask", volatile.}: uint32
 
-    proc measureAllcoreAp(channel: int, sample: var AllcoreApSample): bool =
+    proc measureAllcoreAp(channel: int, sample: ptr AllcoreApSample): CpsFuture[bool] {.cps.} =
       let hardwareBefore = allcoreApShaBackend[1]
       let softwareBefore = allcoreApShaBackend[2]
       let d0 = sharedRead32(WasmLiveD0HeartbeatAddr)
@@ -2664,10 +2654,10 @@ when defined(bl808AllcoreWasmHttp):
         if not startApPcProfile():
           discard console.sendLine("[FAIL] AP PC sampler timer is unavailable")
           return false
-      let rc = wifiStartAp(AllcoreApBenchSsid, AllcoreApBenchPassword, channel)
+      let rc = await wifiStartApAsync(AllcoreApBenchSsid, AllcoreApBenchPassword, channel)
       when defined(bl808AllcoreWifiApPcProfile):
         stopApPcProfile()
-      sample = AllcoreApSample(
+      sample[] = AllcoreApSample(
         startRc: cast[uint32](rc.ord.int32), stopRc: high(uint32),
         commandUs: allcoreApHostTiming[5] - allcoreApHostTiming[4],
         keyUs: allcoreApFwTiming[2] - allcoreApFwTiming[1],
@@ -2684,6 +2674,7 @@ when defined(bl808AllcoreWasmHttp):
             pollNetwork()
             sample.beaconSuccess = volatileLoad(addr allcoreApBeaconDma[4]) - successBefore
             if sample.beaconSuccess != 0: break
+            await yieldNow()
           var frequencies: array[2, uint32]
           phy_get_channel_raw(addr frequencies[0], 0)
           sample.primaryMhz = frequencies[0] shr 16
@@ -2696,7 +2687,8 @@ when defined(bl808AllcoreWasmHttp):
       printHex("[M0] allcore_ap_d0_heartbeat_delta=", sample.d0Progress)
       printHex("[M0] allcore_ap_lp_heartbeat_delta=", sample.lpProgress)
       if rc == wifiOk:
-        sample.stopRc = cast[uint32](wifiStopAp().ord.int32)
+        let stopRc = await wifiStopApAsync()
+        sample.stopRc = cast[uint32](stopRc.ord.int32)
       if rc != wifiOk or sample.stopRc != 0:
         discard console.sendLine("[FAIL] all-core AP start/stop")
         return false
@@ -2712,9 +2704,9 @@ when defined(bl808AllcoreWasmHttp):
           discard console.sendLine("[FAIL] all-core AP beacon or channel readback")
           return false
       discard console.sendLine("[PASS] all-core AP startup under 200 ms with live peers")
-      true
+      return true
 
-    proc runAllcoreApEngineBench(): bool =
+    proc runAllcoreApEngineBench(): CpsFuture[bool] {.cps.} =
       if not wifiShaDmaWindowReady() or not beginShaApKeySetup():
         discard console.sendLine("[FAIL] all-core AP SHA DMA setup")
         return false
@@ -2733,7 +2725,7 @@ when defined(bl808AllcoreWasmHttp):
           return false
         for channel in 1 .. ApSurveyChannels:
           printHex("[M0] allcore_ap_survey_channel=", channel.uint32)
-          let passed = measureAllcoreAp(channel, sample)
+          let passed = await measureAllcoreAp(channel, addr sample)
           allcoreApSurvey[channel - 1] = sample
           dcacheCleanRange(cast[uint](addr allcoreApSurvey[channel - 1]), sizeof(sample).uint)
           if not passed: return false
@@ -2741,7 +2733,10 @@ when defined(bl808AllcoreWasmHttp):
         discard console.sendLine("[PASS] all-core AP channel survey complete")
         return true
       else:
-        return measureAllcoreAp(AllcoreApBenchChannel, sample)
+        return await measureAllcoreAp(AllcoreApBenchChannel, addr sample)
+
+  else:
+    proc runAllcoreApEngineBench(): CpsFuture[bool] = completedLocalFuture(true)
 
   proc runAllcoreHttpManagerAfterSmoke(): CpsVoidFuture {.cps.} =
     if failed != 0:
@@ -2775,14 +2770,16 @@ when defined(bl808AllcoreWasmHttp):
       await waitAllcoreHttpWifiJtagGate()
     when not QuietWifiBringup:
       discard console.sendLine("[M0] allcore_http_wifi_init_begin")
-    if wifiInit() != wifiOk:
+    wifiInstallServiceHook(periodUs = 1000'u32)
+    let initStatus = await wifiInitAsync()
+    if initStatus != wifiOk:
       discard console.sendLine("[FAIL] all-core HTTP wifi init")
       return
     when not (BenchConnectedScan or QuietWifiBringup):
       discard console.sendLine("[M0] allcore_http_wifi_init_done")
     when defined(bl808AllcoreWifiApEngineBench):
-      if not runAllcoreApEngineBench(): return
-    wifiInstallServiceHook(periodUs = 1000'u32)
+      let passed = await runAllcoreApEngineBench()
+      if not passed: return
     var connectAttempts = 0'u32
     var joinedTarget = wifiTargetPrimary
     var netif: ptr Netif

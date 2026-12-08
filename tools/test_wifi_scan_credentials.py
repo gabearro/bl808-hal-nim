@@ -544,6 +544,32 @@ for sample in [
     doAssert notifiedPmfRequired == (if negotiatedPmf and
       ((sample[0] and 0x400'u32) != 0 or (sample[1] and 0x40'u16) != 0 or
        sample[2] == WifiKeyMgmtSae): 1'u8 else: 0'u8)
+
+# Run the security configuration again for a second frame in the same
+# directed scan. Dropping the PMF request here used to produce a PSK
+# association request after the station had already selected SAE.
+setupRealRsn()
+protocol = "rsn"
+connection.base.channelDuration = 0x200
+parsedMask = WifiAuthMaskPsk or WifiAuthMaskSae
+parsedCaps = 0x80
+parsedGroupCipher = 4
+parsedPairwiseCipher = 4
+for _ in 0..1:
+  ap.securityFlags = 0
+  exercise()
+  doAssert connection.base.authType == 3
+  doAssert connection.base.channelDuration == 0x209
+  doAssert security.keyMgmt == WifiKeyMgmtSae
+doAssert notifications == 2
+
+# A secure non-SAE choice must also replace any prior authentication hint.
+parsedMask = WifiAuthMaskPsk
+ap.securityFlags = 0
+exercise()
+doAssert connection.base.authType == 0
+doAssert security.keyMgmt == WifiKeyMgmtPsk
+
 setupRealRsn()
 protocol = "rsn"
 connection.base.channelDuration = 0x200

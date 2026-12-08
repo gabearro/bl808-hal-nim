@@ -214,15 +214,16 @@ proc netTask(): CpsVoidFuture {.cps.} =
       sysCheckTimeouts()
     await sleepMs(PollMs)
 
-proc netStart*() =
+proc netStart*(): CpsVoidFuture {.cps.} =
   lwipInit()
-  if wifiInit() != wifiOk:
+  wifiInstallServiceHook(periodUs = RadioWifiServicePeriodUs.uint32)
+  let initStatus = await wifiInitAsync()
+  if initStatus != wifiOk:
     logError "wifi init failed"
     return
   ctl = NetCtl(stage: nsJoin, joinHint: WifiChannel.uint8)
   net = NetState()
   discard bl_rx_rssi_cb_register(nil, onRssi)
-  wifiInstallServiceHook(periodUs = RadioWifiServicePeriodUs.uint32)
   if WifiSsid.len == 0:
     logError "no Wi-Fi network: build with -d:WifiSsid=... -d:WifiPassword=..."
     return

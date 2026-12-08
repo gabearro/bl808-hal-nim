@@ -17,6 +17,8 @@ import bl808/core
 import bl808/glb, bl808/gpio, bl808/uart
 import bl808/mmio
 import bl808/wifi
+import bl808/kernel/sched
+import wifi_example_scheduler
 import bl808/panicoverride
 import bl808/kernel/alloc
 import bl808/kernel/e2e_marker
@@ -50,7 +52,7 @@ proc setupConsole() =
 proc runOneAttempt(): bool {.nimcall.} =
   # Iteration 1 collapses scan/auth/4whs/assoc into wifiConnect.
   phaseMark(Phase.scan, Kind.start)
-  let initRc = wifiInit()
+  let initRc = waitForWifi(wifiInitAsync())
   if initRc != wifiOk:
     phaseMark(Phase.scan, Kind.fail):
       kvWrite("reason", "init_failed")
@@ -60,7 +62,7 @@ proc runOneAttempt(): bool {.nimcall.} =
   phaseMark(Phase.auth, Kind.start)
   # wifiConnect blocks until association succeeds or fails (vendor blob
   # polling loop inside).
-  let connectRc = wifiConnect(WifiSsid, WifiPassword, WifiChannel.uint8)
+  let connectRc = waitForWifi(wifiConnectAsync(WifiSsid, WifiPassword, WifiChannel.uint8))
   if connectRc != wifiOk:
     phaseMark(Phase.auth, Kind.fail):
       kvWrite("reason", "connect_failed")
@@ -73,11 +75,12 @@ proc runOneAttempt(): bool {.nimcall.} =
   return true
 
 proc deinitForRetry() {.nimcall.} =
-  discard wifiDisconnect()
+  discard waitForWifi(wifiDisconnectAsync())
 
 proc main() {.exportc, cdecl.} =
   systemInit()
   heapInit()
+  schedulerInit()
   setupConsole()
   when defined(bl808WifiNimFw):
     hwValidationLogReset()

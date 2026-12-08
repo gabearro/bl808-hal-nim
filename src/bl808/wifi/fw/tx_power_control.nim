@@ -2,6 +2,17 @@
 #                  TPC: TX Power Control
 # ###########################################################################
 
+when defined(bl808WifiNativeWlanCalibration):
+  proc invalidateBl808StationTxPower() {.raises: [].} =
+    # Reuse the existing lazy refresh before copying the station's TX
+    # policy. Frames already submitted to the MAC own their descriptor.
+    let saved = irqSave()
+    for index in 0'u8 ..< STA_INFO_TAB_ENTRIES.uint8:
+      let sta = staInfoForIdx(index)
+      if sta.valid != 0 and sta.txPolicy != nil:
+        sta.txPolicyUpdateFlags[0] = sta.txPolicyUpdateFlags[0] or StaTxPolicyUpdateTxPower
+    irqRestore(saved)
+
 proc tpc_update_tx_power*(vifIdx: uint8) {.exportc, cdecl.} =
   ## Update TX power (262 bytes in blob, 87 instrs).
   ## From blob: gets power table via bl_tpc_power_table_get, then runs

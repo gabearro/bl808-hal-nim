@@ -1,9 +1,9 @@
-proc bl_send_apm_sta_del_req*(blHw: ptr BlHw; cfm: ptr ApmStaDelCfmObj;
-                              staIdx, vifIdx: uint8): cint {.exportc, cdecl.} =
+proc bl_send_apm_sta_del_req*(blHw: pointer; cfm: pointer;
+                              staIdx, vifIdx: uint8): CpsFuture[cint] =
   when defined(bl808WifiStationOnly):
-    return -1
+    return completedLocalFuture(-1.cint)
   let req = blMsgZalloc(APM_STA_DEL_REQ, TASK_APM, DRV_TASK_ID, SizeApmStaDelReq)
-  if req == nil: return -Enomem
+  if req == nil: return completedLocalFuture(-Enomem.cint)
   storeU8(req, 0, vifIdx)
   storeU8(req, 1, staIdx)
-  blSendMsg(blHw, req, 1, APM_STA_DEL_CFM, cfm)
+  blSendMsgAsync(blHw, req, 1, APM_STA_DEL_CFM, cfm)

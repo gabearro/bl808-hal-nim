@@ -5251,6 +5251,10 @@
           "source": "examples/m0_wifi_hal_test.nim",
           "flash": "m0",
           "defines": {
+            "bl808WifiNimFw": "1",
+            "bl808WifiUseBl808Rf": "1",
+            "bl808WifiNativeWlanCalibration": "1",
+            "WifiRxRingSlots": "16",
             "WifiScanOnly": "1"
           }
         }
@@ -5817,7 +5821,8 @@
             "bl808WifiNimFw": "1",
             "bl808WifiUseBl808Rf": "1",
             "bl808WifiNativeWlanCalibration": "1",
-            "WifiScanOnly": "1"
+            "WifiScanOnly": "1",
+            "WifiRxRingSlots": "16"
           }
         }
       ],
@@ -6052,6 +6057,9 @@
           "source": "examples/m0_wifi_hal_test.nim",
           "flash": "m0",
           "defines": {
+            "bl808WifiNimFw": "1",
+            "bl808WifiUseBl808Rf": "1",
+            "bl808WifiNativeWlanCalibration": "1",
             "WifiSsid": {
               "env": "BL808_WIFI_SSID"
             },
@@ -6512,6 +6520,8 @@
           "source": "examples/m0_wifi_hal_test.nim",
           "flash": "m0",
           "defines": {
+            "bl808WifiNimFw": "1",
+            "bl808WifiUseBl808Rf": "1",
             "WifiSsid": {
               "env": "BL808_WIFI_SSID"
             },
@@ -6733,6 +6743,14 @@
           "source": "examples/m0_ble_wifi_hal_test.nim",
           "flash": "m0",
           "defines": {
+            "bl808BleNimPureConnection": "1",
+            "bl808BleNimManualConnTx": "1",
+            "bl808BleNimConTimingPath": "1",
+            "bl808BleNimSchProg": "1",
+            "BleHostWindowIterations": "80000",
+            "BlePollIterations": "1",
+            "BlePostAdvertiseQuietMs": "500",
+            "bl808WifiNimFw": "1",
             "WifiScanOnly": "1"
           }
         }
@@ -6783,6 +6801,16 @@
           "source": "examples/m0_ble_wifi_hal_test.nim",
           "flash": "m0",
           "defines": {
+            "bl808BleNimPureConnection": "1",
+            "bl808BleNimManualConnTx": "1",
+            "bl808BleNimConTimingPath": "1",
+            "bl808BleNimSchProg": "1",
+            "BleHostWindowIterations": "80000",
+            "BlePollIterations": "1",
+            "BlePostAdvertiseQuietMs": "500",
+            "BlePeripheralIdleDisconnectPolls": "3000",
+            "bl808WifiNimFw": "1",
+            "bl808WifiUseBl808Rf": "1",
             "WifiSsid": {
               "env": "BL808_WIFI_SSID"
             },
@@ -8929,6 +8957,9 @@
           "source": "examples/m0_wifi_e2e_test.nim",
           "flash": "m0",
           "defines": {
+            "bl808WifiNimFw": "1",
+            "bl808WifiUseBl808Rf": "1",
+            "bl808WifiNativeWlanCalibration": "1",
             "WifiSsid": {
               "env": "BL808_WIFI_SSID"
             },

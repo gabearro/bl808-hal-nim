@@ -1,9 +1,11 @@
 """Exercise the demo's native rate-power encoding and runtime table ownership."""
 
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
+from test_wifi_disconnect_tx import FW, procedure
 from test_wifi_message_allocation import run_program
 from test_wifi_rf_channel_entry import rf_procedure
 from test_wifi_rf_power_replay import RF
@@ -17,8 +19,24 @@ def test_native_trpc_does_not_reuse_legacy_config_rows(tmp_path: Path, mode: str
 var
   nativeBank = true
   trpcEnv: array[2, uint32]
+  stations: array[7, tuple[valid: uint8, txPolicy: pointer, txPolicyUpdateFlags: array[1, uint8]]]
+  irqDepth: int
+const
+  STA_INFO_TAB_ENTRIES = 7
+  StaTxPolicyUpdateTxPower = 0x10'u8
 proc rfBankHasBl808WlanCal(): bool = nativeBank
+template staInfoForIdx(idx: uint8): untyped =
+  addr stations[idx.int]
+proc irqSave(): uint32 =
+  inc irqDepth
+  0
+proc irqRestore(saved: uint32) =
+  dec irqDepth
 '''
+    tpc = (FW / "tx_power_control.nim").read_text()
+    start = tpc.index("  proc invalidateBl808StationTxPower(")
+    end = tpc.index("\nproc tpc_update_tx_power", start)
+    code += procedure(dedent(tpc[start:end]), "invalidateBl808StationTxPower")
     code += RF.with_name("rf_bl808_trpc.nim").read_text() + source()
     for name in ("trpc_init", "trpc_get_power_idx", "phy_get_rf_gain_idx", "phy_get_rf_gain_capab"):
         code += rf_procedure(rf, name)
@@ -31,6 +49,18 @@ doAssert cast[uint8](trpc_get_default_power_idx(1, 5)) == 72
 doAssert cast[uint8](trpc_get_default_power_idx(2, 5)) == 64
 doAssert tpc_get_vif_tx_power_vs_rate(0x805) == 64
 doAssert cast[uint8](trpc_get_default_power_idx(high(uint32), 255)) == 64
+
+stations[0] = (1'u8, cast[pointer](1), [1'u8])
+stations[1] = (1'u8, nil, [2'u8])
+stations[2] = (0'u8, cast[pointer](1), [4'u8])
+var unchanged = [20'u8, 20, 20, 20]
+trpc_update_power_11b(addr unchanged[0])
+doAssert stations[0].txPolicyUpdateFlags == [1'u8]
+unchanged[0] = 17
+trpc_update_power_11b(addr unchanged[0])
+doAssert stations[0].txPolicyUpdateFlags == [0x11'u8]
+doAssert stations[1].txPolicyUpdateFlags == [2'u8] and stations[2].txPolicyUpdateFlags == [4'u8]
+doAssert irqDepth == 0
 
 var rates: array[24, uint8]
 for i in 0 ..< rates.len: rates[i] = (100 + i).uint8

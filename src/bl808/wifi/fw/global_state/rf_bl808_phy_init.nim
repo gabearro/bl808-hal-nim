@@ -64,9 +64,7 @@ proc setBl808PhyChannel(channel: ptr ChanCtxtDefView) =
     return
   let env = phyEnvViewPtr()
   let bandType = channel.band.uint16 or (channel.chanType.uint16 shl 8)
-  let sameTune = volatileLoad(addr env.channelBandType) == bandType and
-    volatileLoad(addr env.primaryFreq) == channel.primFreq and
-    volatileLoad(addr env.centerFreq1) == channel.centerFreq1
+  let sameTune = phyChannelTuneMatches(channel)
   if not sameTune:
     pulseBl808PhyReset()
     rfc_config_channel(channel.centerFreq1.uint32)

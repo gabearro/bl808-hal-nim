@@ -86,7 +86,7 @@ const Snapshot = [4, 0x2c, 0x1c, 0x30, 0xb8, 0xc0, 0xc4, 0x1030,
   0x84, 0x8c, 0x600, 0x60c, 0x618, 0x61c, 0x48, 0x20c, 0x214, 0x218,
   0x23c, 0x240, 0x244, 0xf0, 0x64, 0x58, 0x220, 0x70, 0xa4]
 var seed = 197'u32
-for trial in 0 .. 4:
+for trial in 0 .. 7:
   for word in mem.mitems:
     seed = seed * 1664525'u32 + 1013904223'u32
     word = seed
@@ -103,6 +103,8 @@ for trial in 0 .. 4:
   var expected = mem
   let oldCount = nim_wifi_rf_pri_roscal_count
   let oldTimeouts = nim_wifi_rf_roscal_wait_timeout_count
+  let oldI = nim_wifi_rf_last_roscal_i
+  let oldQ = nim_wifi_rf_last_roscal_q
   template rd(o: int) =
     wanted.add(('r', o, expected[o div 4]))
   template wr(o: int; value: uint32) =
@@ -134,7 +136,7 @@ for trial in 0 .. 4:
 
     for iBranch in [true, false]:
       proc measure(code: int32; signed: int32) =
-        let raw = cast[uint32](code)
+        let raw = cast[uint32](code) and 63
         if iBranch: rmw(0x7c, 0xffffc0ff'u32, raw shl 8)
         else: rmw(0x7c, 0xffffffc0'u32, raw)
         rmw(0x618, 0xdfefffff'u32, 0)
@@ -152,7 +154,7 @@ for trial in 0 .. 4:
         rmw(0x618, 0xdfefffff'u32, 0)
 
       var winner: int32
-      if trial == 2:
+      if trial == 2 or (iBranch and trial >= 5):
         # Explicit candidate transcripts for both fine-history exits (5 and 10).
         if iBranch:
           for k, c in [32, 16, 24, 20, 18, 19, 18, 19, 18, 19]:
@@ -162,14 +164,26 @@ for trial in 0 .. 4:
           for k, c in [32, 48, 40, 44, 42, 41, 41, 40, 39, 40, 39]:
             measure(c.int32, [0'i32, 1, -1, 1, 1, 0, 1, 1, -1, 1, 0][k])
           winner = 40
-      elif iBranch == (trial == 3):
-        for c in [32, 16, 8, 4, 2, 1]: measure(c.int32, 1)
-        for k in 0 ..< 63: measure(-k.int32, 1)
-        winner = -63
       else:
-        for c in [32, 48, 56, 60, 62, 63]: measure(c.int32, 0)
-        for k in 0 ..< 63: measure((63 + k).int32, 0)
-        winner = 126
+        if trial in [3, 5]:
+          for c in [32, 16, 8, 4, 2, 1]: measure(c.int32, 1)
+          measure(0, 1) # Next code would be negative.
+        elif trial in [4, 6]:
+          for c in [32, 48, 56, 60, 62, 63]: measure(c.int32, 0)
+          measure(63, 0) # Next code would exceed the six-bit field.
+        else:
+          for k, c in [32, 48, 40, 36, 34, 33]: measure(c.int32, (k != 0).int32)
+          # This cyclic noise keeps the code in range without converging.
+          for k in 0 ..< 63:
+            measure([32'i32, 31, 30, 31][k mod 4], [1'i32, 1, -1, -1][k mod 4])
+        if not iBranch:
+          for record in [0x2060, 0x2058, 0x2050, 0x2048]:
+            wr(record, before[record div 4])
+          for lane in [0x168, 0x16c]: wr(lane, before[lane div 4])
+        break
+      if iBranch:
+        for record in [0x2060, 0x2058, 0x2050, 0x2048]: rd(record)
+        for lane in [0x168, 0x16c]: rd(lane)
       let raw = cast[uint32](winner)
       for k, record in [0x2060, 0x2058, 0x2050, 0x2048]:
         if iBranch: rmw(record, 0xffffffc0'u32, raw and 63)
@@ -178,8 +192,14 @@ for trial in 0 .. 4:
         let shift = (if k mod 2 == 0: 16 else: 0) + (if iBranch: 0 else: 8)
         rmw(lane, not (63'u32 shl shift), raw shl shift)
     for o in Snapshot: wr(o, before[o div 4])
-    rmw(0x14, 0xffffffff'u32, 0xc000)
+    if trial == 2:
+      rmw(0x14, 0xffffffff'u32, 0xc000)
+    else:
+      wr(0x7c, before[0x7c div 4])
+      rmw(0x14, 0xffff3fff'u32, 0)
   runBl808Roscal()
+  doAssert nim_wifi_rf_last_roscal_i == (if trial == 2: 18'u32 else: oldI)
+  doAssert nim_wifi_rf_last_roscal_q == (if trial == 2: 40'u32 else: oldQ)
   doAssert seen.len == wanted.len
   for i in 0 ..< wanted.len:
     doAssert seen[i] == wanted[i], "event " & $i & ": " & $seen[i] & " != " & $wanted[i]

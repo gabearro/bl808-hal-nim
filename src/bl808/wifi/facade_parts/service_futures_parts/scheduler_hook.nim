@@ -1,7 +1,6 @@
 ## CPS owns Wi-Fi service when this hook is installed. Interrupts and host
 ## notifications enqueue one callback; timers and a bounded safety deadline
-## cover work without a notification. The synchronous API still uses the
-## paced wifiServicePump entry.
+## cover work without a notification.
 
 const
   WifiServiceBackstopUs* {.intdefine.} = 10_000
@@ -57,7 +56,7 @@ proc wifiServiceWake() {.cdecl, raises: [].} =
 proc wifiServiceNextDeadline(): uint64 =
   let now = readTick()
   var delayUs = max(WifiServiceBackstopUs, 1).uint64
-  if wifiServiceWanted():
+  if wifiServiceAwaitingProgress():
     delayUs = min(delayUs, wifiServiceActivePeriodUs)
   if wifiServiceStalled or wifi_pm_wake_pending():
     delayUs = min(delayUs, WifiServiceRetryUs)
@@ -84,27 +83,27 @@ proc wifiServiceRun(fromTimer: bool) =
   if not run:
     return
 
-  if not fromTimer or wifiServiceWanted() or bl808_wifi_backend_work_pending():
+  if not fromTimer or wifiServiceStalled or wifi_pm_wake_pending() or
+      wifiServiceWanted() or bl808_wifi_backend_work_pending():
     when defined(radioProfiler):
       let profileBackend = beginProfileSpan()
     when defined(radioDiag):
       let backendStart = readTick()
-    let rounds = bl808_wifi_backend_service(1'u32)
+    wifiBackendServiceStep()
     when defined(radioProfiler):
       endProfileSpan(profileBackend, prWifiBackend)
     when defined(radioDiag):
       let elapsed = wifiServiceElapsedUs(backendStart)
       wifiServiceTiming.totalBackendUs += elapsed.uint64
       wifiServiceTiming.maxBackendUs = max(wifiServiceTiming.maxBackendUs, elapsed)
-      wifiServiceTiming.maxRounds = max(wifiServiceTiming.maxRounds, rounds)
-      if rounds == 1'u32:
-        inc wifiServiceTiming.fullBudgetCallbacks
+      wifiServiceTiming.maxRounds = 1
+      inc wifiServiceTiming.fullBudgetCallbacks
     if wifiInitialized:
       # One TX round per service. A fresh completion or queued frame can wake
       # another run without holding the core in a fixed-count TX loop.
       when defined(radioDiag):
         let txStart = readTick()
-      wifiNimFirmwareServiceTx(1)
+      wifiFirmwareServiceTx()
       when defined(radioDiag):
         wifiServiceTiming.maxTxUs = max(wifiServiceTiming.maxTxUs,
                                         wifiServiceElapsedUs(txStart))
@@ -118,6 +117,8 @@ proc wifiServiceRun(fromTimer: bool) =
   # releasing the service guard and the IRQ lock.
   when defined(radioDiag):
     let completionStart = readTick()
+  if not wifi_pm_wake_pending():
+    wifiBackendSchedulePm()
   wifiCompletePendingEvents()
   when defined(radioDiag):
     wifiServiceTiming.maxCompletionUs = max(wifiServiceTiming.maxCompletionUs,
@@ -156,7 +157,7 @@ proc wifiServicePollHook(now: uint64): uint64 =
 
 proc wifiConfigureServiceHook*(periodUs: uint32 = 1000'u32) =
   ## CPS owns the burst size: one service step per scheduler turn. `periodUs`
-  ## caps the interval while a station/AP or API waiter is active.
+  ## caps the interval while a state transition or API waiter is pending.
   wifiServiceActivePeriodUs = max(periodUs, 1'u32).uint64
   if wifiServiceHookInstalled:
     wifiServiceWake()
@@ -180,11 +181,3 @@ proc wifiInstallServiceHook*(periodUs: uint32 = 1000'u32) =
 proc wifiInstallServiceHook*(periodUs, iterations: uint32) =
   discard iterations
   wifiInstallServiceHook(periodUs)
-
-proc wifiWakeServiceOrPump(iterations: uint32 = 8'u32) =
-  ## Async callers hand progress to CPS; bare-loop callers retain their
-  ## synchronous compatibility pump.
-  if wifiServiceHookInstalled:
-    bl808_wifi_backend_signal_work()
-  else:
-    wifiServicePump(iterations)

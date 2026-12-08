@@ -1,4 +1,5 @@
-proc bl606a0_wifi_init*(conf: ptr WifiConfC): cint {.exportc, cdecl.} =
+proc bl606a0_wifi_init*(configuration: pointer): CpsFuture[cint] =
+  let conf = cast[ptr WifiConfC](configuration)
   trace("wifi init")
   var mac: array[6, uint8]
   discard bl_wifi_mac_addr_get(addr mac[0])
@@ -11,4 +12,4 @@ proc bl606a0_wifi_init*(conf: ptr WifiConfC): cint {.exportc, cdecl.} =
 
   discard bl_wifi_clock_enable()
   bl606a0StaHw = nil
-  result = bl_main_rtthread_start(addr bl606a0StaHw)
+  bl_main_rtthread_start(addr bl606a0StaHw)

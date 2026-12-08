@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from test_wifi_disconnect_tx import FW, procedure
+from test_wifi_disconnect_tx import FW, ROOT, procedure
 from test_wifi_message_allocation import run_program
 
 
@@ -78,8 +78,8 @@ proc ke_state_set(task: uint8; state: uint16) =
   doAssert irqDepth == 0 and interrupts == initialInterrupts
   mmState = state
   events.add("idle-state")
-proc sendEmpty(hardware: ptr BlHw; id: uint16; destination: uint8;
-               flags: uint32; expected: uint16; cfm: pointer): cint
+proc sendEmpty(hardware: pointer; id: uint16; destination: uint8;
+               flags: cint; expected: uint16; cfm: pointer): CpsFuture[cint]
 proc setup(enabled: bool) =
   message = Message(header: Header(id: MM_RESET_REQ, destId: TASK_MM,
                                   srcId: DRV_TASK_ID, paramLen: 0))
@@ -95,12 +95,12 @@ proc setup(enabled: bool) =
 '''
 
 SEND = r'''
-proc sendEmpty(hardware: ptr BlHw; id: uint16; destination: uint8;
-               flags: uint32; expected: uint16; cfm: pointer): cint =
+proc sendEmpty(hardware: pointer; id: uint16; destination: uint8;
+               flags: cint; expected: uint16; cfm: pointer): CpsFuture[cint] =
   doAssert hardware == addr hw
   doAssert id == MM_RESET_REQ and destination == TASK_MM
   doAssert flags == 1 and expected == MM_RESET_CFM and cfm == nil
-  mm_reset_req_handler(addr message.payload[0])
+  completedLocalFuture(mm_reset_req_handler(addr message.payload[0]))
 '''
 
 
@@ -111,7 +111,8 @@ def source() -> str:
     ])
     handler = procedure((FW / "task_handlers.nim").read_text(), "mm_reset_req_handler")
     producer = procedure((wifi / "msg_tx/mm_control_parts/lifecycle.nim").read_text(), "bl_send_reset")
-    return constants + PLATFORM + handler + SEND + producer
+    imports = f'import "{ROOT / "src/bl808/kernel/runtime"}"\n'
+    return imports + constants + PLATFORM + handler + SEND + producer
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
@@ -121,7 +122,7 @@ for enabled in [true, false]:
   for mutate in [false, true]:
     setup(enabled)
     mutateRouting = mutate
-    doAssert bl_send_reset(addr hw) == KeMsgConsumed
+    doAssert bl_send_reset(addr hw).read() == KeMsgConsumed
     doAssert events == @["disable", "mac-stop", "phy-stop", "me-init", "mm-init",
                           "restore", "confirm", "idle-state"]
     doAssert confirmations == @[(MM_RESET_CFM, DRV_TASK_ID, TASK_MM)]

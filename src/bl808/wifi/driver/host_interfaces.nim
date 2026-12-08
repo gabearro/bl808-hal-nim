@@ -4,8 +4,6 @@ proc netif_set_status_callback(netif: ptr Netif; cb: NetifStatusCallbackFn)
   {.importc, cdecl, header: "<lwip/netif.h>".}
 proc bl_output(blHw: pointer; isSta: cint; p: ptr Pbuf; customCfm: ptr BlTxCfm): ErrT
   {.importc, cdecl, header: "bl_tx.h".}
-proc bl_main_rtthread_start(blHw: ptr pointer): cint
-  {.importc, cdecl, header: "bl_main.h".}
 proc bl_msg_update_channel_cfg(countryCode: cstring)
   {.importc, cdecl, header: "bl_msg_tx.h".}
 proc bl_wifi_clock_enable(): cint {.importc, cdecl.}

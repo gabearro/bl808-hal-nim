@@ -16,7 +16,8 @@ LAYOUT = ROOT / "src/bl808/wifi/support/defs_parts/vendor_layout_parts"
 
 
 def source() -> str:
-    return r'''
+    kernel = ROOT / "src/bl808/kernel"
+    return f'import "{kernel / "runtime"}", "{kernel / "transform"}"\n' + r'''
 type
   PmEvent = enum control, enterSleep, exitSleep, beaconLoss, sendNull, bleControl
   PmLevel = enum noPower, idle, mesh, doze, coex, down, apIdle
@@ -25,22 +26,26 @@ type
 var
   wifiStarted: bool
   sentModes: seq[cint]
+  pendingCommand: CpsFuture[cint]
   registrationFailureCode = high(uint32)
   registrationCalls: int
   criticalDepth: int
-proc mgmrPmProcessOne(): bool
 proc vendorNotifyWork() = discard
+proc confirmCommand() =
+  doAssert pendingCommand != nil and not pendingCommand.finished
+  let command = move pendingCommand
+  complete(command, 0.cint)
 proc osEnterCritical(): uint32 =
   inc criticalDepth
   criticalDepth.uint32
 proc osExitCritical(saved: uint32) =
   doAssert saved == criticalDepth.uint32
   dec criticalDepth
-proc bl_main_powersaving(mode: cint): cint =
-  doAssert criticalDepth == 0
-  doAssert not mgmrPmProcessOne()
+proc bl_main_powersaving(mode: cint): CpsFuture[cint] =
+  doAssert criticalDepth == 0 and pendingCommand == nil
   sentModes.add(mode)
-  0
+  pendingCommand = newLocalCpsFuture[cint]()
+  pendingCommand
 proc pm_post_event*(event: PmEvent; code: uint32; retval: ptr uint32): cint
     {.exportc, cdecl.}
 ''' + PM.read_text() + r'''
@@ -77,13 +82,19 @@ wifiStarted = true
 doAssert wifi_mgmr_sta_ps_enter(3) == 0
 doAssert pmState == pmStart and pmWlanCapacity == 0x2F'u32
 doAssert sentModes.len == 0 and mgmrPmCount == 1
-doAssert mgmrPmProcessOne() and sentModes == @[2.cint]
+wifiBackendSchedulePm()
+wifiBackendSchedulePm()
+doAssert sentModes == @[2.cint] and pendingCommand != nil
+confirmCommand()
 doAssert bl_pm_state_run() == 0
 doAssert wifi_mgmr_sta_ps_exit() == 0
 doAssert pmState == pmStop and mgmrPmCount == 1
-doAssert mgmrPmProcessOne() and sentModes == @[2.cint, 0.cint]
+wifiBackendSchedulePm()
+confirmCommand()
+doAssert sentModes == @[2.cint, 0.cint]
 doAssert bl_pm_state_run() == -1 and pmState == pmStopped
-doAssert not mgmrPmProcessOne() and criticalDepth == 0
+wifiBackendSchedulePm()
+doAssert pendingCommand == nil and criticalDepth == 0
 ''')
 
 
@@ -105,8 +116,10 @@ for value in 0 ..< MgmrPmQueueCapacity:
   doAssert wifi_mgmr_api_fw_powersaving(value.cint) == 0
 doAssert wifi_mgmr_api_fw_powersaving(99) == -1
 for value in 0 ..< MgmrPmQueueCapacity:
-  doAssert mgmrPmProcessOne()
-  doAssert sentModes[^1] == value.cint
+  wifiBackendSchedulePm()
+  wifiBackendSchedulePm()
+  doAssert sentModes.len == value + 1 and sentModes[^1] == value.cint
+  confirmCommand()
 doAssert sentModes.len == MgmrPmQueueCapacity
 doAssert mgmrPmCount == 0 and criticalDepth == 0
 ''')
@@ -122,6 +135,7 @@ def test_disconnect_posts_stop_and_defers_ps_off(tmp_path: Path, mode: str) -> N
     run_program(tmp_path, mode, source() + layout + r'''
 var
   disconnectDone, connectDone, lastStatusCode, lastReasonCode: int32
+  stationChannel: uint8
 proc ptrAt(p: pointer; offset: uint): pointer = cast[pointer](cast[uint](p) + offset)
 proc loadU16(p: pointer; offset: uint): uint16 = cast[ptr uint16](ptrAt(p, offset))[]
 ''' + callback + status + r'''
@@ -129,21 +143,33 @@ doAssert bl_pm_init() == 0
 doAssert wifi_mgmr_pm_ops_register() == 0
 wifiStarted = true
 doAssert wifi_mgmr_sta_ps_enter(3) == 0
-doAssert mgmrPmProcessOne() and sentModes == @[2.cint]
+wifiBackendSchedulePm()
+confirmCommand()
+doAssert sentModes == @[2.cint]
 doAssert bl_pm_state_run() == 0
-var connected = [0'u16, 0'u16]
+var connected: array[13, uint16]
+connected[12] = 2437
 connectCb(nil, addr connected[0])
+doAssert wifiStationChannel() == 6
 var indication = [7'u16, 42'u16]
 disconnectCb(nil, addr indication[0])
 doAssert disconnectDone == 1 and connectDone == -1
 doAssert lastStatusCode == 7 and lastReasonCode == 42
 doAssert bl808_wifi_backend_last_status() == 7
 doAssert bl808_wifi_backend_last_reason() == 42
+doAssert wifiStationChannel() == 0
+connected[12] = 2484
 connectCb(nil, addr connected[0])
+doAssert wifiStationChannel() == 14
+connected[12] = 2438
+connectCb(nil, addr connected[0])
+doAssert wifiStationChannel() == 0
 doAssert bl808_wifi_backend_last_status() == 0
 doAssert bl808_wifi_backend_last_reason() == 0
 doAssert pmState == pmStop and mgmrPmCount == 1
 doAssert sentModes == @[2.cint]
-doAssert mgmrPmProcessOne() and sentModes == @[2.cint, 0.cint]
+wifiBackendSchedulePm()
+confirmCommand()
+doAssert sentModes == @[2.cint, 0.cint]
 doAssert bl_pm_state_run() == -1 and pmState == pmStopped
 ''')

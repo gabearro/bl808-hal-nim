@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from test_wifi_disconnect_tx import FW, procedure
+from test_wifi_disconnect_tx import ROOT, FW, procedure
 from test_wifi_message_allocation import run_program
 
 
@@ -90,8 +90,8 @@ proc blMsgZalloc(id: uint16; destination, source: uint8; length: uint16): pointe
   message = default(Message)
   message.header = Header(id: id, destId: destination, srcId: source, paramLen: length.uint32)
   addr message.payload[0]
-proc blSendMsg(hardware: ptr BlHw; p: pointer; flags: uint32;
-               expected: uint16; confirmation: pointer): cint
+proc blSendMsgAsync(hardware, p: pointer; flags: uint32;
+               expected: uint16; confirmation: pointer): CpsFuture[cint]
 proc setup() =
   message = default(Message)
   message.header = Header(id: MM_START_REQ, destId: TASK_MM, srcId: DRV_TASK_ID, paramLen: 72)
@@ -111,11 +111,11 @@ proc setup() =
 '''
 
 HOST_SEND = r'''
-proc blSendMsg(hardware: ptr BlHw; p: pointer; flags: uint32;
-               expected: uint16; confirmation: pointer): cint =
+proc blSendMsgAsync(hardware, p: pointer; flags: uint32;
+               expected: uint16; confirmation: pointer): CpsFuture[cint] =
   doAssert hardware == (addr hw) and p == (addr message.payload[0])
   doAssert flags == 1 and expected == MM_START_CFM and confirmation == nil
-  mm_start_req_handler(p)
+  completedLocalFuture(mm_start_req_handler(p))
 '''
 
 
@@ -133,7 +133,7 @@ def source() -> str:
     )[0] + "\nconst MmStartReqPayloadSize = sizeof(MmStartReqPayload).uint32\n"
     handler = procedure((FW / "task_handlers.nim").read_text(), "mm_start_req_handler")
     producer = procedure((wifi / "msg_tx/mm_control_parts/lifecycle.nim").read_text(), "bl_send_start")
-    return constants + payload + PLATFORM + handler + HOST_SEND + producer
+    return f'import "{ROOT / "src/bl808/kernel/runtime.nim"}"\n' + constants + payload + PLATFORM + handler + HOST_SEND + producer
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
@@ -144,7 +144,7 @@ for timeout in [0'i32, 1, 3000, 2147483647'i32]:
     setup()
     modParams[BlModParamsUapsdTimeoutOff div 4] = timeout
     modParams[BlModParamsLpClkPpmOff div 4] = ppm
-    doAssert bl_send_start(addr hw) == 0
+    doAssert bl_send_start(addr hw).read() == 0
     doAssert configPointer == addr message.payload[0]
     doAssert copiedConfig[0] == 1
     for i in 1 ..< copiedConfig.len: doAssert copiedConfig[i] == 0
@@ -157,12 +157,12 @@ for timeout in [0'i32, 1, 3000, 2147483647'i32]:
 
 setup()
 hw.modParams = nil
-doAssert bl_send_start(addr hw) == 0
+doAssert bl_send_start(addr hw).read() == 0
 doAssert ps.uapsdPeriod == 0 and mm.listenWindow == 0
 
 setup()
 allocationFails = true
-doAssert bl_send_start(addr hw) == -Enomem and events.len == 0
+doAssert bl_send_start(addr hw).read() == -Enomem and events.len == 0
 ''')
 
 

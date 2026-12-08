@@ -11,7 +11,7 @@ from test_wifi_rf_power_replay import RF, object_type, full_calibration_sequence
 
 
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
-def test_sweep_limits_stop_check_and_byte_wrap(tmp_path: Path, mode: str) -> None:
+def test_sweep_stops_at_limit_target_or_zero(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, lo_source() + r'''
 for row in 0 ..< 6:
   for scenario in 0 ..< 3:
@@ -21,24 +21,24 @@ for row in 0 ..< 6:
     var base = 128
     var coarseReads = 1
     if scenario == 2:
-      # Seven decisions place the coarse code at 15, so the sweep crosses zero.
+      # Seven decisions place the coarse code at 15, which is then measured.
       sampleValues = @[limits[0] - 1, limits[0] - 1, limits[0] - 1,
-                       limits[0] - 1, limits[1] + 1, limits[1] + 1, limits[1] + 1]
+                       limits[0] - 1, limits[1] + 1, limits[1] + 1, limits[1] + 1, coarse]
       base = 15
-      coarseReads = 7
+      coarseReads = 8
     else: sampleValues = @[coarse]
     for i in 0 ..< 45:
       sampleValues.add(if scenario == 1: limits[2] + 1 else: limits[0])
-    runRfPriLoFcal()
-    let sweepCount = if scenario == 1: 2 else: 40
+    doAssert runRfPriLoFcal() == (scenario == 1)
+    let sweepCount = if scenario == 1: 2 else: min(40, base + 2)
     doAssert sampleIndex == coarseReads + sweepCount, "FCAL sweep length differs from vendor"
     var codes: seq[uint32]
     for event in mmioWrites:
       if event.address == cast[uint](addr rf70.fcalCtrlA0): codes.add(event.value and 255)
-    doAssert codes.len == 1 + coarseReads + sweepCount
+    doAssert codes.len == 1 + coarseReads + sweepCount + ord(scenario != 1)
     for i in 0 ..< sweepCount:
-      doAssert codes[1 + coarseReads + i] == ((base + 1 - i + 256) and 255).uint32,
-        "FCAL sweep stopped at zero or programmed a different code"
+      doAssert codes[1 + coarseReads + i] == (base + 1 - i).uint32,
+        "FCAL sweep programmed a different code"
 ''')
 
 
@@ -68,14 +68,18 @@ for row in 0 ..< 6:
           sampleValues.add(limits[1] + 1)
           coarseCode += 1 shl bit
       doAssert coarseCode == BaseCode
+      if BaseCode == 15: sampleValues.add(limits[0] + 1)
       let coarseReads = sampleValues.len
       var counts: seq[int]
-      for i in 0 ..< 40:
+      for i in 0 ..< min(40, BaseCode + 2):
         let count = VendorCnt[row][0].int - shift + step * i
         sampleValues.add(count.uint16)
         counts.add(count)
         if i > 0 and count > limits[2].int: break
-      doAssert counts[^1] >= VendorCnt[row][20].int
+      if counts[^1] < VendorCnt[row][20].int:
+        doAssert not runRfPriLoFcal()
+        doAssert calibration == initial
+        continue
       for channel in 0 ..< 21:
         var best = 0
         var distance = high(int)
@@ -87,7 +91,7 @@ for row in 0 ..< 6:
         # Measured code is base+1-i; publication adds one at vendor +0x378.
         let code = ((BaseCode + 2 - best + 256) and 255).uint16
         halves[14 + channel] = (halves[14 + channel] and 255) or (code shl 8)
-      runRfPriLoFcal()
+      doAssert runRfPriLoFcal()
       doAssert sampleIndex == counts.len + coarseReads
       doAssert calibration == expected, "FCAL must select nearest count, favor upper-count ties, and store code+1"
       let initialHalves = cast[ptr UncheckedArray[uint16]](unsafeAddr initial[0])
@@ -128,7 +132,12 @@ def lifecycle_source(*, native: bool = False) -> str:
     ):
         start = code.index("proc " + name + "(")
         end = code.index("\nproc ", start + 1)
-        code = code[:start] + "proc " + name + "() =\n" + body + code[end:]
+        if name == "runRfPriLoFcal":
+            signature = "(): bool {.discardable.} =\n"
+            body += "  true\n"
+        else:
+            signature = "() =\n"
+        code = code[:start] + "proc " + name + signature + body + code[end:]
     code += r'''
 var observedLo: array[21, uint16]
 var stages: seq[int]
@@ -138,10 +147,19 @@ proc checkLo() =
     doAssert halves[14 + i] == observedLo[i], "full calibration replaced measured LO records"
 proc runRfPriRoscal() = checkLo(); stages.add(1)
 proc runRfPriRccal() = checkLo(); stages.add(2)
-proc runRfPriTxcal() = checkLo(); stages.add(3)
-proc runRfPriBzTxcal() = checkLo(); stages.add(4)
+proc runRfPriTxcal(): bool =
+  checkLo()
+  stages.add(3)
+  true
+proc runRfPriBzTxcal(): bool =
+  checkLo()
+  stages.add(4)
+  true
 proc rfPriSeedBzTxcalFallbackRecords() = checkLo(); stages.add(4)
-proc runRfPriRxcal() = checkLo(); stages.add(5)
+proc runRfPriRxcal(): bool =
+  checkLo()
+  stages.add(5)
+  true
 proc rfPriSnapshotStage(tag: uint32) = discard
 proc replayRfPriCalRegisters() = checkLo()
 proc rfPriReplayWb03Rf70FromTxcalCalWords() = checkLo()
@@ -155,7 +173,10 @@ proc rfPriApplyWb03RxcalTosdacLatch() = checkLo()
         code += r'''
 proc runBl808Roscal() = checkLo(); stages.add(6)
 proc runBl808Rccal() = checkLo(); stages.add(7)
-proc runBl808Txcal() = checkLo(); stages.add(8)
+proc runBl808Txcal(preserveRows: bool): bool =
+  checkLo()
+  stages.add(8)
+  true
 '''
     sequence = full_calibration_sequence_source(rf)
     if native:
@@ -182,12 +203,18 @@ for row in 0 ..< 6:
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
 def test_native_full_calibration_keeps_stage_order(tmp_path: Path, mode: str) -> None:
     native = RF.with_name("rf_bl808_wlan_init.nim").read_text()
-    code = lifecycle_source(native=True) + procedure(native, "runBl808WlanFullCal")
+    core = RF.read_text()
+    code = lifecycle_source(native=True)
+    code += "const RfCalibRccalReplayWordIndex = 2\n"
+    for name in ("rfCalibWord", "rfCalibSetWord"):
+        if f"proc {name}(" not in code:
+            code += procedure(core, name)
+    code += procedure(native, "runBl808WlanFullCal")
     run_program(tmp_path, mode, code + r'''
 loSetup(4)
 for i in 0 ..< 21:
   observedLo[i] = ((0x40 + i) shl 8 or (0x20 + i)).uint16
-runBl808WlanFullCal()
+runBl808WlanFullCal(false)
 checkLo()
 doAssert stages == @[0xF310, 0xF311, 6, 0xF312, 7, 0xF313, 8, 0xF300]
 ''')
@@ -204,7 +231,7 @@ proc rfPriSnapshotStage(tag: uint32) = discard
 proc writeRfPriFixedValueRegs() = discard
 proc prepareBl808RfColdRegisters() = discard
 '''
-    init = procedure(rf, "rf_pri_init")
+    init = procedure(rf, "initializeRfPri")
     start = init.index("\n  if not useBl808ColdDefaults:")
     end = init.index("\n  if not useBl808ColdDefaults:\n    rfPriWifiPllConfig()", start + 1)
     code += "proc initializeBeforePll(useBl808ColdDefaults: bool) =" + init[start:end] + "\n"

@@ -80,9 +80,12 @@ proc pbuf_cat(head, tail: ptr Pbuf) =
     current = current.next
   current.tot_len += tail.tot_len
   current.next = tail
-proc pbuf_take(p: ptr Pbuf; data: pointer; length: uint16): int8 =
-  copyMem(p.payload, data, length)
+proc pbuf_take_at(p: ptr Pbuf; data: pointer; length, offset: uint16): int8 =
+  doAssert offset.uint + length.uint <= p.len.uint
+  copyMem(cast[pointer](cast[uint](p.payload) + offset.uint), data, length)
   0
+proc pbuf_take(p: ptr Pbuf; data: pointer; length: uint16): int8 =
+  pbuf_take_at(p, data, length, 0)
 proc bl808_nim_netif_input_call(p: ptr Pbuf; netif: ptr Netif): int8 {.cdecl.} =
   if inputFail != 0: return -1
   var data = newSeq[uint8](p.tot_len.int)

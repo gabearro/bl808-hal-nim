@@ -96,6 +96,7 @@ def run_vector(t, case):
         return
     t.put(0x14, 0xFFF3FFFF, 0x40000)
     saved = [t.read(addr) for addr in SNAPSHOT]
+    prior_trim = t.read(0x80)
     t.put(4, 0xFFFFFFFD, 0)
     t.write(0x2C, 0)
     t.put(0x30, ALL, 2)
@@ -113,13 +114,29 @@ def run_vector(t, case):
     t.put(0x60C, ALL, 0x04000000)
     t.tone(True)
     t.sample(123)
-    ref = (-32768, -32768) if case == "walk-low" else (0, -100)
+    def finish(valid):
+        for addr, value in zip(SNAPSHOT, saved):
+            t.write(addr, value)
+        t.put(0x8C, 0xFFFFEFFF, 0)
+        if valid:
+            t.put(0x14, ALL, 0xC0000)
+        else:
+            t.write(0x80, prior_trim)
+            t.put(0x14, 0xFFF3FFFF, 0x80000)
+
+    ref = {
+        "zero-reference": (0, 0),
+        "walk-low": (-32768, -32768),
+    }.get(case, (0, -100))
     t.sample(*ref)
+    if case == "zero-reference":
+        finish(False)
+        return ALL
     target = int(sum(v * v for v in ref) * 0.81)
     t.tone(False)
 
     def probe(code, above):
-        # +0x3c4 / +0x482: no narrowing, even outside 0..63.
+        assert 0 <= code <= 63
         t.put(0x80, 0xC0FFC0FF, (code << 24) | (code << 8))
         low = (30000, 0) if ref[0] else (0, -90)  # equality takes the low branch
         pair = (-32768, -32768) if above else low
@@ -128,24 +145,20 @@ def run_vector(t, case):
 
     code = 0
     for step in (32, 16, 8, 4, 2, 1):
-        above = case == "walk-high" or (case.startswith("lock") and step in (16, 2))
+        above = case == "walk-high" or ((case.startswith("lock") or case == "never-lock") and step in (16, 2))
         probe(code + step, above)
         if above:
             code += step
-    # Explicit terminating histories, and 63-measurement exhaustion on either side.
+    # Crossing histories, both endpoints, and an in-range search that times out.
     fine = {"lock-5": [True, False, True], "lock-10": [True, True, False, True, False],
-            "walk-low": [False] * 63, "walk-high": [True] * 63}[case]
+            "walk-low": [False], "walk-high": [True],
+            "never-lock": ([True, True, False, False] * 16)[:63]}[case]
     for above in fine:
         probe(code, above)
         code += 1 if above else -1
-    t.publish()
-    for addr, value in zip(SNAPSHOT, saved):
-        t.write(addr, value)
-    t.put(0x8C, 0xFFFFEFFF, 0)
     if case.startswith("lock"):
-        t.put(0x14, ALL, 0xC0000)
-    else:
-        t.put(0x14, 0xFFF3FFFF, 0x80000)
+        t.publish()
+    finish(case.startswith("lock"))
     return target
 
 
@@ -208,7 +221,7 @@ proc replay(path: string; storage, ran: bool; target: uint32) =
   runBl808Rccal()
   doAssert pos == events.len, "missing event " & $pos
   doAssert nim_wifi_rf_pri_rccal_count == ran.uint32
-  if ran: doAssert nim_wifi_rf_last_rccal_target == target
+  if ran and target != high(uint32): doAssert nim_wifi_rf_last_rccal_target == target
 '''
 
 
@@ -217,7 +230,8 @@ proc replay(path: string; storage, ran: bool; target: uint32) =
 def test_native_rccal_trace(tmp_path: Path, mode: str, history: bool) -> None:
     code = harness()
     for seed in (0, ALL):
-        for case in ("disabled", "no-buffer", "lock-5", "lock-10", "walk-low", "walk-high"):
+        for case in ("disabled", "no-buffer", "lock-5", "lock-10", "walk-low", "walk-high", "never-lock",
+                     "zero-reference"):
             trace = Trace(seed)
             target = run_vector(trace, case)
             path = tmp_path / f"{case}-{seed:x}.trace"

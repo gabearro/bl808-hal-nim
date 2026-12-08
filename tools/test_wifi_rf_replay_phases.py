@@ -24,7 +24,7 @@ proc rfPriReplayRxcalRegs() = inc rxcalReplays
         code += procedure(rf, "rfCalibHasRestoreData")
     code += procedure(rf, "replayRfPriCalRegisters")
     code += procedure(rf, "rf_pri_restore_cal_reg")
-    init = procedure(rf, "rf_pri_init")
+    init = procedure(rf, "initializeRfPri")
     start = "  writeRfPriGainInit()" if "  writeRfPriGainInit()" in init else (
         "  rfPriSnapshotStage(0xF407'u32)"
     )

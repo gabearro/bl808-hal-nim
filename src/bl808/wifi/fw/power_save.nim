@@ -915,12 +915,11 @@ proc ble_rf_ops*(enable: uint32): uint32 {.exportc, cdecl.} =
   0'u32
 
 proc rfc_channel_ops*(channel: uint32): uint32 {.exportc, cdecl.} =
-  ## RF channel operations (12 instrs in blob):
-  ##   rf_init(0x02625A00)                    # 40 MHz crystal frequency
-  ##   sm_set_channel_coex_connected()        # incoming channel is ignored
-  ##   return 0
+  ## Reinitialize RF before restoring the current channel.
   discard channel
   rf_init(0x02625A00'u32)
+  if wifiBl808RfInited == 0'u32:
+    return 1'u32
   sm_set_channel_coex_connected()
   0'u32
 

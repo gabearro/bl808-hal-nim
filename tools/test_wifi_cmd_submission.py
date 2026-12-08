@@ -122,21 +122,42 @@ proc freeMemory(memory: pointer) {.cdecl.} =
           action()
       break
   doAssert found, "released an unknown allocation"
-proc eventCreate(): pointer {.cdecl.} = osMalloc(4)
-proc eventDelete(event: pointer) {.cdecl.} = freeMemory(event)
-proc eventSend(event: pointer; bits: uint32): uint32 {.cdecl.} =
-  result = loadU32(event, 0) or bits
-  storeU32(event, 0, result)
+var
+  testTimers: seq[tuple[id: TimerId, callback: proc() {.closure.}]]
+  nextTimer: TimerId
+  posted: seq[proc() {.closure.}]
+  commandWakes: int
+proc bl808_wifi_backend_signal_work() = inc commandWakes
+proc addTimerMs(ms: uint64; callback: proc() {.closure.}): TimerId =
+  inc nextTimer
+  lastWaitTicks = ms.uint32
+  testTimers.add((nextTimer, callback))
+  nextTimer
+proc cancelTimer(id: TimerId) =
+  for i, timer in testTimers:
+    if timer.id == id:
+      testTimers.delete(i)
+      break
+proc expireTimer() =
+  doAssert testTimers.len != 0
+  let timer = testTimers[0]
+  testTimers.delete(0)
+  timer.callback()
+proc post(callback: proc() {.closure.}) = posted.add(callback)
+proc runPosted() =
+  doAssert mutexDepth == 0, "continued under the command lock"
+  var batch = move posted
+  for callback in batch: callback()
 proc finishAck()
 proc finishCfm()
-proc eventWait(event: pointer; bits: uint32; clear, all: cint;
-               ticks: uint32): uint32 {.cdecl.} =
+proc waitForCommand(future: CpsFuture[cint]): cint =
   inc waitCalls
-  lastWaitTicks = ticks
-  finishAck()
-  finishCfm()
-  result = loadU32(event, 0) and bits
-  doAssert result == 1
+  while not future.finished:
+    finishAck()
+    finishCfm()
+    runPosted()
+    if not future.finished: expireTimer()
+  future.read()
 proc envCb(env: pointer; offset: uint): pointer = loadPtr(env, offset)
 """
 
@@ -164,7 +185,15 @@ proc request(nonblock = true; confirmation = false; commandId = 0xffff'u16): cin
   storeU16(source, LmacMsgIdOff, id)
   storeU32(source, LmacMsgParamLenOff, 4)
   let param = ptrAt(source, LmacMsgParamOff)
-  blSendMsg(cast[ptr BlHw](H()), param, confirmation.cint, MM_RESET_CFM, nil)
+  if nonblock:
+    blSendMsg(cast[ptr BlHw](H()), param, confirmation.cint, MM_RESET_CFM, nil)
+  else:
+    waitForCommand(blSendMsgAsync(H(), param, confirmation.cint, MM_RESET_CFM, nil))
+proc submitFuture(confirmation: bool): CpsFuture[cint] =
+  let source = osMalloc(12)
+  storeU16(source, LmacMsgIdOff, MM_RESET_REQ)
+  storeU32(source, LmacMsgParamLenOff, 4)
+  blSendMsgAsync(H(), ptrAt(source, LmacMsgParamOff), confirmation.cint, MM_RESET_CFM, nil)
 proc liveAllocations(): int =
   for allocation in allocations:
     if not allocation.released: inc result
@@ -177,10 +206,6 @@ proc install(state: bool) =
   operations[OpMutexCreateOff div 4] = cast[pointer](mutexCreate)
   operations[OpMutexLockOff div 4] = cast[pointer](mutexLock)
   operations[OpMutexUnlockOff div 4] = cast[pointer](mutexUnlock)
-  operations[OpEventGroupCreateOff div 4] = cast[pointer](eventCreate)
-  operations[OpEventGroupDeleteOff div 4] = cast[pointer](eventDelete)
-  operations[OpEventGroupSendOff div 4] = cast[pointer](eventSend)
-  operations[OpEventGroupWaitOff div 4] = cast[pointer](eventWait)
   enabled = state
   incoming = state
   mutexDepth = 0
@@ -188,6 +213,8 @@ proc install(state: bool) =
   onPublish = nil
   onSourceFree = nil
   waitCalls = 0
+  commandWakes = 0
+  doAssert testTimers.len == 0 and posted.len == 0
   sourceFrees = 0
   commandFrees = 0
   publications = 0
@@ -222,6 +249,40 @@ for state in [false, true]:
     doAssert lastWaitTicks == 400
     doAssert request(false, commandId = APM_STOP_REQ) == 0
     doAssert lastWaitTicks == WifiCmdWaitTicks
+  elif TestCase == "cps_waiter":
+    let command = submitFuture(true)
+    var resumed = false
+    proc receive(): CpsVoidFuture {.cps.} =
+      let status = await command
+      doAssert status == 0 and mutexDepth == 0
+      resumed = true
+    let waiter = receive()
+    finishAck()
+    runPosted()
+    doAssert not waiter.finished and not resumed
+    finishCfm()
+    doAssert not waiter.finished and not resumed
+    runPosted()
+    doAssert waiter.finished and resumed
+  elif TestCase in ["async_ack_only", "async_ack_first", "async_cfm_first", "async_cancel"]:
+    let future = submitFuture(TestCase != "async_ack_only")
+    doAssert not future.finished and waitCalls == 0 and commandWakes == 1
+    when TestCase == "async_cancel":
+      cancel(future)
+      doAssert future.isCancelled and testTimers.len == 0
+      finishCfm()
+      finishAck()
+    else:
+      when TestCase == "async_cfm_first":
+        finishCfm()
+      else:
+        finishAck()
+      doAssert not future.finished, "future resumed inline from mailbox dispatch"
+      when TestCase == "async_ack_first": finishCfm()
+      elif TestCase == "async_cfm_first": finishAck()
+      doAssert not future.finished and posted.len == 1 and testTimers.len == 0
+      runPosted()
+      doAssert future.read() == 0 and waitCalls == 0
   elif TestCase == "accepted_result":
     onPublish = proc() =
       doAssert loadI32(loadPtr(E(), EnvMsgA2eHostidOff), CmdResultOff) == 0
@@ -285,7 +346,9 @@ for state in [false, true]:
 
 
 def program(case: str, mutation: str | None = None) -> str:
-    layout = f'import "{WIFI / "host_table_layout.nim"}"\n' + (CMDS / "layout.nim").read_text()
+    layout = f'import "{WIFI.parent / "kernel/runtime.nim"}"\nimport "{WIFI / "host_table_layout.nim"}"\n' + (CMDS / "layout.nim").read_text()
+    if case == "cps_waiter":
+        layout = f'import "{WIFI.parent / "kernel/transform.nim"}"\n' + layout
     known = set(re.findall(r"^  (\w+) =", layout, re.M))
     for path in [WIFI / "ipc_host/layout.nim", WIFI / "msg_tx/layout/host_cmd.nim"]:
         added = []
@@ -309,28 +372,28 @@ def program(case: str, mutation: str | None = None) -> str:
     runtime = runtime[:runtime.index("template ipcHostIrqSave")] + runtime[runtime.index("proc beginIpcHostDispatch"):]
     enqueue = (CMDS / "queue_parts/enqueue.nim").read_text()
     lifecycle = (CMDS / "queue_parts/lifecycle.nim").read_text()
-    send = procedure((WIFI / "msg_tx/core.nim").read_text(), "blSendMsg")
+    builders = (WIFI / "msg_tx/core.nim").read_text()
+    send = "".join(procedure(builders, name) for name in ("makeCommand", "blSendMsg", "blSendMsgAsync"))
     if mutation == "queue_reread":
-        target = "  if nonblock: return status\n"
+        target = "  if deferred: 0.cint else: pushCmdToFirmware(cmdMgr, cmd)"
         assert target in enqueue
-        enqueue = enqueue.replace(target, "  if (loadU16(cmd, CmdFlagsOff) and RwnxCmdFlagNonblock) != 0: return status\n")
+        enqueue = enqueue.replace(target, "  let status = if deferred: 0.cint else: pushCmdToFirmware(cmdMgr, cmd)\n  cmdMgrUnlock(cmdMgr)\n  discard loadU16(cmd, CmdFlagsOff)\n  status")
+        enqueue = enqueue.replace("  defer: cmdMgrUnlock(cmdMgr)\n", "", 1)
     elif mutation == "late_result":
-        target = "  storeI32(cmd, CmdResultOff, if nonblock: 0'i32 else: Eintr)"
+        target = "  storeI32(cmd, CmdResultOff, if wait == nil: 0'i32 else: Eintr)"
         assert target in enqueue
         enqueue = enqueue.replace(target, "  storeI32(cmd, CmdResultOff, Eintr)")
-        enqueue = enqueue.replace("  if nonblock: return status\n",
-                                  "  if nonblock:\n    storeI32(cmd, CmdResultOff, 0)\n    return status\n")
     elif mutation == "caller_reread":
-        target = "  queue(hw, cmd)\n"
+        target = "  cast[CmdQueueProc](loadPtr(hw, BlHwCmdMgrQueueOff))(hw, cmd)"
         assert target in send
-        send = send.replace(target, "  let status = queue(hw, cmd)\n  if nonblock: loadI32(cmd, BlCmdResultOff).cint else: status\n")
+        send = send.replace(target, "  let queued = cast[CmdQueueProc](loadPtr(hw, BlHwCmdMgrQueueOff))(hw, cmd)\n  discard loadI32(cmd, CmdResultOff)\n  queued")
     elif mutation == "rejection_leak":
         body = procedure(lifecycle, "releaseOwnedCommand")
         target = "  if source != nil: osFree(source)\n"
         assert target in body
         lifecycle = lifecycle.replace(body, body.replace(target, ""))
     return (layout + (WIFI / "msg_tx/layout/message_ids.nim").read_text()
-            + (CMDS / "types.nim").read_text() + PLATFORM + accessors
+            + "\ntype TimerId = uint32\n" + (CMDS / "types.nim").read_text() + PLATFORM + accessors
             + (CMDS / "list_helpers.nim").read_text() + ADAPTER
             + runtime + procedure((WIFI / "ipc_host/messages.nim").read_text(), "ipc_host_msg_push")
             + procedure((WIFI / "ipc_host/irq.nim").read_text(), "ipcHostMsgAckHandler")
@@ -344,15 +407,16 @@ def program(case: str, mutation: str | None = None) -> str:
             + procedure((WIFI / "cmds.nim").read_text(), "bl_cmd_mgr_init").replace(
                 "  storePtr(cmdMgr, MgrPrintOff, cast[pointer](cmdMgrPrint))\n", "").replace(
                 "  storePtr(cmdMgr, MgrDrainOff, cast[pointer](cmdMgrDrain))\n", "")
-            + procedure((WIFI / "msg_tx/core.nim").read_text(), "isNonBlockingMsg") + send
+            + send
             + f'\nconst TestCase = "{case}"\n' + CHECKS)
 
 
 CASES = ["immediate_ack", "immediate_cfm", "immediate_blocking", "accepted_result",
          "source_free_ack", "normal", "deferred", "deferred_immediate",
          "cfm_first", "ack_first", "blocking", "blocking_cfm", "rejected_crashed",
-         "rejected_blocking", "rejected_full", "no_queue", "no_environment", "allocation_failure"]
-MUTANTS = {"queue_reread": "immediate_ack", "late_result": "immediate_ack",
+         "rejected_blocking", "rejected_full", "no_queue", "no_environment", "allocation_failure",
+         "async_ack_only", "async_ack_first", "async_cfm_first", "async_cancel", "cps_waiter"]
+MUTANTS = {"queue_reread": "immediate_ack", "late_result": "accepted_result",
            "caller_reread": "immediate_ack", "rejection_leak": "rejected_crashed"}
 
 

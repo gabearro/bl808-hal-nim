@@ -1,10 +1,9 @@
-## Shared link probe for the native and historical vendor builds.
+## Link and runtime memory probe for the native CPS Wi-Fi build.
 ## Enable WifiFootprintRuntime to measure heap and stack on the target.
 
 import bl808/[startup, core, wifi]
-import bl808/kernel/alloc
-when defined(bl808WifiNimFw):
-  import bl808/kernel/lwipcore
+import bl808/kernel/cps
+import bl808/kernel/lwipcore
 
 when defined(WifiFootprintRuntime):
   import std/volatile
@@ -60,24 +59,7 @@ when defined(WifiFootprintRuntime):
       stackPeak: uint32(top - address))
     wifiFootprintRuntime.sampleCount = phase.ord.uint32 + 1
 
-  when defined(bl808WifiNimFw):
-    template poll() = bl808_wifi_backend_poll(8)
-    template scanDone(): bool = bl808_wifi_backend_scan_done_count() != 0
-    template scanCount(): uint32 = bl808_wifi_backend_scan_count()
-    template connectDone(): bool = bl808_wifi_backend_connect_done() != 0
-    template connected(): bool = bl808_wifi_backend_connected() != 0
-    template connectStatus(): int32 = bl808_wifi_backend_last_status().int32
-    template connectReason(): int32 = bl808_wifi_backend_last_reason().int32
-  else:
-    template poll() = bl808_wifi_vendor_poll(8)
-    template scanDone(): bool = bl808_wifi_vendor_scan_done_count() != 0
-    template scanCount(): uint32 = bl808_wifi_vendor_scan_count()
-    template connectDone(): bool = bl808_wifi_vendor_connect_done() != 0
-    template connected(): bool = bl808_wifi_vendor_connected() != 0
-    template connectStatus(): int32 = bl808_wifi_vendor_last_status().int32
-    template connectReason(): int32 = bl808_wifi_vendor_last_reason().int32
-
-  proc runMemoryProbe() =
+  proc runMemoryProbe(): CpsVoidFuture {.cps.} =
     enableAllPeriphClocks()
     enablePeriphClock(periphUart0)
     setMcuXclkSource(mcuXclkXtal)
@@ -87,56 +69,44 @@ when defined(WifiFootprintRuntime):
       stopBits: stop1, parity: parityNone), 40_000_000)
 
     sample(boot, true)
-    let initialized = wifiInit() == wifiOk
-    sample(initialize, initialized)
-    if not initialized:
-      return
+    let initStatus = await wifiInitAsync()
+    sample(initialize, initStatus == wifiOk)
+    if initStatus == wifiOk:
+      let results = await wifiScanAsync()
+      wifiFootprintRuntime.scanResults = results
+      sample(scan, results > 0)
 
-    var iface = wifi_mgmr_sta_enable()
-    let scanStarted = iface != nil and wifi_mgmr_scan(addr iface, nil) == 0
-    if scanStarted:
-      for _ in 0 ..< 30_000:
-        poll()
-        if scanDone(): break
-        delayUs(1000)
-    wifiFootprintRuntime.scanResults = scanCount()
-    sample(scan, scanStarted and scanDone() and scanCount() > 0)
-
-    let connectStarted = iface != nil and wifi_mgmr_sta_connect(addr iface,
-      WifiFootprintSsid.cstring, WifiFootprintPassword.cstring, nil, nil, 0, 0) == 0
-    if connectStarted:
-      for _ in 0 ..< 30_000:
-        poll()
-        when defined(bl808WifiNimFw):
-          wifi_nimfw_service_tx(8)
-        if connectDone(): break
-        delayUs(1000)
-    wifiFootprintRuntime.connectStatus = connectStatus()
-    wifiFootprintRuntime.connectReason = connectReason()
-    sample(connect, connectStarted and connected())
-    sample(disconnect, wifiDisconnect() == wifiOk)
-    sample(apStart, wifiStartAp("bl808-memory-probe", "memory-measurement", 1) == wifiOk)
-    sample(apStop, wifiStopAp() == wifiOk)
+      let connectResult = await wifiConnectAsync(WifiFootprintSsid, WifiFootprintPassword)
+      wifiFootprintRuntime.connectStatus = bl808_wifi_backend_last_status().int32
+      wifiFootprintRuntime.connectReason = bl808_wifi_backend_last_reason().int32
+      sample(connect, connectResult == wifiOk)
+      let disconnectResult = await wifiDisconnectAsync()
+      sample(disconnect, disconnectResult == wifiOk)
+      let startResult = await wifiStartApAsync("bl808-memory-probe", "memory-measurement", 1)
+      sample(apStart, startResult == wifiOk)
+      let stopResult = await wifiStopApAsync()
+      sample(apStop, stopResult == wifiOk)
+    volatileStore(addr wifiFootprintRuntime.magic, CompleteMagic)
+else:
+  proc linkWifiApis(): CpsVoidFuture {.cps.} =
+    let status = await wifiInitAsync()
+    if status == wifiOk:
+      discard await wifiScanAsync()
+      discard await wifiConnectAsync("footprint-sta", "measurement-only", 6)
+      discard wifiGetNetif()
+      discard await wifiDisconnectAsync()
+      discard await wifiStartApAsync("footprint-ap", "measurement-only", 6)
+      discard await wifiStopApAsync()
 
 proc main() {.exportc, cdecl.} =
   when defined(WifiFootprintRuntime):
     paintStack()
   systemInit()
   heapInit()
-  when defined(bl808WifiNimFw):
-    lwipInit()
+  schedulerInit()
+  lwipInit()
   when defined(WifiFootprintRuntime):
-    runMemoryProbe()
-    volatileStore(addr wifiFootprintRuntime.magic, CompleteMagic)
+    discard runMemoryProbe()
   else:
-    if wifiInit() == wifiOk:
-      var iface = wifi_mgmr_sta_enable()
-      discard wifi_mgmr_scan(addr iface, nil)
-      discard wifi_mgmr_sta_connect(addr iface, "footprint-sta", "measurement-only",
-                                     nil, nil, 0, 6)
-      discard wifi_mgmr_sta_netif_get()
-      discard wifi_mgmr_sta_disconnect()
-      discard wifi_mgmr_ap_start(addr iface, "footprint-ap", 0, "measurement-only", 6)
-      discard wifi_mgmr_ap_stop(addr iface)
-  while true:
-    {.emit: """asm volatile("wfi");""".}
+    discard linkWifiApis()
+  runScheduler()

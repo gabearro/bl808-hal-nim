@@ -14,7 +14,7 @@ def setup_source(names: tuple[str, ...]) -> str:
     rf = RF.read_text()
     code = txcal_source(())
     for name in (
-        "RfTxcalSingenAmplitudeMask", "RfTxcalInitialAmp", "RfTxcalInitialAdcMax",
+        "RfTxcalInitialAmp", "RfTxcalInitialAdcMax",
         "RfTxcalInitialAdcMin", "RfMeasureRoscalMode", "RfTxcalMixerCsMask",
         "RfTxcalMixerCsCount", "RfTxcalOsdacTraceEntries", "RfCalibRccalReplayWordIndex",
         "RfPriTxcalRf70InitialSearchSeedNibble",
@@ -353,10 +353,16 @@ var
 const Results = [20'i32, 21, 22, 23, 1000, -32, 1100, -25]
 proc saveRfPriCalState(): uint32 = 0
 proc restoreRfPriCalState(saved: uint32) = discard
-proc prepareRfPriTxcal() = phases.add(1)
-proc prepareRfPriBzTxcal() = phases.add(6)
+proc prepareRfPriTxcal(): bool =
+  phases.add(1)
+  true
+proc prepareRfPriBzTxcal(): bool =
+  phases.add(6)
+  true
 proc rfPriPopulateWb03TxcalRf70ReplayFields() = phases.add(2)
-proc rfPriPopulateTxcalRf70ReplayFields() = phases.add(2)
+proc rfPriPopulateTxcalRf70ReplayFields(): bool =
+  phases.add(2)
+  true
 proc publishRfTxcalActiveRecord() = discard
 proc rfPriApplyTxcalLowBandRf70ReplayNibble() = phases.add(3)
 proc prepareRfTxcalSearchStage() = phases.add(4)

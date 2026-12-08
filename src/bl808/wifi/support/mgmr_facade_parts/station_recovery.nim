@@ -56,11 +56,10 @@ proc captureStationControl(): StationControlIdentity =
   result.captured = true
   if stationBindingStatus(result) < 0: result.captured = false
 
-proc wifi_mgmr_recover_terminal_connect_failure(forJoin = false): cint =
+proc recoverStation(forJoin: bool): CpsFuture[cint] {.cps.} =
   ## Called while station-control admission is held. Abort completion, rather
   ## than a global MAC reset, establishes when this interface can be reused.
   nimfwDbgStaRecoveryStage = 1
-  defer: nimfwDbgStaRecoveryResult = result.int32
   discard wifiCmdMgrRecoverIfCrashed(cast[pointer](addr wifi_hw))
   if not wifiCmdMgrReady(cast[pointer](addr wifi_hw)): return -32
   let identity = captureStationControl()
@@ -77,16 +76,16 @@ proc wifi_mgmr_recover_terminal_connect_failure(forJoin = false): cint =
 
   nimfwDbgStaRecoveryStage = 2
   disconnectDone = 0
+  var status: cint
   if sm_state == 0 and initialStatus != 0:
-    result = bl_main_disconnect()
+    status = bl_main_disconnect()
   else:
-    var status = 0xFF'u8
-    result = bl_main_connect_abort(addr status)
-  if result != 0: return
+    status = await bl_main_request_connect_abort()
+  if status != 0: return status
 
   nimfwDbgStaRecoveryStage = 3
   for attempt in 0 ..< WifiStaRecoveryPollLimit:
-    vendorPollFor(1)
+    await sleepUs(100)
     let bindingStatus = stationBindingStatus(identity)
     if bindingStatus < 0 or not wifiCmdMgrReady(cast[pointer](addr wifi_hw)): return -32
     if sm_state == 0 and bindingStatus == 0 and connectDone != 0 and
@@ -96,3 +95,8 @@ proc wifi_mgmr_recover_terminal_connect_failure(forJoin = false): cint =
       nimfwDbgStaRecoveryStage = 5
       return 0
   return -110
+
+proc wifi_mgmr_recover_terminal_connect_failure(forJoin = false): CpsFuture[cint] {.cps.} =
+  let status = await recoverStation(forJoin)
+  nimfwDbgStaRecoveryResult = status
+  return status

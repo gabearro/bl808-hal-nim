@@ -1416,7 +1416,7 @@ proc txl_cntrl_push_int*(param: pointer, ac: uint8): uint8 {.exportc, cdecl.} =
       inc nimFwDbgTxIntReady
     # TX allowed: check AP PS state
     # Step 2: apm_tx_int_ps_check (blob 0x50)
-    let psOk =
+    var psOk =
       when defined(bl808WifiStationOnly): true
       else: apm_tx_int_ps_check(param)
     ensureInternalPreparation()
@@ -1436,6 +1436,29 @@ proc txl_cntrl_push_int*(param: pointer, ac: uint8): uint8 {.exportc, cdecl.} =
                               txReady.uint32 or (psOk.uint32 shl 8),
                               cast[uint32](cast[uint](curCtxt) xor cast[uint](pendCtxt)))
         ensureInternalPreparation()
+    const checkAuthTune = WifiAuthForceFreq == 0 and not defined(bl808WifiSkipAuthStaTxPrepare)
+    if psOk and linkPtrTrace != nil and vifTx.vifType == VIF_TYPE_STA and
+        (fcTrace in [0x00'u8, 0x20'u8] or (checkAuthTune and fcTrace == 0xB0'u8)) and
+        chan_is_on_operational_channel(vifEntryTx) and
+        (nimFwBleWifiRoleWindowEnabled != 0 or
+          (defined(bl808WifiNativeWlanCalibration) and
+           not phyChannelTuneMatches(addr chanCtxtAt(vifTx.chanCtxt).channel))):
+      # Deferred frames also reach this admission gate. RX draining can
+      # call back, so revalidate the lease after RF preparation.
+      irqHeld = false
+      irqRestore(saved)
+      let prepared = wifiTryPrepareStaTxChannel()
+      discard irqSave()
+      irqHeld = true
+      ensureInternalPreparation()
+      if not prepared:
+        # Let the station's bounded management retry handle a failed reclaim.
+        txl_frame_release(param, false)
+        return 0
+      let stillReady = txl_cntrl_tx_check(vifEntryTx)
+      ensureInternalPreparation()
+      psOk = stillReady and chan_is_on_operational_channel(vifEntryTx) and
+        phyChannelTuneMatches(addr chanCtxtAt(vifTx.chanCtxt).channel)
     if psOk:
       # Success path: set rcStats flag, DMA transfer, push to queue
       let rcStats = hostTxHwDescAt(rcStatsPtr)
@@ -2543,6 +2566,9 @@ proc txl_payload_handle_backup*(param: pointer) {.exportc, cdecl.} =
               else:
                 discard
               machwTxTrigger(trigBits)
+              when defined(bl808WifiDiagSaeTx):
+                if fcTrace == 0xB0'u8:
+                  recordSaeTx(saeTxDmaStart, actual, ac, machwTxHeadValue(ac), trigBits)
               when defined(bl808m0) and defined(bl808WifiSplitTxSlots) and defined(radioProfiler):
                 if hasPayload != nil:
                   hostIpc.ipcHostTxRecordDoorbell(ipcHostTxWrapperFromDesc(actual))
@@ -2600,6 +2626,9 @@ proc txl_payload_handle_backup*(param: pointer) {.exportc, cdecl.} =
             of 1: triggerVal = 4
             else: triggerVal = 2    # AC0
             machwTxTrigger(triggerVal)
+            when defined(bl808WifiDiagSaeTx):
+              if fcTrace == 0xB0'u8:
+                recordSaeTx(saeTxDmaAppend, actual, ac, machwTxHeadValue(ac), triggerVal)
             when defined(bl808m0) and defined(bl808WifiSplitTxSlots) and defined(radioProfiler):
               if hasPayload != nil:
                 hostIpc.ipcHostTxRecordDoorbell(ipcHostTxWrapperFromDesc(actual))
@@ -2813,6 +2842,10 @@ proc txl_transmit_trigger*() {.exportc, cdecl.} =
     if thdStatus >= 0:
       inc nimFwDbgTxTrigNotReady
       return  # THD not ready (bit 31 clear) -- .L126
+
+    when defined(bl808WifiDiagSaeTx):
+      if fcTrace == 0xB0'u8:
+        recordSaeTx(saeTxMacDone, desc, ac, machwTxHeadValue(ac), statusWord)
 
     when defined(bl808m0) and defined(bl808WifiSplitTxSlots):
       if hostMarker != nil:
@@ -3994,16 +4027,11 @@ proc wifi_nimfw_service_sta_postponed*(limit: uint32): uint32 {.exportc, cdecl.}
 proc rfc_channel_ops*(channel: uint32): uint32 {.exportc, cdecl.}
 
 proc wifi_nimfw_apply_sta_tx_channel(channel: ptr ChanCtxtDefView) {.inline.} =
-  ## Keep the ad-hoc STA retune path aligned with chan_pre_switch_channel:
-  ## pending RX descriptors must be drained before the PHY moves, otherwise
-  ## the auth response can be missed after a successful auth TX ACK.
-  rxl_timer_int_handler()
-  rxl_cntrl_evt()
   phySetChannel(channel)
   tpc_update_tx_power(channel.txPower)
   regWrite(MACHW_BASE + 0x0DC'u, 0x1F0'u32)
 
-proc wifi_nimfw_prepare_sta_tx_channel*() {.exportc, cdecl.} =
+proc wifiTryPrepareStaTxChannel(): bool =
   ## Restore the WiFi RF channel before STA TX when another radio user, such as
   ## BLE, may have borrowed the shared RF programming path.
   ## rf_init() calls the cold modem init path only on the first process call and
@@ -4012,6 +4040,10 @@ proc wifi_nimfw_prepare_sta_tx_channel*() {.exportc, cdecl.} =
   var channel: ChanCtxtDefView
   var source = 0'u32
   var sourceVif = high(uint32)
+  var radioContext, staContext: pointer
+  var switchSerial, resetEpoch, vifEpoch, bindingEpoch, staFreqPair: uint32
+  var joinOp: Op
+  var metadataFromContext = false
   template usable(c: ChanCtxtDefView): bool =
     c.primFreq != 0 and c.centerFreq1 != 0
   template samePair(a, b: ChanCtxtDefView): bool =
@@ -4030,12 +4062,15 @@ proc wifi_nimfw_prepare_sta_tx_channel*() {.exportc, cdecl.} =
   block:
     let saved = irqSave()
     defer: irqRestore(saved)
+    radioContext = chanEnvView().currentCtxt
+    switchSerial = chanSwitchSerial()
+    resetEpoch = txResetEpoch
+    joinOp = smOwn.op
     let sm = smEnvView()
     let connInfo = sm.connectInfo
     let cached = ChanCtxtDefView(primFreq: sm.primaryFreq, centerFreq1: sm.centerFreq)
     let forced = WifiAuthForceFreq != 0 and cached.primFreq == uint16(WifiAuthForceFreq) and
       cached.centerFreq1 == cached.primFreq
-    var metadataFromContext = false
     if connInfo != nil and not forced:
       # The SM frequency cache belongs to the previous completion. A joining
       # VIF can own a channel before becoming active, but cannot borrow an
@@ -4098,30 +4133,73 @@ proc wifi_nimfw_prepare_sta_tx_channel*() {.exportc, cdecl.} =
           break
     if not metadataFromContext and channel.primFreq in 5005'u16 .. 5825'u16:
       channel.band = 1
+    if sourceVif != high(uint32):
+      let vifIdx = uint8(sourceVif and 0xFF)
+      let vif = vifChannelForIdx(vifIdx)
+      staContext = vif.chanCtxt
+      staFreqPair = vif.channelFreqPair
+      vifEpoch = rxVifEpochs[vifIdx]
+      bindingEpoch = chanCtxtLinkEpochs[vifIdx]
 
   nimFwDbgStaTxChannelSource = source
   nimFwDbgStaTxChannelReq0 = channel.primFreq.uint32 or (channel.centerFreq1.uint32 shl 16)
   nimFwDbgStaTxChannelReq1 = channel.centerFreq2.uint32 or
     (channel.band.uint32 shl 16) or (channel.chanType.uint32 shl 24) or (channel.txPower.uint32 shl 28)
   nimFwDbgStaTxChannelVif = sourceVif
-  if usable(channel):
-    let reclaimNeeded =
-      nimFwBleWifiRoleWindowEnabled != 0'u32 and
-      nim_ble_coex_wifi_rf_reclaim_needed() != 0'u32
-    # Other channel users update the PHY state between STA transmissions.
-    let channelChanged = not phyChannelMatches(addr channel)
-    if reclaimNeeded or channelChanged:
-      inc nimFwDbgStaTxRfRestore
-      if reclaimNeeded:
-        var phyCfg: array[9, uint32]
-        let env = phyEnvViewPtr()
-        for index in 0 ..< phyCfg.len:
-          phyCfg[index] = volatileLoad(addr env.initCfgWords[index])
-        wifi_hosal_rf_turn_on()
-        inc nimFwDbgStaTxRfFullRestore
-        wifiRfCoreInitMode(40000000'u32, wifiBleCoex)
-        phy_init(addr phyCfg[0])
-      wifi_nimfw_apply_sta_tx_channel(addr channel)
+  if not usable(channel):
+    return false
+  let reclaimNeeded =
+    nimFwBleWifiRoleWindowEnabled != 0'u32 and
+    (nim_ble_coex_wifi_rf_reclaim_needed() != 0'u32 or not wifiRfCoreReady())
+  # Other channel users update the PHY state between STA transmissions.
+  if reclaimNeeded or not phyChannelMatches(addr channel):
+    inc nimFwDbgStaTxRfRestore
+    if reclaimNeeded:
+      var phyCfg: array[9, uint32]
+      let env = phyEnvViewPtr()
+      for index in 0 ..< phyCfg.len:
+        phyCfg[index] = volatileLoad(addr env.initCfgWords[index])
+      wifi_hosal_rf_turn_on()
+      inc nimFwDbgStaTxRfFullRestore
+      when defined(bl808WifiNativeWlanCalibration):
+        # Reclaim restores the WLAN profile selected at startup. PTA owns
+        # coexistence grants independently of the RF calibration format.
+        wifiRfCoreInit(40_000_000'u32)
+      else:
+        wifiRfCoreInitMode(40_000_000'u32, wifiBleCoex)
+      # The BLE query consumes its request. Core readiness keeps the next
+      # attempt responsible for reclaim even if BLE issues no new request.
+      if not wifiRfCoreReady():
+        return false
+      phy_init(addr phyCfg[0])
+    # Deliver frames received on the old tune before moving the PHY. RX
+    # callbacks can advance the join or let another context take the radio.
+    rxl_timer_int_handler()
+    rxl_cntrl_evt()
+    block:
+      let saved = irqSave()
+      defer: irqRestore(saved)
+      if txResetEpoch != resetEpoch or smOwn.op != joinOp or
+          chanSwitchSerial() != switchSerial or chanEnvView().currentCtxt != radioContext:
+        return false
+      if source == 1 and (smEnvView().primaryFreq != channel.primFreq or
+                        smEnvView().centerFreq != channel.centerFreq1):
+        return false
+      if sourceVif != high(uint32):
+        let vifIdx = uint8(sourceVif and 0xFF)
+        let vif = vifChannelForIdx(vifIdx)
+        if rxVifEpochs[vifIdx] != vifEpoch or chanCtxtLinkEpochs[vifIdx] != bindingEpoch or
+            vif.chanCtxt != staContext:
+          return false
+        if metadataFromContext and cast[ptr ChanCtxtView](staContext).channel != channel:
+          return false
+        if source == 3 and vif.channelFreqPair != staFreqPair:
+          return false
+    wifi_nimfw_apply_sta_tx_channel(addr channel)
+  true
+
+proc wifi_nimfw_prepare_sta_tx_channel*() {.exportc, cdecl.} =
+  discard wifiTryPrepareStaTxChannel()
 
 proc wifi_nimfw_coex_force_wifi_role*(): uint32 {.exportc, cdecl.} =
   ## Grant the shared RF/PTA fabric to WiFi for one active STA TX window.
@@ -4276,8 +4354,13 @@ proc wifi_nimfw_send_sta_null_frame*(): uint8 {.exportc, cdecl.} =
           return 2'u8
       ensureKeepaliveOwner(2'u8)
       if nimFwStaTxChannelPrepareEnabled != 0'u32:
-        wifi_nimfw_prepare_sta_tx_channel()
-      ensureKeepaliveOwner(2'u8)
+        let prepared = wifiTryPrepareStaTxChannel()
+        ensureKeepaliveOwner(2'u8)
+        if not prepared:
+          nimFwKeepaliveInFlight = 0
+          if nimFwBleWifiRoleWindowActive != 0:
+            wifi_nimfw_coex_force_ble_role()
+          return 2'u8
       let keepaliveStatus =
         if nimFwBleWifiRoleWindowEnabled != 0'u32 or
             nimFwKeepaliveQosNullEnabled != 0'u32:

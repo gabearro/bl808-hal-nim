@@ -1,57 +1,75 @@
 const Bl808RfCalMixerWordIndex = 3
+const Bl808TxcalMixerFallback = 1'u32 shl 8
+var nimFwTxcalFallbackMask* {.exportc: "nimfw_txcal_fallback_mask".}: uint32
 
 proc writeBl808TxcalAmplitude(amplitude: uint32) =
   # rf_pri_singen_pwrmx_dc+0x46..0xa8. Restart DFE after the generator edge.
   let rf = rfRegs()
-  updateReg32(addr rf.calSingenAmpLo214, 0xFFFFF800'u32, amplitude)
-  updateReg32(addr rf.calSingenAmpHi218, 0xFFFFF800'u32, amplitude)
+  updateReg32(addr rf.calSingenAmpLo214, not RfTxcalSingenAmplitudeMask, amplitude)
+  updateReg32(addr rf.calSingenAmpHi218, not RfTxcalSingenAmplitudeMask, amplitude)
   updateReg32(addr rf.calSingenCtrl20c, not 0x80000000'u32, 0'u32)
   updateReg32(addr rf.calSingenCtrl20c, not 0'u32, 0x80000000'u32)
   startRfPriTxDfeForCal()
 
-proc tuneBl808TxcalAmplitude(initialAmp: uint32; adcMeanMax, adcMeanMin: int32) =
+proc tuneBl808TxcalAmplitude(initialAmp: uint32; adcMeanMax, adcMeanMin: int32): bool {.discardable.} =
+  # Start with the nominal amplitude, then search the full nonzero DAC range.
+  # The first sample and at most 11 bisection samples cover the field.
   var amplitude = initialAmp
-  var step = initialAmp shr 1
+  var lowest = 1'u32
+  var highest = RfTxcalSingenAmplitudeMask
   while true:
     writeBl808TxcalAmplitude(amplitude)
     waitBl808RfCalUs(10'u32)
-    let mean = sampleRfTxcalAdcMean().value
-    if (mean >= adcMeanMin and mean <= adcMeanMax) or step == 0:
-      return
+    let sample = sampleRfTxcalAdcMean()
+    if not sample.ok: return false
+    let mean = sample.value
+    if mean >= adcMeanMin and mean <= adcMeanMax: return true
     if mean < adcMeanMin:
-      amplitude += step
+      lowest = amplitude + 1
     else:
-      amplitude -= step
-    step = step shr 1
+      highest = amplitude - 1
+    if lowest > highest: return false
+    amplitude = lowest + (highest - lowest) div 2
 
-proc calibrateBl808TxcalMixer() =
+proc storeBl808TxcalMixer(code: uint32) =
+  if rfCalibDataGlobal != nil:
+    let prior = rfCalibWord(Bl808RfCalMixerWordIndex)
+    rfCalibSetWord(Bl808RfCalMixerWordIndex, (prior and 0xF8FFFFFF'u32) or (code shl 24))
+
+proc calibrateBl808TxcalMixer(): bool {.discardable.} =
   # rf_pri_txcal+0x2da..0x3be. RF6C is a result, not a temporary register.
   let mixer = addr rfRegs().txcalDc6c
   var winner = 5'u32
   var best = -2048'i32
   for candidate in 0'u32 ..< 8'u32:
     updateReg32(mixer, not 7'u32, candidate)
-    let sample = sampleRfTxcalAverage().value
-    if sample > best:
-      best = sample
+    let sample = sampleRfTxcalAverage()
+    if not sample.ok: return false
+    if sample.value > best:
+      best = sample.value
       winner = candidate
-  if rfCalibDataGlobal != nil:
-    let prior = rfCalibWord(Bl808RfCalMixerWordIndex)
-    rfCalibSetWord(Bl808RfCalMixerWordIndex, (prior and 0xF8FFFFFF'u32) or (winner shl 24))
+  storeBl808TxcalMixer(winner)
   updateReg32(mixer, not 7'u32, winner)
+  true
 
-proc beginBl808Txcal(): Bl808RfCalibrationSnapshot =
+proc beginBl808Txcal(saved: var Bl808RfCalibrationSnapshot; preserveRows = false): bool =
   # rf_pri_txcal+0x20..0x3be, through channel 9 and mixer calibration.
   let rf = rfRegs()
+  # The live mixer can have been changed by the previous radio owner.
+  let mixer = if preserveRows: (rfCalibWord(Bl808RfCalMixerWordIndex) shr 24) and 7'u32
+              else: volatileLoad(addr rf.txcalDc6c) and 7'u32
   updateReg32(addr rf.calMode14, not RfTxcalModeMask, RfTxcalStartMode)
-  result = saveBl808CalibrationState()
+  saved = saveBl808CalibrationState()
   programRfPriModeRegisters(0xCEFFF8FF'u32, 0xCEFF7800'u32)
   waitBl808RfCalUs(0'u32)
   startRfPriTxDfeForCal()
   updateReg32(addr rf.rxMode220, not 0x60'u32, 0'u32)
   updateReg32(addr rf.rxMode220, not 0'u32, 0x21'u32)
   updateReg32(addr rf.rxMode220, not 0'u32, 0x40'u32)
-  rfPriConfigChannelForCal(9)
+  if not rfPriConfigChannelForCal(9):
+    restoreBl808CalibrationState(saved)
+    updateReg32(addr rf.calMode14, not RfTxcalModeMask, 0'u32)
+    return false
   applyRfRegisterProgram([
     rfRmwStep(calCtrl1c, not 0'u32, 0x00003000'u32),
     rfRmwStep(rccalReplay84, not 0'u32, 0x80000000'u32),
@@ -63,8 +81,11 @@ proc beginBl808Txcal(): Bl808RfCalibrationSnapshot =
     rfRmwStep(txcalGain64, 0x0FC3FFFF'u32, 0x50000000'u32),
     rfRmwStep(txcalBias58, 0xFFF8FFFF'u32, 0x00040000'u32),
     rfRmwStep(rccalTone48, 0xCE08FFFF'u32, 0x00870000'u32)])
-  tuneBl808TxcalAmplitude(128'u32, 128'i32, 64'i32)
-  calibrateBl808TxcalMixer()
+  if not tuneBl808TxcalAmplitude(128'u32, 128'i32, 64'i32) or
+      not calibrateBl808TxcalMixer():
+    updateReg32(addr rf.txcalDc6c, not 7'u32, mixer)
+    nimFwTxcalFallbackMask = nimFwTxcalFallbackMask or Bl808TxcalMixerFallback
+  true
 
 type Bl808TxcalParam = enum
   bl808TxcalIqI, bl808TxcalIqQ, bl808TxcalOffsetI, bl808TxcalOffsetQ
@@ -90,7 +111,8 @@ proc sampleBl808TxcalSearch(parameter: uint32; value: int32;
 proc searchBl808TxcalParam(param: Bl808TxcalParam; center, delta: int32): int32 =
   # Demo rf_pri_txcal_search_core+0x56..0x66 and the caller's a3 values.
   let frequency = if param <= bl808TxcalIqQ: 0x3D'u32 else: 0x7A'u32
-  searchTxcalParam(sampleBl808TxcalSearch, param.uint32, center, delta, frequency).value
+  let sample = searchTxcalParam(sampleBl808TxcalSearch, param.uint32, center, delta, frequency)
+  if sample.power == high(uint32): low(int32) else: sample.value
 
 const Bl808TxcalRecordCount = 8
 
@@ -109,7 +131,7 @@ proc prepareBl808TxcalRows() =
     rfRmwStep(rccalTone48, 0xCE0FFFFF'u32, 0x00770000'u32),
     rfRmwStep(calPathConfig8c, 0xFFFFFFCF'u32, 0x00000010'u32)])
 
-proc prepareBl808TxcalRow(slot: Bl808TxcalSlot; mixerGain, toneGain: int16) =
+proc prepareBl808TxcalRow(slot: Bl808TxcalSlot; mixerGain, toneGain: int16): bool {.discardable.} =
   # rf_pri_txcal+0x486..0x50c. Only the tone route (txcal_para[][4])
   # varies across the eight rows; the two gains come from the selected row.
   let rf = rfRegs()
@@ -122,17 +144,20 @@ proc prepareBl808TxcalRow(slot: Bl808TxcalSlot; mixerGain, toneGain: int16) =
   waitBl808RfCalUs(10'u32)
   tuneBl808TxcalAmplitude(192'u32, 256'i32, 128'i32)
 
-proc searchBl808TxcalRow(): Bl808TxcalResult =
+proc searchBl808TxcalRow(valid: var bool): Bl808TxcalResult =
   # rf_pri_txcal+0x514..0x700: prime, then program each winner before the
   # next search. The final sample from a search is not necessarily its winner.
-  discard sampleRfTxcalAverage()
+  valid = false
+  if not sampleRfTxcalAverage().ok: return
   for param in Bl808TxcalParam:
     result[param] = TxcalRowCenters[param.int]
   for (parameter, delta) in TxcalRowPasses:
     let param = Bl808TxcalParam(parameter)
     let winner = searchBl808TxcalParam(param, result[param], delta.int32)
+    if winner == low(int32): return
     writeBl808TxcalParam(param, winner)
     result[param] = winner
+  valid = true
 
 proc bl808TxcalRecord(slot: Bl808TxcalSlot): ptr UncheckedArray[uint32] {.inline.} =
   let words = cast[ptr UncheckedArray[uint32]](rfCalibDataGlobal)
@@ -197,14 +222,51 @@ proc finishBl808Txcal(saved: Bl808RfCalibrationSnapshot) =
   updateReg32(addr rf.calMode14, not 0'u32, RfTxcalDoneMode)
   publishBl808TxcalActiveRecord()
 
-proc runBl808Txcal() =
+proc runBl808Txcal(preserveRows = false): bool {.discardable.} =
   if rfCalibDataGlobal == nil:
-    return
+    return false
+  nimFwTxcalFallbackMask = 0
   inc nim_wifi_rf_pri_txcal_count
-  let saved = beginBl808Txcal()
+  let rf = rfRegs()
+  let priorMixer = if preserveRows: 0'u32 else: volatileLoad(addr rf.txcalDc6c) and 7'u32
+  var saved {.noinit.}: Bl808RfCalibrationSnapshot
+  if not beginBl808Txcal(saved, preserveRows):
+    return false
   prepareBl808TxcalRows()
   for slot in low(Bl808TxcalSlot) .. high(Bl808TxcalSlot):
     let gain = Bl808TxcalGains[slot.int]
-    prepareBl808TxcalRow(slot, gain.mixer, gain.tone)
-    storeBl808TxcalRecord(slot, searchBl808TxcalRow())
+    var valid = false
+    var measured: Bl808TxcalResult
+    if prepareBl808TxcalRow(slot, gain.mixer, gain.tone):
+      measured = searchBl808TxcalRow(valid)
+    if valid:
+      storeBl808TxcalRecord(slot, measured)
+    else:
+      nimFwTxcalFallbackMask = nimFwTxcalFallbackMask or (1'u32 shl slot.int)
+      # Restore the row's correction before the next gain search. A fresh
+      # bank has no usable row yet, so seed it with the neutral codes.
+      if preserveRows:
+        let words = bl808TxcalRecord(slot)
+        let packed = volatileLoad(addr words[0])
+        measured = [int32(packed and 0x3F'u32),
+                    int32((packed shr 6) and 0x3F'u32),
+                    int32((packed shr 12) and 0x7FF'u32),
+                    int32(volatileLoad(addr words[1]) and 0x3FF'u32)]
+      else:
+        for param in Bl808TxcalParam:
+          measured[param] = TxcalRowCenters[param.int]
+        storeBl808TxcalRecord(slot, measured)
+      for param in Bl808TxcalParam:
+        writeBl808TxcalParam(param, measured[param])
+  const allRows = (1'u32 shl Bl808TxcalRecordCount) - 1'u32
+  if not preserveRows and (nimFwTxcalFallbackMask and allRows) == allRows:
+    # A fresh bank with only neutral codes has no measured correction.
+    restoreBl808CalibrationState(saved)
+    updateReg32(addr rf.txcalDc6c, not 7'u32, priorMixer)
+    updateReg32(addr rf.calMode14, not RfTxcalModeMask, 0'u32)
+    return false
+  if not preserveRows and (nimFwTxcalFallbackMask and Bl808TxcalMixerFallback) != 0:
+    # A completed cold bank must remember the mixer it actually uses.
+    storeBl808TxcalMixer(priorMixer)
   finishBl808Txcal(saved)
+  true

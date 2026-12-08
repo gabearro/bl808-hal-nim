@@ -230,31 +230,31 @@ proc wifiDrainScheduledWork(): bool =
   queued = false
 '''
     code += "var wifiStepActive: bool\n"
-    for name in ("wifiStepEnter", "wifiStepLeave", "wifiWaitForWorkIfIdle", "wifiMainServiceStep"):
+    for name in ("wifiStepEnter", "wifiStepLeave", "wifiFirmwareServiceStep"):
         code += procedure(main, name)
     run_program(tmp_path, mode, code + r'''
 setup()
 oneActive(true, 0)
 env.freeList = CoList(first: addr vifs[1], last: addr vifs[1])
-doAssert not wifiMainServiceStep()
+wifiFirmwareServiceStep()
 doAssert events == SLEEP_EVENTS and napScheduleState == 1
 doAssert steps[0 .. 1] == @["mac-ctrl", "pm-state"]
 doAssert waited == 0 and drained == 1
 
 setup(1)
 queued = true
-doAssert wifiMainServiceStep()
+wifiFirmwareServiceStep()
 doAssert events == WAKE_EVENTS and napScheduleState == 0
 doAssert waited == 0 and drained == 2
 
 setup(1)
 queued = true
 wakeError = 1
-doAssert not wifiMainServiceStep(blockWhenIdle = true)
+wifiFirmwareServiceStep()
 doAssert napScheduleState == BlNapWaking and waited == 0 and drained == 2 and queued
 doAssert events == WAKE_EVENTS
 wakeError = 0
-doAssert wifiMainServiceStep(blockWhenIdle = true)
+wifiFirmwareServiceStep()
 doAssert napScheduleState == 0 and waited == 0 and drained == 3 and not queued
 doAssert events[^1] == (2'u32, 2'u32, true) and events.len == 3
 '''.replace("SLEEP_EVENTS", SLEEP_EVENTS).replace("WAKE_EVENTS", WAKE_EVENTS))
@@ -299,8 +299,8 @@ proc bl_sleep_schedule() = steps.add("sleep")
 proc wifiMainHasPendingWork(): bool = false
 proc wifiDrainScheduledWork(): bool = false
 proc ipc_emb_wait() = doAssert false
-proc vendorDrainScheduledWork() = steps.add("drain")
-proc mgmrPmProcessOne(): bool = false
+proc vendorScheduledWorkStep() = steps.add("drain")
+proc wifi_pm_wake_pending(): bool = napScheduleState == BlNapWaking
 proc wifiHwRaw(): pointer = nil
 proc loadPtr(base: pointer; offset: int): pointer = nil
 proc bl_main_event_handle(event: int; arg: pointer) = doAssert false
@@ -310,58 +310,26 @@ proc aosPollDelayedActions() = discard
 '''
     code += "var wifiStepActive: bool\n"
     for name in ("wifiUpdateMacPlCtrl", "wifiStepEnter", "wifiStepLeave", "wifi_nimfw_step_active",
-                 "wifiWaitForWorkIfIdle", "wifiMainServiceStep",
-                 "wifiMainServiceNonblocking", "wifi_main_poll_once"):
+                 "wifiFirmwareServiceStep"):
         code += procedure(main, name)
     if "proc bl808WifiBackendDriveRfStatus(" in backend:
         code += procedure(backend, "bl808WifiBackendDriveRfStatus").split("\ntemplate ", 1)[0] + "\n"
-    code += procedure(poll, "vendorPollOnce")
+    code += procedure(poll, "wifiBackendServiceStep")
     run_program(tmp_path, mode, code + r'''
 for ts in [0x7FFFF'u32, 0x80000, 0xFFFFF, 0x100000]:
   for previous in [0xA5051234'u32, 0xA5051235'u32]:
     timestamp = ts
     control = previous
     steps.setLen(0)
-    vendorPollOnce()
+    wifiBackendServiceStep()
     doAssert steps == @["emb", "irq", "timestamp", "read", "write", "sleep", "drain"]
     doAssert control == ((previous and not 1'u32) or ((ts shr 19) and 1))
+napScheduleState = BlNapWaking
+steps.setLen(0)
+wifiBackendServiceStep()
+doAssert "drain" notin steps
 fwStarted = false
 steps.setLen(0)
-vendorPollOnce()
+wifiBackendServiceStep()
 doAssert steps.len == 0
-''')
-
-
-@pytest.mark.parametrize("mode", ["checked", "firmware"])
-def test_backend_drain_yields_on_failed_wake(tmp_path: Path, mode: str) -> None:
-    drain = FW.parent / "support/backend_runtime_parts/scheduled_work.nim"
-    run_program(tmp_path, mode, r'''
-var
-  ipcPollIrqCount, polls: int
-  pendingWake, hostPollEnabled: bool
-  wakeAfterPoll = true
-  wifiSchedulerWorkHook: proc() {.cdecl.}
-proc wifi_pm_wake_pending(): bool = pendingWake
-proc bl808WifiBackendHostIpcStatus(): uint32 = 0
-proc ke_evt_field_get(): uint32 = 1
-proc bl_irq_handler() = doAssert false
-proc wifi_main_poll_once() =
-  inc polls
-  if wakeAfterPoll: pendingWake = true
-proc noOpWorkHook() {.cdecl.} = discard
-proc wifiHwRaw(): pointer = nil
-proc loadPtr(p: pointer; offset: int): pointer = nil
-proc bl_main_event_handle(event: int; arg: pointer) = doAssert false
-''' + drain.read_text() + r'''
-vendorDrainScheduledWork()
-doAssert polls == 1 and pendingWake
-vendorDrainScheduledWork()
-doAssert polls == 1
-pendingWake = false
-polls = 0
-wakeAfterPoll = false
-wifiSchedulerWorkHook = noOpWorkHook
-wifi_main_poll_once()  # vendorPollOnce's first firmware step
-vendorDrainScheduledWork()
-doAssert polls == 1  # The host handoff does not dispatch a second step.
 ''')

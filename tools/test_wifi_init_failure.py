@@ -5,8 +5,8 @@ import re
 
 import pytest
 
-from test_wifi_disconnect_tx import FW, procedure
-from test_wifi_main_startup import backend_source, source as main_source
+from test_wifi_disconnect_tx import FW, ROOT, procedure
+from test_wifi_main_startup import backend_source
 from test_wifi_message_allocation import run_program
 from test_wifi_mm_reset import source as reset_source
 from test_wifi_rf_power_replay import register_program_source
@@ -159,19 +159,6 @@ for enabled in [false, true]:
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
-def test_firmware_entry_does_not_start_after_init_failure(tmp_path: Path, mode: str) -> None:
-    run_program(tmp_path, mode, main_source() + r'''
-for enabled in [false, true]:
-  setup(enabled, true, 0xA5A50121'u32)
-  blReady = false
-  wifi_main(nil)
-  doAssert serviceCalls == 0 and interrupts == enabled
-  doAssert "pm" notin steps and "timing" notin steps
-  doAssert messages[^1] == (301.cint, "MAC initialization failed\r\n")
-''')
-
-
-@pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 def test_backend_firmware_start_returns_failure_and_retries(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, backend_source() + r'''
 for enabled in [false, true]:
@@ -186,32 +173,6 @@ for enabled in [false, true]:
   let before = steps
   doAssert bl808WifiBackendFwStart()
   doAssert steps == before
-''')
-
-
-@pytest.mark.parametrize("mode", ["checked", "release", "asan"])
-def test_firmware_entry_stops_after_rf_failure(tmp_path: Path, mode: str) -> None:
-    run_program(tmp_path, mode, main_source() + r'''
-for enabled in [false, true]:
-  setup(enabled, true, 0xA5A50121'u32)
-  rfReady = false
-  wifi_main(nil)
-  doAssert serviceCalls == 0 and interrupts == enabled
-  doAssert "mpif" notin steps and "intc-init" notin steps and "bl" notin steps
-  doAssert messages[^1] == (286.cint, "RF initialization failed\r\n")
-''')
-
-
-@pytest.mark.parametrize("mode", ["checked", "release", "asan"])
-def test_firmware_entry_stops_after_ipc_failure(tmp_path: Path, mode: str) -> None:
-    run_program(tmp_path, mode, main_source() + r'''
-for enabled in [false, true]:
-  setup(enabled, true, 0xA5A50121'u32)
-  ipcReady = false
-  wifi_main(nil)
-  doAssert serviceCalls == 0 and interrupts == enabled
-  doAssert "bl" notin steps and "pm" notin steps and "timing" notin steps
-  doAssert messages[^1] == (297.cint, "IPC initialization failed\r\n")
 ''')
 
 
@@ -248,19 +209,6 @@ for enabled in [false, true]:
   let before = steps
   doAssert bl808WifiBackendFwStart()
   doAssert steps == before
-''')
-
-
-@pytest.mark.parametrize("mode", ["checked", "release", "asan"])
-def test_firmware_entry_stops_when_rf_power_on_fails(tmp_path: Path, mode: str) -> None:
-    run_program(tmp_path, mode, main_source() + r'''
-for enabled in [false, true]:
-  setup(enabled, true, 0xA5A50121'u32)
-  rfOnStatus = -1
-  wifi_main(nil)
-  doAssert serviceCalls == 0 and interrupts == enabled
-  doAssert "rf-init" notin steps and "mpif" notin steps and "bl" notin steps
-  doAssert messages[^1] == (286.cint, "RF power-on failed\r\n")
 ''')
 
 
@@ -320,20 +268,20 @@ proc bl808WifiBackendFwStart(): bool =
   calls.add("firmware")
   fwStarted = fwReady
   fwReady
-proc bl606a0_wifi_init(conf: ptr WifiConf): cint =
+proc bl606a0_wifi_init(config: pointer): CpsFuture[cint] =
+  let conf = cast[ptr WifiConf](config)
   calls.add("host")
   doAssert conf.country[0] == 'U'.uint8 and conf.country[1] == 'S'.uint8
-  0
-proc bl_main_phy_up(): cint =
+  completedLocalFuture(0.cint)
+proc bl_main_phy_up(): CpsFuture[cint] =
   calls.add("phy")
-  0
+  completedLocalFuture(0.cint)
 proc wifi_mgmr_pm_ops_register(): cint =
   calls.add("pm-register")
   pmRegisterStatus
 proc wifi_mgmr_fw_affair_ops(): cint =
   calls.add("pm-affair")
   pmAffairStatus
-proc vendorPollFor(ms: uint32) = calls.add("poll")
 proc bl_rx_sm_connect_ind_cb_register(env, callback: pointer): cint =
   calls.add("connect")
   0
@@ -353,30 +301,30 @@ proc bl_rx_event_register(env, callback: pointer): cint =
 def test_public_backend_rejects_failed_firmware_start(tmp_path: Path, mode: str) -> None:
     implementation = procedure(
         (FW.parent / "support/mgmr_facade_parts/backend_init.nim").read_text(),
-        "bl808_wifi_backend_init",
+        "wifiBackendBeginInit",
     )
-    facade = procedure(
-        (FW.parent / "facade_parts/backend_imports_parts/backend_core.nim").read_text(),
-        "wifi_mgmr_init",
+    finish = procedure(
+        (FW.parent / "support/mgmr_facade_parts/backend_init.nim").read_text(),
+        "wifiBackendFinishInit",
     )
-    run_program(tmp_path, mode, API_PLATFORM + implementation + facade + r'''
+    run_program(tmp_path, mode, f'import "{ROOT / "src/bl808/kernel/runtime.nim"}"\nimport "{ROOT / "src/bl808/kernel/transform.nim"}"\n' + API_PLATFORM + implementation + finish + r'''
 fwReady = false
 hostPollEnabled = true
 staInterface.marker = 1
 apInterface.marker = 2
-wifiInitialized = true
-doAssert wifi_mgmr_init(nil) != 0
-doAssert not fwStarted and not wifiStarted and not hostPollEnabled and not wifiInitialized
+doAssert wifiBackendBeginInit(nil).read() != 0
+doAssert not fwStarted and not wifiStarted and not hostPollEnabled
 doAssert staInterface.marker == 0 and apInterface.marker == 0
 doAssert calls == @["firmware"]
 fwReady = true
 calls.setLen(0)
-doAssert wifi_mgmr_init(nil) == 0
-doAssert fwStarted and wifiStarted and hostPollEnabled and wifiInitialized
-doAssert calls == @["firmware", "host", "phy", "poll", "pm-register", "pm-affair",
+doAssert wifiBackendBeginInit(nil).read() == 0
+doAssert wifiBackendFinishInit()
+doAssert fwStarted and wifiStarted and hostPollEnabled
+doAssert calls == @["firmware", "host", "phy", "pm-register", "pm-affair",
                    "connect", "disconnect", "beacon", "event"]
 let before = calls
-doAssert wifi_mgmr_init(nil) == 0 and calls == before
+doAssert wifiBackendBeginInit(nil).read() == 0 and calls == before
 ''')
 
 
@@ -384,23 +332,25 @@ doAssert wifi_mgmr_init(nil) == 0 and calls == before
 def test_public_backend_retries_after_pm_registration_failure(tmp_path: Path, mode: str) -> None:
     implementation = procedure(
         (FW.parent / "support/mgmr_facade_parts/backend_init.nim").read_text(),
-        "bl808_wifi_backend_init",
+        "wifiBackendBeginInit",
     )
-    facade = procedure(
-        (FW.parent / "facade_parts/backend_imports_parts/backend_core.nim").read_text(),
-        "wifi_mgmr_init",
+    finish = procedure(
+        (FW.parent / "support/mgmr_facade_parts/backend_init.nim").read_text(),
+        "wifiBackendFinishInit",
     )
-    run_program(tmp_path, mode, API_PLATFORM + implementation + facade + r'''
+    run_program(tmp_path, mode, f'import "{ROOT / "src/bl808/kernel/runtime.nim"}"\nimport "{ROOT / "src/bl808/kernel/transform.nim"}"\n' + API_PLATFORM + implementation + finish + r'''
 fwReady = true
 pmRegisterStatus = -1
-doAssert wifi_mgmr_init(nil) == -1
-doAssert not wifiStarted and not wifiInitialized and not hostPollEnabled
-doAssert calls == @["firmware", "host", "phy", "poll", "pm-register"]
+doAssert wifiBackendBeginInit(nil).read() == 0
+doAssert not wifiBackendFinishInit()
+doAssert not wifiStarted and not hostPollEnabled
+doAssert calls == @["firmware", "host", "phy", "pm-register"]
 pmRegisterStatus = 0
 calls.setLen(0)
-doAssert wifi_mgmr_init(nil) == 0
-doAssert wifiStarted and wifiInitialized and hostPollEnabled
-doAssert calls == @["firmware", "host", "phy", "poll", "pm-register",
+doAssert wifiBackendBeginInit(nil).read() == 0
+doAssert wifiBackendFinishInit()
+doAssert wifiStarted and hostPollEnabled
+doAssert calls == @["firmware", "host", "phy", "pm-register",
   "pm-affair", "connect", "disconnect",
   "beacon", "event"]
 ''')

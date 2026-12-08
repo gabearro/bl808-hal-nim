@@ -460,7 +460,11 @@ def test_channel_restore_return_and_calls(tmp_path: Path, mode: str) -> None:
 var
   rfInitArgs: seq[uint32]
   coexCalls: int
-proc rf_init(config: uint32) = rfInitArgs.add(config)
+  wifiBl808RfInited: uint32
+  initSucceeds = true
+proc rf_init(config: uint32) =
+  rfInitArgs.add(config)
+  wifiBl808RfInited = initSucceeds.uint32
 proc sm_set_channel_coex_connected() = inc coexCalls
 '''
     code += procedure((FW / "power_save.nim").read_text(), "rfc_channel_ops")
@@ -469,4 +473,41 @@ doAssert rfc_channel_ops(0) == 0'u32
 doAssert rfc_channel_ops(high(uint32)) == 0'u32
 doAssert rfInitArgs == @[0x02625A00'u32, 0x02625A00'u32]
 doAssert coexCalls == 2
+initSucceeds = false
+doAssert rfc_channel_ops(0) == 1'u32
+doAssert wifiBl808RfInited == 0 and coexCalls == 2
+initSucceeds = true
+doAssert rfc_channel_ops(0) == 0'u32
+doAssert wifiBl808RfInited == 1 and coexCalls == 3
+''')
+
+
+@pytest.mark.parametrize("mode", ["checked", "release", "asan"])
+def test_channel_restore_prefers_current_context(tmp_path: Path, mode: str) -> None:
+    code = r'''
+type Channel = object
+  primary, center, secondary: uint16
+  band, kind, power, flags: uint8
+var
+  sm = (primaryFreq: 2437'u16, centerFreq: 2437'u16)
+  manager: tuple[currentCtxt: pointer]
+  active = (channel: Channel(primary: 2412, center: 2422, secondary: 2442,
+                            band: 1, kind: 2, power: 14, flags: 3), slot: 1)
+  programmed: seq[Channel]
+proc smEnvView(): ptr typeof(sm) = addr sm
+proc chanEnvView(): ptr typeof(manager) = addr manager
+proc chanCtxtAt(p: pointer): ptr typeof(active) = cast[ptr typeof(active)](p)
+proc phySetChannel(channel: ptr Channel) = programmed.add(channel[])
+proc phySetChannel(band, kind: uint8; primary, center, secondary: uint16; power: uint8) =
+  programmed.add(Channel(primary: primary, center: center, secondary: secondary,
+                         band: band, kind: kind, power: power))
+'''
+    code += procedure((FW / "scan_station_ap_me.nim").read_text(),
+                      "sm_set_channel_coex_connected")
+    run_program(tmp_path, mode, code + r'''
+manager.currentCtxt = addr active
+sm_set_channel_coex_connected()
+manager.currentCtxt = nil
+sm_set_channel_coex_connected()
+doAssert programmed == @[active.channel, Channel(primary: 2437, center: 2437)]
 ''')

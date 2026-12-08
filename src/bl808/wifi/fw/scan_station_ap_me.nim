@@ -434,10 +434,13 @@ proc copyScanSsidFilterIfPresent*(
   if req.scanType != 0:
     msg.ssidFilter = req.ssidFilter
 
+var scanuDiscoveryNeedsRefresh: bool
+
 proc resetUndirectedScanuStart*() {.inline.} =
   scanu_cached_scanresult_clear()
   scanuStartReqView(scanu_env.paramPtr).cacheScanuFilterSsid()
   scanu_env.resultCount = 0
+  scanuDiscoveryNeedsRefresh = false
 
 proc finishAdvancedScanuScanBand*(): bool {.inline.} =
   ## The bands are done: a join that found nothing scans band 0 again while
@@ -1209,6 +1212,11 @@ proc scanuPublishFrameResult(frame: pointer; validatedFrameLen: uint16;
   rxuMgtIndAt(msg).frameLen = validatedFrameLen
   scanResultEntry.cachedRxuMgtInd = msg
 
+when defined(bl808WifiNimFw):
+  proc bl808SaeStart(ssid: pointer; len: csize_t; h2e: bool)
+    {.importc: "bl808_sae_start", cdecl.}
+  proc bl808SaeUsesH2e(): bool {.importc: "bl808_sae_uses_h2e", cdecl.}
+
 proc scanuConfigureDirected(owner: var ScanuFrameOwner;
                             scanResultEntry: ptr ScanuResultEntry;
                             scanVifIdx: uint8; ieStart: pointer; ieLen: uint32;
@@ -1313,9 +1321,14 @@ proc scanuConfigureDirected(owner: var ScanuFrameOwner;
       connectInfo.channelDuration = savedChannelDurationFlags or 9
     elif cast[int32](apConfig.securityFlags) >= 0:
       securityAccepted = false
-      connectInfo.channelDuration = 0
       let wpaIe = wpaIePtr
       let rsnIe = rsnIePtr
+      # A directed scan can configure the same BSS from several beacons or
+      # probe responses. Keep the caller's PMF policy for every evaluation.
+      # The lower bits are rebuilt below from the negotiated connection.
+      connectInfo.channelDuration =
+        if wpaIe != nil or rsnIe != nil: savedChannelDurationFlags and 0x600'u32
+        else: 0'u32
       securityState.rsnIePtr = 0
       securityState.rsnIeLen = 0
       assocState.rsnIePtr = 0
@@ -1421,6 +1434,11 @@ proc scanuConfigureDirected(owner: var ScanuFrameOwner;
           notify.pmfRequired = securityState.pmfRequired
           notify.mgmtGroupCipher =
             if securityState.pmfCapable != 0: 6'u8 else: 0'u8
+          when defined(bl808WifiNimFw):
+            let rsnxe = cast[ptr MacIeView](mac_ie_find(ieStart, ieLen, 244))
+            let h2e = selectedAuth == WifiKeyMgmtSae and rsnxe != nil and
+              rsnxe.len != 0 and (cast[ptr uint8](macIePayload(rsnxe))[] and 0x20) != 0
+            bl808SaeStart(addr ssidScratch.ssidBytes[0], ssidScratch.length.csize_t, h2e)
           if wpa_cbs != nil:
             let scanSecurityNotifyCallback = wpaCallbacks().scanSecurityNotify
             if scanSecurityNotifyCallback != nil:
@@ -1429,7 +1447,7 @@ proc scanuConfigureDirected(owner: var ScanuFrameOwner;
           let securityConnectInfoPtr = directedConnection
           let securityConnectInfo = connectInfoView(securityConnectInfoPtr)
           securityConnectInfo.channelDuration = securityConnectInfo.channelDuration or 9
-          if effectiveCipher == 4: securityConnectInfo.authType = 3
+          securityConnectInfo.authType = if effectiveCipher == 4: 3'u8 else: 0'u8
 
       if wpaIe == nil and rsnIe == nil:
         securityAccepted = scanuApplyLegacyCredentialPolicy(
@@ -1959,6 +1977,9 @@ proc scanu_rm_exist_ssid*(ssid: pointer, ssidLen: uint8) {.exportc, cdecl.} =
             removal.ssid[i] = char(scanu_env.filterSsid[i])
           scanuClearEntryCaches(ssidResultEntryIndex.int)
           discard c_memset(ssidIndexResultEntry, 0, sizeof(ScanuResultEntry).csize_t)
+          # Removing one candidate invalidates the SSID-wide ranking. The
+          # next automatic join must rediscover the BSSes before ranking them.
+          scanuDiscoveryNeedsRefresh = true
 
   let startLogFn = getLogFunc(204)
   if startLogFn != nil:
@@ -2471,8 +2492,16 @@ proc copyTxMacHeaderAddresses(hdr: ptr MacDataFrameHeaderView;
   discard c_memcpy(addr hdr.addr2[0], source, 6.csize_t)
   discard c_memcpy(addr hdr.addr3[0], bssid, 6.csize_t)
 
-proc sm_handle_connection*(vifIdx: uint8, status: uint16,
-    callbackCtx: pointer, failureFn: pointer) {.exportc, cdecl.} =
+when defined(bl808WifiPacketSnapshots) and defined(bl808WifiDiagSaeTx):
+  # Latest disconnect TX, read after the CPS disconnect has completed.
+  var deauthTxSnapshot: tuple[attempts, protection, admission, completion, peer: uint32]
+
+  proc bl808_deauth_snapshot(word: uint32): uint32 {.exportc, cdecl.} =
+    if word < 5:
+      return cast[ptr UncheckedArray[uint32]](addr deauthTxSnapshot)[word]
+
+proc smSendDisconnectDeauth(vifIdx: uint8, status: uint16,
+    callbackCtx: pointer, failureFn: pointer; retryStamp: uint32 = 0) =
   ## Handle connection state change — send deauthentication frame (434 bytes in blob).
   ## Blob call sequence: ke_state_set(SM,10), txl_frame_get(0x200),
   ##   tpc_update_frame_tx_power, memcpy x3 (DA/SA/BSSID), txl_get_seq_ctrl,
@@ -2485,14 +2514,22 @@ proc sm_handle_connection*(vifIdx: uint8, status: uint16,
   ## (station_tx_build.nim).
   if vifIdx.int >= MAX_VIFS:
     return
-  # A teardown in progress already ends this link.
-  if smOwn.teardown != tdNone: return
+  if retryStamp == 0:
+    if smOwn.teardown != tdNone: return
+  elif not smDeauthConfirmed(opStampEnv(retryStamp)) or smOwn.vif != vifIdx:
+    return
   let vif = vifChannelForIdx(vifIdx)
   # Early exit unless this is a STA VIF (blob: lbu a5,86(s3); bnez)
   if vif.vifIdx != vifIdx or vif.vifType != VIF_TYPE_STA:
     return
   let stamp = smOwn.op.serial
   var frame: pointer
+  when defined(bl808WifiPacketSnapshots) and defined(bl808WifiDiagSaeTx):
+    inc deauthTxSnapshot.attempts
+    deauthTxSnapshot.protection = high(uint32)
+    deauthTxSnapshot.admission = high(uint32)
+    deauthTxSnapshot.completion = high(uint32)
+    deauthTxSnapshot.peer = 0
   template notifyFailure(): untyped =
     if frame != nil: txl_frame_release(frame, false)
     if opCurrent(smOwn.op, stamp) and failureFn != nil:
@@ -2542,6 +2579,12 @@ proc sm_handle_connection*(vifIdx: uint8, status: uint16,
   # MFP protection (blob: mfp_protect_mgmt_frame at 0xFE)
   let fc = hdr.frameControl
   let mfpResult = mfp_protect_mgmt_frame(frame, fc.uint32)
+  when defined(bl808WifiPacketSnapshots) and defined(bl808WifiDiagSaeTx):
+    deauthTxSnapshot.protection = mfpResult
+    deauthTxSnapshot.peer = sta.capabilityFlags or
+      ((vifKeyPointers(vif).groupKeyPtr != 0).uint32 shl 16)
+  if retryStamp != 0 and mfpResult != 1:
+    notifyFailure()
 
   # Track body start offset (macHdr + secHdrLen)
   var bodyOffset: uint = 24  # base MAC header size
@@ -2588,19 +2631,31 @@ proc sm_handle_connection*(vifIdx: uint8, status: uint16,
     return
   # Enter the deauthentication wait, then push (blob: txl_frame_push(frame, 3)).
   # The callback and its argument sit at frame+208/212 (blob: sw s6,208(s0)).
-  let wait = smDeauthWait(vifIdx, callbackCtx)
+  let wait = if retryStamp == 0: smDeauthWait(vifIdx, callbackCtx) else: retryStamp
   if wait == 0:
     txl_frame_release(frame, false)
     return
+  if retryStamp != 0:
+    smArmDeauthGuard(wait)
+  elif mfpResult == 1:
+    const ProtectedDeauthRetries = 2
+    smOwn.deauthRetries = ProtectedDeauthRetries
   desc.callback = callbackCtx
   desc.callbackArg = opStampEnv(wait)
-  if txl_frame_push(frame, 3) != 0:
+  let queued = txl_frame_push(frame, 3)
+  when defined(bl808WifiPacketSnapshots) and defined(bl808WifiDiagSaeTx):
+    deauthTxSnapshot.admission = queued.uint32
+  if queued != 0:
     return
   # A refused push has already consumed the descriptor and runs no callback,
   # so the wait ends here. A successful push owns it until its confirmation.
   if smDeauthConfirmed(opStampEnv(wait)) and failureFn != nil:
     cast[proc(a: pointer; b, c: uint16) {.cdecl.}](failureFn)(
       cast[pointer](vif), status, 3'u16)
+
+proc sm_handle_connection*(vifIdx: uint8, status: uint16,
+    callbackCtx: pointer, failureFn: pointer) {.exportc, cdecl.} =
+  smSendDisconnectDeauth(vifIdx, status, callbackCtx, failureFn)
 
 proc sm_disconnect_process*(param: pointer, statusCode: uint16 = 0, reasonCode: uint16 = 0) {.exportc, cdecl.} =
   ## End the link on this VIF; SM_DISCONNECT_IND follows the cleanup. The
@@ -2609,13 +2664,35 @@ proc sm_disconnect_process*(param: pointer, statusCode: uint16 = 0, reasonCode: 
   inc nimFwDbgDisconnectProcess
   smTeardown(param, disconnected = true, status = statusCode, reason = reasonCode)
 
+proc smRetryProtectedDeauth(env: pointer) {.cdecl.} =
+  if smDeauthConfirmed(env):
+    smSendDisconnectDeauth(smOwn.vif, 19, smOwn.deauthCallback,
+                       cast[pointer](sm_disconnect_process), opEnvStamp(env))
+
+proc smScheduleProtectedDeauthRetry(txStatus: uint32): bool =
+  const NoAck = MgmtTxHardwareDone or MgmtTxRetryLimit
+  const CompletionMask = NoAck or MgmtTxHardwareAck or MgmtTxSoftwareDone
+  const ProtectedDeauthBackoffUs = 25_000'u32
+  if smOwn.deauthRetries == 0 or (txStatus and CompletionMask) != NoAck or
+      not txlFrameCallbackCurrent(): return false
+  let now = macTimeNow()
+  if now - smOwn.deauthSince >= SmDeauthGuardLimitUs - ProtectedDeauthBackoffUs:
+    return false
+  dec smOwn.deauthRetries
+  let retry = smGo(SmDisconnectingState, tdDeauthWait)
+  smOwn.guard.callback = cast[pointer](smRetryProtectedDeauth)
+  smOwn.guard.env = retry
+  mm_timer_set(addr smOwn.guard, now + ProtectedDeauthBackoffUs)
+  true
+
 proc sm_disconnect_deauth_cfm*(param: pointer, txStatus: uint32) {.exportc, cdecl.} =
-  ## Confirmation that deauth frame was sent during disconnect.
-  ## From blob (5 instrs): li a2,3; li a1,19; jr sm_disconnect_process
-  ## Tail-calls sm_disconnect_process(param, WLAN_FW_DISCONNECT_BY_USER_WITH_DEAUTH, 3).
-  ## Any status ends the wait, as in the blob; param is the wait's stamp.
-  discard txStatus
-  if smDeauthConfirmed(param): sm_disconnect_process(smDeauthVif(), 19, 3)
+  ## A protected frame that hit the hardware retry limit gets another
+  ## transmission before cleanup removes the pairwise key.
+  if smDeauthConfirmed(param):
+    when defined(bl808WifiPacketSnapshots) and defined(bl808WifiDiagSaeTx):
+      deauthTxSnapshot.completion = txStatus
+    if not smScheduleProtectedDeauthRetry(txStatus):
+      sm_disconnect_process(smDeauthVif(), 19, 3)
 
 proc smConnectEnd(statusCode, reasonCode: uint16) =
   ## End the attempt and send its connect indication to host (the body of
@@ -2638,6 +2715,7 @@ proc smConnectEnd(statusCode, reasonCode: uint16) =
     if smOwn.teardown == tdDeauthWait: smTeardown(smDeauthVif())
     return
   let vifIdx = connectInfoView(connInfo).vifIdx
+  when defined(bl808WifiNimFw): bl808SaeClear()
   let vif = vifChannelForIdx(vifIdx)
   let vifEpoch = rxVifEpochs[vifIdx]
   let ind = smConnectIndPayloadAt(msg)
@@ -2814,6 +2892,16 @@ proc smReportFrameBuildFailure(frame: pointer; stamp: uint32;
     sm_connect_ind(status, 0xFFFF)
 
 {.emit: "__attribute__((optimize(\"crossjumping\"))) void sm_auth_send(unsigned short, void*);".}
+proc smPrepareMgmtRfChannel(vifEntry: pointer) =
+  # TX readiness refers to the scheduler's context. A raw RF move leaves
+  # that context current, so verify the tune before a management handoff.
+  if not chan_is_on_operational_channel(vifEntry) or not chan_is_tx_allowed(vifEntry):
+    return
+  let channel = addr chanCtxtAt(vifChannelAt(vifEntry).chanCtxt).channel
+  # Coexistence reclaim belongs to the final TX admission gate.
+  if nimFwBleWifiRoleWindowEnabled == 0 and not phyChannelTuneMatches(channel):
+    wifi_nimfw_prepare_sta_tx_channel()
+
 proc sm_auth_send*(authSeqNum: uint16, challenge: pointer) {.exportc, cdecl.} =
   ## Send an authentication frame (166 instructions in blob).
   ##
@@ -2837,9 +2925,14 @@ proc sm_auth_send*(authSeqNum: uint16, challenge: pointer) {.exportc, cdecl.} =
   if connInfo == nil: return
   let ci = connectInfoView(connInfo)
   let stamp = smOwn.op.serial
+  let saeReply = ci.authType == 3 and authSeqNum == 2 and
+    ke_state_get(TASK_SM) in [SmAssociatingState, SmAssocRspState, SM_ACTIVATING_STATE]
   var frame: pointer
   template fail(status: uint16) =
-    smReportFrameBuildFailure(frame, stamp, status)
+    if saeReply:
+      if frame != nil: txl_frame_release(frame, false)
+    else:
+      smReportFrameBuildFailure(frame, stamp, status)
     return
 
   let vifIdx = ci.vifIdx
@@ -3039,15 +3132,11 @@ proc sm_auth_send*(authSeqNum: uint16, challenge: pointer) {.exportc, cdecl.} =
       sm.centerFreq = forcedAuthFreq
 
   when not defined(bl808WifiSkipAuthStaTxPrepare):
-    # The channel scheduler already selected the join channel. Only reclaim
-    # RF for a shared-radio window, or when the bench override is explicit.
-    when WifiAuthForceFreq != 0:
-      wifi_nimfw_prepare_sta_tx_channel()
-    else:
-      if nimFwBleWifiRoleWindowEnabled != 0 and
-          chan_is_on_operational_channel(cast[pointer](vif)) and
-          chan_is_tx_allowed(cast[pointer](vif)):
+    if opCurrent(smOwn.op, stamp):
+      when WifiAuthForceFreq != 0:
         wifi_nimfw_prepare_sta_tx_channel()
+      else:
+        smPrepareMgmtRfChannel(cast[pointer](vif))
   when defined(bl808WifiAuthPromiscRx):
     let mm = mmEnvView()
     mm.rxFilterExtra = mm.rxFilterExtra or SCAN_ACTIVE_RX_FILTER_BITS
@@ -3063,10 +3152,16 @@ proc sm_auth_send*(authSeqNum: uint16, challenge: pointer) {.exportc, cdecl.} =
   rfPriCaptureWb03AuthTxPrePush()
   applyForcedInternalMgmtTxPower(thd)
   captureAuthTxHwPrePush(desc, thd)
+  when defined(bl808WifiDiagSaeTx):
+    recordSaeTx(saeTxBuilt, desc, 3, 0, 0)
 
   # Commit. The build may have run SM code (station_tx_build.nim).
   if not opCurrent(smOwn.op, stamp):
     txl_frame_release(frame, false)
+    return
+  if saeReply:
+    # Accepted-state recovery does not replace the association response wait.
+    discard txl_frame_push(frame, 3)
     return
   # Publish response state and its timeout before handing the frame over.
   let wait = smGo(SmAuthenticatingState)
@@ -3077,14 +3172,17 @@ proc sm_auth_send*(authSeqNum: uint16, challenge: pointer) {.exportc, cdecl.} =
     sm_connect_ind(WLAN_FW_AUTH_OR_ASSOC_RESPONSE_TIMEOUT_FAILURE, 0xFFFF)
     return
   smConnecting = true
-  # The vendor does not inspect the TX return value: the deadline, not this
-  # call, drives the bounded retry policy.
+  if authAlgo == 3:
+    saeTxBegin(wait, authSeqNum, responseDelay)
+    desc.callback = cast[pointer](mgmtTxComplete)
+    desc.callbackArg = opStampEnv(wait)
   when defined(bl808WifiForceAuthAssocPush):
     let accepted = txl_frame_try_push_force(frame, 3) != 0
   else:
     let accepted = txl_frame_push(frame, 3) != 0
+  if authAlgo == 3: mgmtTxAdmission(wait, accepted)
   if not accepted:
-    if authAlgo in [0'u8, 1'u8, 3'u8]: smAuthCancelResponse(wait)
+    if authAlgo in [0'u8, 1'u8]: smAuthCancelResponse(wait)
     return
   when defined(bl808WifiInjectAuthSuccess):
     if opCurrent(smOwn.op, wait):
@@ -3111,6 +3209,9 @@ proc sm_auth_start*() {.exportc, cdecl.} =
   let connInfo = sm.connectInfo
   if connInfo != nil:
     connectInfoAuthRetry(connInfo)[] = 0
+    saeRefusalDeferred = false
+    when defined(bl808WifiNimFw):
+      if connectInfoView(connInfo).authType == 3: bl808SaeClear()
   sm_auth_send_pre(1'u16, nil)
 
 proc sm_assoc_req_send*() {.exportc, cdecl.} =
@@ -3236,8 +3337,6 @@ proc sm_assoc_req_send*() {.exportc, cdecl.} =
 
   # Complete TX descriptor lengths to match the blob's sm_assoc_req_send.
   let thd = hostTxHwDescAt(desc.hwDesc)
-  desc.callback = nil
-  desc.callbackArg = frame
   let thdBase = thd.payloadStart
   thd.payloadEnd = thdBase + 23'u32 + builtLen
   thd.frameLen = builtLen + 28'u32
@@ -3301,6 +3400,8 @@ proc sm_assoc_req_send*() {.exportc, cdecl.} =
     applyConservativeMgmtTxRetryPolicy(link)
     thd.ackPolicyControl = link.ackPolicyControl
     thd.retryLimitControl = link.retryLimitControl
+  if opCurrent(smOwn.op, stamp):
+    smPrepareMgmtRfChannel(cast[pointer](vif))
   rfPriCaptureWb03AuthTxPrePush()
   applyForcedInternalMgmtTxPower(thd)
 
@@ -3319,15 +3420,19 @@ proc sm_assoc_req_send*() {.exportc, cdecl.} =
     discard c_memcpy(addr ind.assocIeBuffer[0], assocIeStart, assocBodyLen.csize_t)
   ind.assocReqIeLen = assocBodyLen
   # Publish response state before handing the frame to the lower layer.
-  if not smArmResponse(smGo(SmAssocRspState), responseDelay):
+  let wait = smGo(SmAssocRspState)
+  if not smArmResponse(wait, responseDelay):
     txl_frame_release(frame, false)
     sm_connect_ind(WLAN_FW_AUTH_OR_ASSOC_RESPONSE_TIMEOUT_FAILURE, 0xFFFF)
     return
-  # A refused frame is released by the TX layer; the deadline retries.
+  assocTxBegin(wait, responseDelay)
+  desc.callback = cast[pointer](mgmtTxComplete)
+  desc.callbackArg = opStampEnv(wait)
   when defined(bl808WifiForceAuthAssocPush):
-    discard txl_frame_try_push_force(frame, 3)
+    let accepted = txl_frame_try_push_force(frame, 3) != 0
   else:
-    discard txl_frame_push(frame, 3)
+    let accepted = txl_frame_push(frame, 3) != 0
+  mgmtTxAdmission(wait, accepted)
 
 proc sm_assoc_req_send_pre*() {.exportc, cdecl.} =
   ## Pre-send association request.
@@ -3394,8 +3499,10 @@ proc sm_auth_handler*(param: pointer) {.exportc, cdecl, noinline.} =
   if (dispatch.frameCtrl and 0xFC'u16) != 0xB0: return
   let connection = smEnvView().connectInfo
   let indication = smEnvView().connectIndMsg
+  let state = ke_state_get(TASK_SM)
+  let associating = state in [SmAssociatingState, SmAssocRspState, SM_ACTIVATING_STATE]
   if connection == nil or indication == nil or
-      ke_state_get(TASK_SM) != SmAuthenticatingState: return
+      (state != SmAuthenticatingState and not associating): return
   let vifIndex = connectInfoView(connection).vifIdx
   if vifIndex >= MAX_VIFS.uint8 or dispatch.vifIdx != vifIndex: return
   let station = vifChannelForIdx(vifIndex).staIdx
@@ -3404,6 +3511,8 @@ proc sm_auth_handler*(param: pointer) {.exportc, cdecl, noinline.} =
   let status = frame.statusCode
   let algorithm = frame.authAlgo
   let sequence = frame.authSeq
+  if associating and (connectInfoView(connection).authType != 3 or
+      algorithm != 3 or sequence != 2 or status != 0): return
   if status == 0:
     if algorithm != 0 and algorithm != 1 and algorithm != 3: return
     # The archive accepts any successful open-system sequence and does not
@@ -3425,7 +3534,7 @@ proc sm_auth_handler*(param: pointer) {.exportc, cdecl, noinline.} =
         status in {AuthAlgorithmNotSupported, AuthTransactionOutOfSequence}: 2'u16
     else: sequence
   # Only the response to the request of the live operation (state 6) counts.
-  if not smAuthResponseMatches(algorithm, expectedSequence): return
+  if not associating and not smAuthResponseMatches(algorithm, expectedSequence): return
   let stamp = smOwn.op.serial
 
   var challenge: array[128, uint8]
@@ -3442,8 +3551,9 @@ proc sm_auth_handler*(param: pointer) {.exportc, cdecl, noinline.} =
       algorithm.uint32 or (sequence.uint32 shl 16),
       status.uint32 or (SmAuthenticatingState.uint32 shl 16))
 
-  if status != 0:
+  if status != 0 and (algorithm != 3 or sequence != 1):
     if not smAuthConsumeResponse(algorithm, expectedSequence): return
+    if algorithm == 3: mgmtTxPeerResponse(stamp, false)
     ke_timer_clear(SM_RSP_TIMEOUT_IND, TASK_SM)
     let info = connectInfoView(connection)
     if info.authType == 1 and info.authRetryGate != 0:
@@ -3458,22 +3568,45 @@ proc sm_auth_handler*(param: pointer) {.exportc, cdecl, noinline.} =
     if wpa_cbs != nil:
       let callback = cast[ptr UncheckedArray[pointer]](wpa_cbs)[15]
       if callback != nil:
-        let handleSae = cast[proc(body: pointer; length, sequence: uint16;
-                                 context: pointer): int32 {.cdecl.}](callback)
+        let handleSae = cast[proc(body: pointer; length: csize_t;
+                                 sequence: uint32; status: uint16): cint {.cdecl.}](callback)
         # The supplicant may end the attempt, or send a new request, here.
-        processed = handleSae(smAuthSaeBodyPtr(frame), frameLen - 6, sequence, nil)
+        processed = handleSae(smAuthSaeBodyPtr(frame), (frameLen - 6).csize_t,
+                              sequence.uint32, status)
         if not opCurrent(smOwn.op, stamp): return
+    if associating:
+      if processed == 2: sm_auth_send(2, nil)
+      return
+    if processed == 1 and status == 76:
+      if not smAuthConsumeResponse(algorithm, sequence): return
+      mgmtTxPeerResponse(stamp, true)
+      ke_timer_clear(SM_RSP_TIMEOUT_IND, TASK_SM)
+      sm_auth_send_pre(1, nil)
+      return
+    if processed == 3 and status == 77:
+      if not smAuthConsumeResponse(algorithm, sequence): return
+      mgmtTxPeerResponse(stamp, false)
+      ke_timer_clear(SM_RSP_TIMEOUT_IND, TASK_SM)
+      sm_connect_ind(WLAN_FW_AUTHENTICATION_FAIILURE.uint16, status)
+      return
     if processed == 0:
       if not smAuthConsumeResponse(algorithm, sequence): return
-      ke_timer_clear(SM_RSP_TIMEOUT_IND, TASK_SM)
+      mgmtTxPeerResponse(stamp, true)
       if sequence == 1:
-        sm_auth_send_pre(2'u16, nil)
-      elif sequence == 2:
+        # A valid Commit advances SAE. Confirm delivery has its own retry
+        # budget even when Commit used every attempt.
         connectInfoAuthRetry(connection)[] = 0
-        sm_assoc_req_send_pre()
+        ke_timer_clear(SM_RSP_TIMEOUT_IND, TASK_SM)
+        sm_auth_send_pre(2'u16, nil)
       return
+    # If a newer peer Confirm arrives during a local Confirm retry, the
+    # delivery timer already owns retransmission and association progression.
+    if processed == 2 and sequence == 2: return
+    if processed == -8 and sequence == 1 and status == 30:
+      saeDeferTemporaryRefusal(stamp)
     if processed != -8:
       if not smAuthConsumeResponse(algorithm, sequence): return
+      mgmtTxPeerResponse(stamp, false)
       ke_timer_clear(SM_RSP_TIMEOUT_IND, TASK_SM)
     let logFn = getLogFunc(204)
     if logFn != nil:
@@ -3545,6 +3678,7 @@ proc sm_assoc_rsp_handler*(param: pointer) {.exportc, cdecl.} =
     when defined(bl808WifiDiagWarmScan): nimFwDbgWarmAssocFailure = warmAssocAid
     sm_connect_ind(WLAN_FW_ASSOCIATE_FAIILURE.uint16, 0xFFFF)
     return
+  mgmtTxPeerResponse(smOwn.op.serial, statusCode == 0)
   inc nimFwDbgAssocRspCount
   nimFwDbgAssocRspStatus = statusCode.uint32
   nimFwDbgAssocRspLen = frameLen.uint32
@@ -4093,9 +4227,12 @@ proc sm_issue_sa_query_request*() {.exportc, cdecl.} =
     smSaQuery.armed = false
 
 proc sm_set_channel_coex_connected*() {.exportc, cdecl.} =
-  ## Set channel coexistence info after connection (10 instrs).
-  ## From blob: loads primary freq from sm_env+32, center freq from sm_env+34,
-  ## then applies the PHY channel descriptor for the STA channel.
+  ## Restore the channel selected by the MAC scheduler after RF reinit.
+  let current = chanEnvView().currentCtxt
+  if current != nil:
+    phySetChannel(addr chanCtxtAt(current).channel)
+    return
+  # The station cache is a fallback when no channel context is installed.
   let sm = smEnvView()
   phySetChannel(0, 0, sm.primaryFreq, sm.centerFreq, 0, 0)
 
@@ -6520,8 +6657,12 @@ proc meBuildSaeAuthenticate(buf: pointer; authAlgo, authSeq, statusCode: uint16;
   if vifIdx >= MAX_VIFS.uint32 or
       not smTxFits(frame, buf, sizeof(AuthFixedBodyView).uint32): return 0
   let body = cast[ptr AuthBodyDataView](buf)
+  var status = statusCode
+  when defined(bl808WifiNimFw):
+    if status == 0 and authAlgo == 3 and authSeq == 1 and bl808SaeUsesH2e():
+      status = 126
   body.fixed = AuthFixedBodyView(authAlgo: authAlgo, authSeq: authSeq,
-                                 statusCode: statusCode)
+                                 statusCode: status)
   let vif = vifChannelForIdx(vifIdx.uint8)
   var bssid: array[6, uint8]
   if peerOverride != nil:
@@ -6553,13 +6694,13 @@ proc meBuildSaeAuthenticate(buf: pointer; authAlgo, authSeq, statusCode: uint16;
   let getSaeFrame = cast[ptr UncheckedArray[pointer]](wpa_cbs)[14]
   if getSaeFrame == nil: return 0
   type SaeFrameFn = proc(bssid, mac, passphrase: pointer; msgType: uint32;
-                         lenOut: ptr uint32): pointer {.cdecl.}
-  var saeLen: uint32
+                         lenOut: ptr csize_t): pointer {.cdecl.}
+  var saeLen: csize_t
   let saeData = cast[SaeFrameFn](getSaeFrame)(
     addr bssid[0], addr own[0], passphrasePtr, authSeq.uint32, addr saeLen)
   if saeData == nil or saeLen > high(uint32) - sizeof(AuthFixedBodyView).uint32:
     return 0
-  let total = sizeof(AuthFixedBodyView).uint32 + saeLen
+  let total = sizeof(AuthFixedBodyView).uint32 + saeLen.uint32
   if not smTxFits(frame, buf, total): return 0
   if saeLen != 0:
     discard c_memcpy(addr body.variablePayload[0], saeData, saeLen.csize_t)

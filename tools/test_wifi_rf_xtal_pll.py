@@ -61,8 +61,10 @@ const
   WlXtal38P4M = 38400000'u32
   WlXtal52M = 52000000'u32
   RfConfigChannelWaitLimit = 2
+  RfCalChannelMaxAttempts = 16
   RfCtrlTuneEnableMask = 2'u32
   RfFcalCodeMask = 255'u32
+  RfFcalSearchAttempts = 3
   RfAcalCodeMask = 0x001F0000'u32
   RfAcalComparatorMask = 0x00001000'u32
   RfLoFcalLowCount = 0xA6A0'u16
@@ -108,6 +110,7 @@ var
   nim_wifi_rf_last_config_channel_status, nim_wifi_rf_config_channel_wait_timeout_count: uint32
 type RfPriCalState = object
   unused: uint32
+var failSampleAt = -1
 proc rfPllRegs(): ptr RfPllBlock = addr pll
 proc waitRfUs(us: uint32) = discard
 proc saveRfPriCalState(): RfPriCalState = default(RfPriCalState)
@@ -116,10 +119,12 @@ proc rfLoFcal(index: int): uint16 = loFcalValues[index]
 proc rfLoAcal(index: int): uint16 = loAcalValues[index]
 proc setRfLoFcal(index: int; value: uint16) = loFcalValues[index] = value
 proc setRfLoAcal(index: int; value: uint16) = loAcalValues[index] = value
-proc sampleRfFcalCount(): uint16 =
-  result = if sampleValues.len == 0: sampleCount
+proc sampleRfFcalCount(count: var uint16): bool =
+  if sampleIndex == failSampleAt: return false
+  count = if sampleValues.len == 0: sampleCount
            else: sampleValues[min(sampleIndex, sampleValues.high)]
   inc sampleIndex
+  true
 proc rfPriWifiPllConfig()
 '''
     for name in (
@@ -308,12 +313,12 @@ for row in 0 ..< 6:
     doAssert rfPriChannelCntValue(channel) == VendorCnt[row][channel]
     rf70.sdmDivC4 = randomWord()
     let high = rf70.sdmDivC4 and 0xC0000000'u32
-    rfPriConfigChannelForCal(channel)
+    doAssert rfPriConfigChannelForCal(channel)
     doAssert rf70.sdmDivC4 == (high or (VendorDiv[row][channel] and 0x3FFFFFFF))
     doAssert nim_wifi_rf_last_config_channel_sdm2 == VendorDiv[row][channel]
   rf_pri_input_xtalfreq(123)
   rf_pri_xtalfreq()
-  rfPriConfigChannelForCal(0)
+  doAssert rfPriConfigChannelForCal(0)
   doAssert (rf70.sdmDivC4 and 0x3FFFFFFF) == (VendorDiv[row][0] and 0x3FFFFFFF)
 ''')
 
@@ -330,7 +335,7 @@ mmioWrites.setLen(0)
 mmioReads.setLen(0)
 runRfPriLoFcal()
 runRfPriLoAcal()
-rfPriConfigChannelForCal(0)
+doAssert not rfPriConfigChannelForCal(0)
 doAssert registerStorage == before
 doAssert mmioWrites.len == 0 and mmioReads.len == 0
 ''')
@@ -349,7 +354,8 @@ for row in 0 ..< 6:
   doAssert rf70.calResultA8 == (high or FcalDividers[row].uint32)
   sampleCount = VendorRange[row][1] - 1
   sampleIndex = 0
-  doAssert chooseRfBaseFcalCode() == 0x80
+  var code: uint16
+  doAssert chooseRfBaseFcalCode(code) and code == 0x80
   doAssert sampleIndex == 1, "coarse search used another crystal's count range"
 ''')
 

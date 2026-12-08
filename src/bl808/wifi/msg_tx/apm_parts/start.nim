@@ -11,13 +11,13 @@ proc fillCountryIe(countryIeOut: pointer): uint8 =
   storeU8(countryIeOut, 7, countryMaxPower)
   8
 
-proc bl_send_apm_start_req*(blHw: ptr BlHw; cfm: ptr ApmStartCfmObj; ssid, password: cstring;
+proc bl_send_apm_start_req*(blHw: pointer; cfm: pointer; ssid, password: cstring;
                             channel: cint; vifIndex, hiddenSsid: uint8;
-                            bcnInt: uint16): cint {.exportc, cdecl.} =
+                            bcnInt: uint16): CpsFuture[cint] =
   when defined(bl808WifiStationOnly):
-    return -1
+    return completedLocalFuture(-1.cint)
   let apmStartReq = blMsgZalloc(APM_START_REQ, TASK_APM, DRV_TASK_ID, SizeApmStartReq)
-  if apmStartReq == nil: return -Enomem
+  if apmStartReq == nil: return completedLocalFuture(-Enomem.cint)
   let freq = phy_channel_to_freq(NL80211_BAND_2GHZ, channel)
   storeU8(apmStartReq, ApmChanOff + ScanChanBandOff, NL80211_BAND_2GHZ)
   storeU16(apmStartReq, ApmChanOff + ScanChanFreqOff, freq)
@@ -49,4 +49,4 @@ proc bl_send_apm_start_req*(blHw: ptr BlHw; cfm: ptr ApmStartCfmObj; ssid, passw
   storeU8(apmStartReq, ApmBeaconPeriodOff, 1)
   storeU8(apmStartReq, ApmQosSupportedOff, 1)
   storeU8(apmStartReq, ApmBcnBufLenOff, fillCountryIe(ptrAt(apmStartReq, ApmBcnBufOff)))
-  blSendMsg(blHw, apmStartReq, 1, APM_START_CFM, cfm)
+  blSendMsgAsync(blHw, apmStartReq, 1, APM_START_CFM, cfm)

@@ -1,5 +1,5 @@
 proc bl_main_apm_start*(ssid, password: cstring; channel: cint; hiddenSsid: uint8;
-                        bcnInt: uint16): cint {.exportc, cdecl.} =
+                        bcnInt: uint16): CpsFuture[cint] {.cps.} =
   when defined(bl808WifiStationOnly):
     return -1
   var cfm: array[SizeApmStartCfm, uint8]
@@ -9,14 +9,14 @@ proc bl_main_apm_start*(ssid, password: cstring; channel: cint; hiddenSsid: uint
   cfm[0] = 0xFF
   when defined(bl808WifiApHttpSmoke):
     nimfwApHostResult[4] = regRead(ClicMtimeBase)
-  result = bl_send_apm_start_req(hwPtr(), cast[ptr ApmStartCfm](addr cfm[0]), ssid, password,
+  let status = await bl_send_apm_start_req(hwPtr(), cast[ptr ApmStartCfm](addr cfm[0]), ssid, password,
                                  channel, firmwareIndex, hiddenSsid, bcnInt)
   when defined(bl808WifiApHttpSmoke):
     nimfwApHostResult[5] = regRead(ClicMtimeBase)
-    nimfwApHostResult[2] = cast[uint32](result)
+    nimfwApHostResult[2] = cast[uint32](status)
     nimfwApHostResult[3] = 0x10000'u32 or cfm[0].uint32 or (cfm[1].uint32 shl 8)
     nimfw_ap_snapshot()
-  if result != 0: return
+  if status != 0: return status
   if loadU8(addr cfm[0], ApmStartStatusOff) != CoOk or
       loadU8(addr cfm[0], ApmStartVifIdxOff) != firmwareIndex:
     return -Eio
@@ -27,13 +27,14 @@ proc bl_main_apm_start*(ssid, password: cstring; channel: cint; hiddenSsid: uint
     storeU8(sta, BlStaVifIdxOff, BlVifAp.uint8)
     storeU8(sta, BlStaStaIdxOff, bcmcIdx)
     storeU8(sta, BlStaQosOff, 1'u8)
+  return 0
 
-proc bl_main_apm_stop*(): cint {.exportc, cdecl.} =
+proc bl_main_apm_stop*(): CpsFuture[cint] {.cps.} =
   when defined(bl808WifiStationOnly):
     return -1
   let apVif = vifAt(BlVifAp)
   if loadU8(apVif, BlVifUpOff) == 0: return -Eio
-  bl_send_apm_stop_req(hwPtr(), loadU8(apVif, BlVifVifIdxOff))
+  return await bl_send_apm_stop_req(hwPtr(), loadU8(apVif, BlVifVifIdxOff))
 
 proc bl_main_apm_sta_cnt_get*(staCnt: ptr uint8): cint {.exportc, cdecl.} =
   when defined(bl808WifiStationOnly):
@@ -60,7 +61,7 @@ proc bl_main_apm_sta_info_get*(apmStaInfo: pointer; idx: uint8): cint {.exportc,
   storeU8(apmStaInfo, ApmInfoRateOff, loadU8(sta, BlStaRateOff))
   0
 
-proc bl_main_apm_sta_delete*(staIdx: uint8): cint {.exportc, cdecl.} =
+proc bl_main_apm_sta_delete*(staIdx: uint8): CpsFuture[cint] {.cps.} =
   when defined(bl808WifiStationOnly):
     return -1
   if staIdx.uint >= NxRemoteStaStoreMax:
@@ -71,22 +72,23 @@ proc bl_main_apm_sta_delete*(staIdx: uint8): cint {.exportc, cdecl.} =
     return -1
   var cfm: array[SizeApmStaDelCfm, uint8]
   zero(addr cfm[0], cfm.len)
-  discard bl_send_apm_sta_del_req(hwPtr(), cast[ptr ApmStaDelCfm](addr cfm[0]), staIdx,
+  let status = await bl_send_apm_sta_del_req(hwPtr(), cast[ptr ApmStaDelCfm](addr cfm[0]), staIdx,
                                   loadU8(vifAt(vifIdx.uint), BlVifVifIdxOff))
+  if status != 0: return status
   if loadU8(addr cfm[0], ApmStaDelStatusOff) != 0'u8:
     return -1
   zero(sta, BlStaSize.int)
-  0
+  return 0
 
-proc bl_main_apm_remove_all_sta*(): cint {.exportc, cdecl.} =
+proc bl_main_apm_remove_all_sta*(): CpsFuture[cint] {.cps.} =
   when defined(bl808WifiStationOnly):
     return -1
   for remoteStaStoreIndex in 0'u ..< NxRemoteStaStoreMax:
     if loadU8(staAt(remoteStaStoreIndex), BlStaIsUsedOff) == 1'u8:
-      discard bl_main_apm_sta_delete(remoteStaStoreIndex.uint8)
-  0
+      discard await bl_main_apm_sta_delete(remoteStaStoreIndex.uint8)
+  return 0
 
-proc bl_main_conf_max_sta*(maxStaSupported: uint8): cint {.exportc, cdecl.} =
+proc bl_main_conf_max_sta*(maxStaSupported: uint8): CpsFuture[cint] {.cps.} =
   when defined(bl808WifiStationOnly):
     return -1
-  bl_send_apm_conf_max_sta_req(hwPtr(), maxStaSupported)
+  return await bl_send_apm_conf_max_sta_req(hwPtr(), maxStaSupported)

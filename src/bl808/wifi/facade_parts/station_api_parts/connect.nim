@@ -1,19 +1,3 @@
-proc wifiConnect*(ssid, password: string, channel: uint8 = 0): WifiError =
-  ## Connect to a WiFi AP.
-  wifiNimFirmwarePruneScanCache(ssid)
-  let connectStartStatus = wifi_mgmr_sta_connect(
-    addr staIface, ssid.cstring, password.cstring,
-    nil, nil, 0, channel)
-  if connectStartStatus != 0:
-    return wifiFail
-  if wifiBackendUsesEventFutures():
-    for _ in 0 ..< 30_000:
-      wifiBackendPoll(8)
-      wifiNimFirmwareServiceTx(8)
-      if wifiBackendConnectDone():
-        break
-  return if wifiBackendConnected(): wifiOk else: wifiFail
-
 var wifiPmkPrepareActive: bool
 
 when defined(bl808m0):
@@ -55,9 +39,7 @@ when defined(bl808m0):
       wifiPmkPrepareActive = false
       return wifiFail
     wifiNimFirmwarePruneScanCache(ssid)
-    let connectStartStatus = wifi_mgmr_sta_connect(
-      addr staIface, ssid.cstring, password.cstring,
-      nil, nil, 0, channel)
+    let connectStartStatus = await wifi_mgmr_sta_connect(ssid, password, channel)
     if connectStartStatus != 0:
       clearPreparedWpa2Pmk()
       wifiPmkPrepareActive = false
@@ -70,18 +52,15 @@ when defined(bl808m0):
 
 proc wifiConnectAsync*(ssid, password: string,
                        channel: uint8 = 0,
-                       timeoutMs: uint32 = 30_000): CpsFuture[WifiError] =
+                       timeoutMs: uint32 = 30_000): CpsFuture[WifiError] {.cps.} =
   if (wifiConnectFuture != nil and not wifiConnectFuture.finished) or
       wifiPmkPrepareActive:
-    return failedLocalFuture[WifiError](
-      newException(CatchableError, "WiFi connect already pending"))
+    raise newException(CatchableError, "WiFi connect already pending")
   if wifiServiceHookInstalled and password.len in 8..63 and ssid.len in 1..32:
     wifiPmkPrepareActive = true
-    return wifiConnectWithPreparedPmk(ssid, password, channel, timeoutMs)
+    return await wifiConnectWithPreparedPmk(ssid, password, channel, timeoutMs)
   wifiNimFirmwarePruneScanCache(ssid)
-  let connectStartStatus = wifi_mgmr_sta_connect(
-    addr staIface, ssid.cstring, password.cstring,
-    nil, nil, 0, channel)
+  let connectStartStatus = await wifi_mgmr_sta_connect(ssid, password, channel)
   if connectStartStatus != 0:
-    return completedLocalFuture(wifiFail)
-  return wifiBeginConnectWait(timeoutMs)
+    return wifiFail
+  return await wifiBeginConnectWait(timeoutMs)

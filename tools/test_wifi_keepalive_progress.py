@@ -121,11 +121,13 @@ proc wifi_nimfw_coex_force_wifi_role(): uint32 =
     onWifi = nil
     hook()
   1
-proc wifi_nimfw_prepare_sta_tx_channel() =
+var rfReclaimSucceeds: bool
+proc wifiTryPrepareStaTxChannel(): bool =
   if onPrepare != nil:
     let hook = onPrepare
     onPrepare = nil
     hook()
+  rfReclaimSucceeds
 '''
 
 
@@ -173,6 +175,7 @@ def source() -> str:
   onService = nil
   onWifi = nil
   onPrepare = nil
+  rfReclaimSucceeds = true
   now = 0xFFFFFFF0'u32
 '''
     return declarations + PLATFORM + code + setup
@@ -268,6 +271,15 @@ setup(7)
 frameEnv.postponedCount = 1
 doAssert wifi_nimfw_send_sta_null_frame() == 2 and sendCalls == 0
 drainPostponed = true
+doAssert wifi_nimfw_send_sta_null_frame() == 0 and sendCalls == 1
+
+setup(0, role = true)
+nimFwStaTxChannelPrepareEnabled = 1
+rfReclaimSucceeds = false
+doAssert wifi_nimfw_send_sta_null_frame() == 2
+doAssert sendCalls == 0 and nimFwKeepaliveInFlight == 0
+doAssert wifiRoles == 1 and bleRoles == 1 and nimFwBleWifiRoleWindowActive == 0
+rfReclaimSucceeds = true
 doAssert wifi_nimfw_send_sta_null_frame() == 0 and sendCalls == 1
 ''',
     "postponed_and_stale_completion": r'''

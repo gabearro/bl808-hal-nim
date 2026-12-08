@@ -27,24 +27,24 @@ proc storeU8(base: pointer; offset: uint; value: uint8) = cast[ptr uint8](ptrAt(
 proc storeU16(base: pointer; offset: uint; value: uint16) = cast[ptr uint16](ptrAt(base, offset))[] = value
 proc storeU32(base: pointer; offset: uint; value: uint32) = cast[ptr uint32](ptrAt(base, offset))[] = value
 proc storePtr(base: pointer; offset: uint; value: pointer) = cast[ptr pointer](ptrAt(base, offset))[] = value
-proc bl_send_sm_connect_abort_req(hw: ptr BlHw; cfm: ptr SmAbortCfm): cint =
+proc bl_send_sm_connect_abort_req(hw: ptr BlHw; cfm: pointer): CpsFuture[cint] =
   inc calls
   storeU8(cfm, 0, response)
-  commandResult
-proc bl_cfg80211_connect(hw: ptr BlHw; request: ptr Cfg80211ConnectParams): cint =
+  completedLocalFuture(commandResult)
+proc bl_cfg80211_connect(hw: ptr BlHw; request: ptr Cfg80211ConnectParams): CpsFuture[cint] =
   inc calls
-  commandResult
+  completedLocalFuture(commandResult)
 proc bl_send_sm_disconnect_req(hw: ptr BlHw): cint =
   inc calls
   commandResult
-proc bl_send_start(hw: ptr BlHw): cint =
+proc bl_send_start(hw: ptr BlHw): CpsFuture[cint] =
   inc calls
-  commandResult
+  completedLocalFuture(commandResult)
 """
 
 
 def program(case: str, status: int) -> str:
-    source = "".join((MAIN / "layout_parts" / name).read_text() for name in [
+    source = f'import "{ROOT / "src/bl808/kernel/runtime.nim"}"\nimport "{ROOT / "src/bl808/kernel/transform.nim"}"\n' + "".join((MAIN / "layout_parts" / name).read_text() for name in [
         "status_values.nim", "confirmations.nim", "connect_request.nim"])
     source += PLATFORM
     source += procedure((MAIN / "host_ops_parts/connect_abort.nim").read_text(), "bl_main_connect_abort")
@@ -55,18 +55,18 @@ def program(case: str, status: int) -> str:
     if case == "abort":
         source += """
 var output = 77'u8
-doAssert bl_main_connect_abort(addr output) == commandResult
+doAssert bl_main_connect_abort(addr output).read() == commandResult
 doAssert output == (if commandResult == 0: response else: 77'u8),
   "failed transport published a confirmation byte"
 """
     elif case == "null_abort":
-        source += "doAssert bl_main_connect_abort(nil) != 0\ndoAssert calls == 0\n"
+        source += "doAssert bl_main_connect_abort(nil).read() != 0\ndoAssert calls == 0\n"
     elif case == "connect":
-        source += "doAssert bl_main_connect(nil, 0, nil, 0, nil, 0, nil, 0, 0, 0) == commandResult\n"
+        source += "doAssert bl_main_connect(nil, 0, nil, 0, nil, 0, nil, 0, 0, 0).read() == commandResult\n"
     elif case == "disconnect":
         source += "doAssert bl_main_disconnect() == commandResult\n"
     elif case == "start":
-        source += "doAssert bl_main_phy_up() == commandResult\n"
+        source += "doAssert bl_main_phy_up().read() == commandResult\n"
     if case != "null_abort": source += "doAssert calls == 1\n"
     return source
 

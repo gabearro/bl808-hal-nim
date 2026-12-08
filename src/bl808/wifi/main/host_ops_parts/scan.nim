@@ -1,10 +1,11 @@
-proc bl_main_scan*(netif: ptr Netif; fixedChannels: ptr uint16; channelNum: uint16;
-                   bssid: ptr MacAddr; ssid: ptr MacSsid; scanMode: uint8;
-                   durationScan: uint32): cint {.exportc, cdecl.} =
+proc bl_main_scan*(netifRaw: pointer; fixedChannels: ptr uint16; channelNum: uint16;
+                   bssid, ssid: pointer; scanMode: uint8;
+                   durationScan: uint32): CpsFuture[cint] =
+  let netif = cast[ptr Netif](netifRaw)
   if netif == nil:
-    return -1
+    return completedLocalFuture(-1.cint)
   if channelNum != 0 and bl_get_fixed_channels_is_valid(fixedChannels, channelNum) == 0:
-    return -22 # EINVAL
+    return completedLocalFuture(-22.cint) # EINVAL
   var scanu: array[SizeScanuPara, uint8]
   zero(addr scanu[0], scanu.len)
   if channelNum != 0:

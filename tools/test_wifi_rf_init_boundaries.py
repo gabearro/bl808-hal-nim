@@ -25,7 +25,7 @@ proc rfPriSnapshotStage(tag: uint32) = discard
 '''
     if "proc writeRfPriStaticInit(" in rf:
         code += procedure(rf, "writeRfPriStaticInit")
-    init = procedure(rf, "rf_pri_init")
+    init = procedure(rf, "initializeRfPri")
     prefix = init[init.index("  rfPriSnapshotStage(0xF400"):]
     prefix = prefix.split("\n  if not useBl808ColdDefaults:\n    rfPriWifiPllConfig()", 1)[0]
     code += "proc initializePrePll() =\n  const useBl808ColdDefaults = false\n"

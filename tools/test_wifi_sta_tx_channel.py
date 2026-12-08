@@ -37,6 +37,8 @@ type
     contextIndexOrMarker: uint8
   ChanEnv = object
     currentCtxt: pointer
+  Rf = object
+    channelFreqMhz264: uint32
 var
   sm: Sm
   conn: Conn
@@ -44,13 +46,19 @@ var
   contexts: array[MAX_VIFS, ChanCtxtView]
   chanEnv: ChanEnv
   chanCtxtEpochs: array[MAX_CHAN_CTXT, uint32]
+  chanCtxtLinkEpochs, rxVifEpochs: array[MAX_VIFS, uint32]
+  txResetEpoch, switchSerial: uint32
+  smOwn: tuple[op: Op]
   phy: PhyEnvView
+  rf: Rf
   calls: seq[string]
   programmed: seq[uint32]
+  duringRxDrain: proc()
   powerUpdates: int
   retuneTypeDuringRfc: bool
   reclaim: uint32
   reclaimQueries: int
+  rfReady, failRfInit: bool
   irqEnabled = true
   nimFwBleWifiRoleWindowEnabled: uint32
   nimFwDbgStaTxChannelSource, nimFwDbgStaTxChannelReq0: uint32
@@ -59,6 +67,7 @@ var
 template volatileLoad(p: untyped): untyped = p[]
 template volatileStore(p, value: untyped) = p[] = value
 template phyEnvViewPtr(): ptr PhyEnvView = addr phy
+template rfRegs(): ptr Rf = addr rf
 proc smEnvView(): ptr Sm = addr sm
 proc connectInfoView(p: pointer): ptr Conn = cast[ptr Conn](p)
 proc irqSave(): uint32 =
@@ -68,6 +77,7 @@ proc irqRestore(saved: uint32) = irqEnabled = saved != 0
 proc vifChannelForIdx(i: uint8): ptr Vif = addr vifs[i]
 proc chanCtxtForIdx(i: uint8): ptr ChanCtxtView = addr contexts[i]
 proc chanEnvView(): ptr ChanEnv = addr chanEnv
+proc chanSwitchSerial(): uint32 = switchSerial
 proc selectedMgmtTxPower(): uint32 = 17
 proc crm_clk_set(bandwidth: uint32) = calls.add("clock")
 proc bl808MdmSetChannel(primary, center, bandwidth: uint32) = calls.add("modem")
@@ -76,12 +86,18 @@ proc rfPriApplyWb03RfcEntryBaseline() = discard
 proc pulsePhyChannelRfWindow() = discard
 proc rfc_config_channel(center: uint32) =
   programmed.add(center)
+  rf.channelFreqMhz264 = center and 0xFFF'u32
   if retuneTypeDuringRfc:
     phy.channelBandType = (phy.channelBandType and 0x00FF'u16) or 0x0100'u16
 proc rfPhyTraceCheckpoint(phase: uint32) = discard
 proc trpcLoadPowerFromConfig(kind: uint8) = calls.add("rate-power")
 proc rxl_timer_int_handler() = calls.add("rx-timer")
-proc rxl_cntrl_evt() = calls.add("rx-drain")
+proc rxl_cntrl_evt() =
+  calls.add("rx-drain")
+  if duringRxDrain != nil:
+    let callback = duringRxDrain
+    duringRxDrain = nil
+    callback()
 proc tpc_update_tx_power(unusedVifIdx: uint8) =
   doAssert irqEnabled
   calls.add("tx-power")
@@ -90,11 +106,22 @@ proc regWrite(address: uint; value: uint32) =
   doAssert address == MACHW_BASE + 0xDC and value == 0x1F0
   calls.add("mac-bandwidth")
 proc wifi_hosal_rf_turn_on() = calls.add("rf-on")
+proc wifiRfCoreReady(): bool = rfReady
+proc rfBankHasBl808WlanCal(): bool = false
+proc setBl808PhyChannel(channel: ptr ChanCtxtDefView) =
+  doAssert false
 proc wifiRfCoreInitMode(frequency, mode: uint32) =
-  doAssert frequency == 40_000_000 and mode == wifiBleCoex
+  doAssert frequency == 40_000_000
+  when defined(bl808WifiNativeWlanCalibration):
+    doAssert mode == 0
+  else:
+    doAssert mode == wifiBleCoex
   calls.add("rf-init")
+  rfReady = not failRfInit
+  if failRfInit: return
   for i in 0 ..< phy.initCfgWords.len:
     phy.initCfgWords[i] = 0
+proc wifiRfCoreInit(frequency: uint32) = wifiRfCoreInitMode(frequency, 0)
 proc phy_init(cfg: pointer) =
   var initCfgWords: array[9, uint32]
   if cfg != nil:
@@ -106,6 +133,7 @@ proc phy_init(cfg: pointer) =
   phy.initCfgWords = initCfgWords
   phy.primaryFreq = 2412
   phy.centerFreq1 = 2412
+  rf.channelFreqMhz264 = 2412
 proc nim_ble_coex_wifi_rf_reclaim_needed(): uint32 =
   inc reclaimQueries
   reclaim
@@ -118,9 +146,11 @@ def source(forced_freq: int = 0) -> str:
     tx = (FW / "tx_layer.nim").read_text()
     code = (object_type(layout, "ChanCtxtDefView") + object_type(rf, "PhyEnvView")
             + object_type(layout, "MmChanCtxtUpdatePayload"))
+    code += (FW / "op.nim").read_text()
     code += f"const WifiAuthForceFreq = {forced_freq}\n" + PLATFORM
     if "proc phyEnvCenter2Word(" in rf:
         code += procedure(rf, "phyEnvCenter2Word")
+    code += procedure(rf, "phyChannelTuneMatches")
     if "proc phyChannelMatches(" in rf:
         code += procedure(rf, "phyChannelMatches")
     code += procedure(rf, "phy_set_channel")
@@ -132,6 +162,7 @@ def source(forced_freq: int = 0) -> str:
         start = tx.index("var\n  nimFwStaTxPreparedBand:")
         code += tx[start:tx.index("proc wifi_nimfw_apply_sta_tx_channel", start)]
     code += procedure(tx, "wifi_nimfw_apply_sta_tx_channel")
+    code += procedure(tx, "wifiTryPrepareStaTxChannel")
     code += procedure(tx, "wifi_nimfw_prepare_sta_tx_channel")
     return code + r'''
 proc clearCalls() =
@@ -144,8 +175,18 @@ proc setup() =
   vifs = default(typeof(vifs))
   contexts = default(typeof(contexts))
   phy = default(PhyEnvView)
+  rf = default(Rf)
   reclaim = 0
+  rfReady = true
+  failRfInit = false
   retuneTypeDuringRfc = false
+  duringRxDrain = nil
+  chanEnv = default(ChanEnv)
+  chanCtxtLinkEpochs = default(typeof(chanCtxtLinkEpochs))
+  rxVifEpochs = default(typeof(rxVifEpochs))
+  txResetEpoch = 0
+  switchSerial = 0
+  discard opGo(smOwn.op)
   reclaimQueries = 0
   nimFwBleWifiRoleWindowEnabled = 0
   nimFwDbgStaTxRfRestore = 0
@@ -178,6 +219,37 @@ proc checkPrepared(expected: ChanCtxtDefView) =
 
 
 CASES = {
+    "rx_drain_changes_operating_channel": r'''
+setup()
+chanEnv.currentCtxt = addr contexts[0]
+let newer = ChanCtxtDefView(primFreq: 2462, centerFreq1: 2462, txPower: 16)
+duringRxDrain = proc() =
+  contexts[1].channel = newer
+  chanEnv.currentCtxt = addr contexts[1]
+  phy_set_channel(addr contexts[1].channel, 0)
+doAssert not wifiTryPrepareStaTxChannel()
+doAssert programmed == @[2462'u32]
+doAssert matches(newer) and powerUpdates == 0
+''',
+    "rx_drain_retires_tx_owner": r'''
+for event in 0..6:
+  setup()
+  duringRxDrain = proc() =
+    case event
+    of 0: discard opGo(smOwn.op)
+    of 1: opFinish(smOwn.op)
+    of 2: inc switchSerial
+    of 3: inc txResetEpoch
+    of 4: inc chanCtxtLinkEpochs[0]
+    of 5: inc rxVifEpochs[0]
+    else: contexts[0].channel.txPower = 16
+  doAssert not wifiTryPrepareStaTxChannel()
+  doAssert calls == @["rx-timer", "rx-drain"]
+  doAssert programmed.len == 0 and powerUpdates == 0
+  clearCalls()
+  doAssert wifiTryPrepareStaTxChannel()
+  checkPrepared(contexts[0].channel)
+''',
     "pending_join_ignores_previous_channel": r'''
 setup()
 vifs[0].state = 0
@@ -362,6 +434,12 @@ clearCalls()
 wifi_nimfw_prepare_sta_tx_channel()
 doAssert calls.len == 0 and programmed.len == 0
 doAssert nimFwDbgStaTxRfRestore == 2 and nimFwDbgStaTxRfFullRestore == 0
+
+rf.channelFreqMhz264 = 2412
+doAssert matches(expected), "the foreign retune must leave the PHY descriptor unchanged"
+wifi_nimfw_prepare_sta_tx_channel()
+checkPrepared(expected)
+doAssert rf.channelFreqMhz264 == expected.centerFreq1.uint32
 ''',
     "channel_and_power_changes": r'''
 for field in 0 .. 5:
@@ -431,6 +509,25 @@ doAssert phy.initCfgWords == expected
 doAssert matches(contexts[0].channel)
 doAssert calls[0 .. 2] == @["rf-on", "rf-init", "phy-init"]
 ''',
+    "failed_reclaim_retries_without_new_ble_request": r'''
+setup()
+doAssert wifiTryPrepareStaTxChannel()
+nimFwBleWifiRoleWindowEnabled = 1
+reclaim = 1
+failRfInit = true
+clearCalls()
+doAssert not wifiTryPrepareStaTxChannel()
+doAssert calls == @["rf-on", "rf-init"]
+reclaim = 0
+failRfInit = false
+clearCalls()
+doAssert wifiTryPrepareStaTxChannel()
+doAssert calls[0 .. 2] == @["rf-on", "rf-init", "phy-init"]
+doAssert nimFwDbgStaTxRfFullRestore == 2
+clearCalls()
+doAssert wifiTryPrepareStaTxChannel()
+doAssert calls.len == 0
+''',
     "sources_and_phy_contract": r'''
 setup()
 sm.primaryFreq = 2412
@@ -472,6 +569,12 @@ doAssert calls.len == 0 and programmed.len == 0
 @pytest.mark.parametrize("case", CASES)
 def test_sta_tx_channel(tmp_path: Path, mode: str, case: str) -> None:
     run_program(tmp_path, mode, source() + CASES[case])
+
+
+def test_native_reclaim_preserves_wlan_profile_across_retry(tmp_path: Path) -> None:
+    run_program(tmp_path, "checked",
+                source() + CASES["failed_reclaim_retries_without_new_ble_request"],
+                defines=("bl808WifiNativeWlanCalibration",))
 
 
 def test_detached_forced_channel(tmp_path: Path) -> None:

@@ -1,10 +1,11 @@
 """Keep management production tied to its original RX descriptor generation."""
 
 from pathlib import Path
+from textwrap import dedent, indent
 
 import pytest
 
-from test_wifi_disconnect_tx import procedure
+from test_wifi_disconnect_tx import FW, procedure
 from test_wifi_message_allocation import run_program
 from test_wifi_mgt_message_lifetime import run_lifetime
 from test_wifi_mgt_receive import management_source
@@ -42,6 +43,42 @@ proc reuse() =
   # Same peer and address, but a different RX allocation.
   frame.body[0] = 0xA5
 '''
+
+
+@pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
+def test_unassociated_join_response_retry_after_allocation_failure(tmp_path: Path, mode: str) -> None:
+    upper = (FW / "rx_upper.nim").read_text()
+    unassociated = upper.split("# Non-associated path:", 1)[1]
+    dispatch = unassociated.split("    if frameTypeBits == 0:", 1)[1].split(
+        "    elif frameTypeBits == 8:", 1)[0]
+    run_program(tmp_path, mode, source() + r'''
+proc rxAddrPtr(p: pointer): pointer = p
+proc c_memcmp(a, b: pointer; length: int): int = (not equalMem(a, b, length)).int
+proc rxu_cntrl_protected_handle(p: ptr uint8; flags: uint32): uint8 = 1
+proc receiveUnassociated(param: pointer) =
+  let env = rxuCntrlEnvView()
+  let frame = addr frame
+  let frameControl = frame.frameControl
+  let hwFlags = rx.hwFlags
+  var returnValue: uint32
+  template doReturn() = return
+''' + indent(dedent(dispatch), "  ") + r'''
+for subtype in [0xB0'u16, 0x10, 0x30]:
+  reset(subtype, 0, 255)
+  env.bssidSeq = 0xFFFF
+  frame.seqCtrl = 0x0010
+  env.seqCtrl = frame.seqCtrl
+  allocationFailure = true
+  receiveUnassociated(addr desc)
+  doAssert sent == 0 and allocationCalls == 1
+  allocationFailure = false
+  frame.frameControl = subtype or 0x0800
+  env.frameCtrl = frame.frameControl
+  receiveUnassociated(addr desc)
+  doAssert sent == 1 and allocationCalls == 2, "failed allocation suppressed a valid retry"
+  receiveUnassociated(addr desc)
+  doAssert sent == 1 and allocationCalls == 2, "published response did not suppress its duplicate"
+''')
 
 
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])

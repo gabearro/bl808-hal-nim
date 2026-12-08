@@ -65,6 +65,10 @@ SECTIONS
         *(.text .text.*)
         *(.rodata .rodata.*)
         *(.srodata .srodata.*)
+        /* Nim ARC emits these statically initialized descriptors as data.
+         * Wi-Fi continuations use them from flash through their type pointers. */
+        *swifi@*.nim.c.o(.data.NTIv2__*)
+        *swifi.nim.c.o(.data.NTIv2__*)
 
         . = ALIGN(4);
         _bl_static_fw_cfg_entry_start = .;

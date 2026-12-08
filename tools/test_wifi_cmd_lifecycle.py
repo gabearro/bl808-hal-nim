@@ -10,19 +10,27 @@ from test_wifi_cmd_submission import CHECKS as SUBMISSION_CHECKS, CMDS, WIFI, pr
 from test_wifi_disconnect_tx import ROOT, procedure
 
 ADAPTER = r"""
-proc eventWait(event: pointer; bits: uint32; clear, all: cint;
-               ticks: uint32): uint32 {.cdecl.} =
+proc waitForCommand(future: CpsFuture[cint]): cint =
   inc waitCalls
-  if (loadU32(event, 0) and bits) != 0: return loadU32(event, 0) and bits
-  if onWait != nil:
-    let action = onWait
-    onWait = nil
+  runPosted()
+  if not future.finished:
+    if onWait != nil:
+      let action = onWait
+      onWait = nil
+      action()
+    elif not forceTimeout:
+      finishAck()
+      finishCfm()
+    runPosted()
+    if not future.finished and forceTimeout:
+      expireTimer()
+      runPosted()
+  doAssert future.finished
+  if onEventDelete != nil:
+    let action = onEventDelete
+    onEventDelete = nil
     action()
-  elif not forceTimeout:
-    finishAck()
-    finishCfm()
-  if forceTimeout: return 0
-  loadU32(event, 0) and bits
+  future.read()
 """
 
 CHECKS = r"""
@@ -32,11 +40,12 @@ proc sourceMessage(size = 12'u; declared = 4'u32): pointer =
   storeU32(result, LmacMsgParamLenOff, declared)
 proc sendSource(source: pointer; blocking = false): cint =
   if blocking: storeU16(source, LmacMsgIdOff, MM_RESET_REQ)
-  blSendMsg(cast[ptr BlHw](H()), ptrAt(source, 8), blocking.cint, MM_RESET_CFM, nil)
+  if blocking: waitForCommand(blSendMsgAsync(H(), ptrAt(source, 8), 1, MM_RESET_CFM, nil))
+  else: blSendMsg(cast[ptr BlHw](H()), ptrAt(source, 8), 0, MM_RESET_CFM, nil)
 proc requestWithBuffer(): cint =
   let source = sourceMessage()
   storeU16(source, LmacMsgIdOff, MM_RESET_REQ)
-  blSendMsg(cast[ptr BlHw](H()), ptrAt(source, 8), 1, MM_RESET_CFM, addr reply[0])
+  waitForCommand(blSendMsgAsync(H(), ptrAt(source, 8), 1, MM_RESET_CFM, addr reply[0]))
 proc checkReleased() =
   doAssert liveAllocations() == 0, "command or source left without an owner"
   doAssert loadU32(H(), MgrQueueSzOff) == 0
@@ -190,11 +199,17 @@ for state in [false, true]:
     finishAck()
     discard cmdMgrLlind(H(), command)
     checkReleased()
-  elif TestCase == "event_failure":
-    eventFailure = true
-    doAssert request(false) == -Enomem
-    doAssert publications == 0
-    eventFailure = false
+  elif TestCase == "wait_capacity":
+    var futures: array[RwnxCmdMaxQueued.int, CpsFuture[cint]]
+    for i in 0 ..< futures.len:
+      futures[i] = submitFuture(false)
+      doAssert not futures[i].finished
+    let rejected = submitFuture(false)
+    doAssert rejected.finished and rejected.read() == -Enomem
+    for future in futures:
+      finishAck()
+      runPosted()
+      doAssert future.read() == 0
     checkReleased()
   elif TestCase == "deferred_failure":
     doAssert request() == 0
@@ -231,13 +246,9 @@ for state in [false, true]:
 def program(case: str, mutation: str | None = None) -> str:
     source = submission_program("unused").split('\nconst TestCase = "', 1)[0]
     source += SUBMISSION_CHECKS.split("for state in [false, true]:", 1)[0]
-    source = source.replace("var\n  allocations:", "var\n  onWait, onAck, onCommandFree, onEventDelete: proc()\n  forceTimeout, eventFailure: bool\n  callbackCalls, callbackReturn: cint\n  reply: array[16, uint8]\n  allocations:", 1)
-    source = source.replace(procedure(source, "eventWait"), ADAPTER)
-    source = source.replace("proc eventCreate(): pointer {.cdecl.} = osMalloc(4)",
-                            "proc eventCreate(): pointer {.cdecl.} =\n  if eventFailure: nil else: osMalloc(4)")
+    source = source.replace("var\n  allocations:", "var\n  onWait, onAck, onCommandFree, onEventDelete: proc()\n  forceTimeout: bool\n  callbackCalls, callbackReturn: cint\n  reply: array[16, uint8]\n  allocations:", 1)
+    source = source.replace(procedure(source, "waitForCommand"), ADAPTER)
     source = source.replace("        inc commandFrees\n", "        inc commandFrees\n        if onCommandFree != nil:\n          let action = onCommandFree\n          onCommandFree = nil\n          action()\n")
-    source = source.replace("proc eventDelete(event: pointer) {.cdecl.} = freeMemory(event)",
-                            "proc eventDelete(event: pointer) {.cdecl.} =\n  freeMemory(event)\n  if onEventDelete != nil:\n    let action = onEventDelete\n    onEventDelete = nil\n    action()")
     init = procedure((WIFI / "cmds.nim").read_text(), "bl_cmd_mgr_init")
     # The submission harness omits the unused exported print/drain table slots.
     normalized_init = init.replace("  storePtr(cmdMgr, MgrPrintOff, cast[pointer](cmdMgrPrint))\n", "").replace(
@@ -250,9 +261,9 @@ def program(case: str, mutation: str | None = None) -> str:
         replacements = {
             "length": [("  if loadU32(source, LmacMsgParamLenOff) > CmdMaxParamLen: return Emsgsize\n", "")],
             "retention": [("  let pending = cmdMailboxOwner(cmdMgr) == cmd\n", "  let pending = false\n")],
-            "result": [("  let completionError = loadI32(cmd, CmdResultOff)\n", "  let completionError = 0'i32\n")],
+            "result": [("    let status = -loadI32(cmd, CmdResultOff)\n", "    let status = 0.cint\n")],
             "reply": [("  if error != 0: storePtr(cmd, CmdE2aMsgOff, nil)\n", "")],
-            "event": [("  storePtr(cmd, CmdCompleteOff, nil)\n", "")],
+            "event": [("    storePtr(cmd, CmdCompleteOff, nil)\n", "")],
             "pin": [("      storeU16(cmd, CmdFlagsOff, loadU16(cmd, CmdFlagsOff) or RwnxCmdFlagCallback)\n", "")],
             "nested": [("    if frame.manager == cmdMgr and frame.message == msg:\n      cmdMgrUnlock(cmdMgr)\n      return 0\n", "")],
             "source": [("  storePtr(cmd, CmdA2eMsgOff, nil)\n", "")],
@@ -270,7 +281,7 @@ def program(case: str, mutation: str | None = None) -> str:
 
 CASES = ["oversize", "truncated", "nil_source", "limit", "busy", "busy_blocking",
          "timeout_ack", "timeout_cfm", "timeout_deferred", "timeout_batch", "drain_wait",
-         "drain_pending", "callback_drain", "callback_decline", "stale_ack", "event_failure",
+         "drain_pending", "callback_drain", "callback_decline", "stale_ack", "wait_capacity",
          "deferred_failure", "init_pending", "timeout_cfm_buffer", "late_event_delete",
          "zero_capacity", "drain_reentry", "nested_confirmation", "callback_drain_pending", "callback_reinit",
          "nested_same_message", "nested_distinct_message"]

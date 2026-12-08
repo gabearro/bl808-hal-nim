@@ -103,6 +103,8 @@ include wifi/fw/message_identity
 include wifi/fw/layout_types
 include wifi/fw/global_state
 include wifi/fw/runtime_helpers
+when defined(bl808WifiDiagSaeTx):
+  include wifi/fw/sae_tx_trace
 include wifi/fw/ap_control_reserve
 when defined(bl808m0):
   include wifi/fw/postponed_tx_work
@@ -126,6 +128,7 @@ include wifi/fw/channel_protection
 include wifi/fw/station_sa_query
 include wifi/fw/scan_machine
 include wifi/fw/station_sm
+include wifi/fw/station_mgmt_tx
 include wifi/fw/scan_station_ap_me
 include wifi/fw/rate_control
 include wifi/fw/tx_layer

@@ -193,7 +193,7 @@ for code in 0'u32 .. 255'u32:
   var expected = registerStorage
   expected[0x84 div 4] = (expected[0x84 div 4] and 0xC0FFC0FF'u32) or
     ((code and 63) shl 24) or ((code and 63) shl 8)
-  writeRfRccalSearchCode(addr rf70.rccalReplay84, code and 63)
+  writeRfRccalSearchCode(addr rf70.rccalReplay84, code)
   doAssert calibration == before and registerStorage == expected,
     "RCCAL search must own only RF84's two search lanes"
   doAssert events == @[(cast[uint](addr rf70.rccalReplay84), expected[0x84 div 4])]
@@ -442,7 +442,7 @@ proc writeRfPriFixedValueRegs() = discard
 proc rfPriWifiPllConfig() = discard
 proc prepareBl808RfColdRegisters() = discard
 proc rfPriApplyWb03RfcEntryBaseline() = discard
-proc runRfPriLoFcal() = discard
+proc runRfPriLoFcal(): bool = true
 proc runRfPriLoAcal() = discard
 proc runRfPriRoscal() = discard
 proc runRfPriRccal() =
@@ -450,10 +450,10 @@ proc runRfPriRccal() =
   let upper = measuredWord and 63
   updateReg32(addr rf70.rccalReplay84, 0xC0C0C0C0'u32,
     upper or (upper shl 8) or (upper shl 16) or (upper shl 24))
-proc runRfPriTxcal() = discard
-proc runRfPriBzTxcal() = discard
+proc runRfPriTxcal(): bool = true
+proc runRfPriBzTxcal(): bool = true
 proc rfPriSeedBzTxcalFallbackRecords() = discard
-proc runRfPriRxcal() = discard
+proc runRfPriRxcal(): bool = true
 proc rfPriSnapshotStage(tag: uint32) = discard
 proc rfPriReplayWb03Rf70FromTxcalCalWords() = discard
 proc replayRfPriCalRegisters() =
@@ -466,7 +466,7 @@ proc replayRfPriCalRegisters() =
     if "proc rfPriApplyWb03RccalSeed(" in rf:
         code += procedure(rf, "rfPriApplyWb03RccalSeed")
     code += full_calibration_sequence_source(rf)
-    code += procedure(rf, "rf_pri_init")
+    code += procedure(rf, "initializeRfPri")
     return code
 
 
@@ -489,8 +489,8 @@ for board in [false, true]:
       expected[2] = measuredWord
       case path
       of 0: runRfPriFullCalRestoreBaseline()
-      of 1: rf_pri_init(1, 0)
-      else: rf_pri_init(0, 0)
+      of 1: initializeRfPri(1, 0)
+      else: initializeRfPri(0, 0)
       doAssert calibration == expected, "calibration follow-up replaced measured RCCAL records"
       doAssert calibrationReplays == (if path == 2: 1 else: 0),
         "only warm initialization replays saved calibration registers"
@@ -510,7 +510,7 @@ for cold in [0'u32, 1]:
     measuredWord = calibration[2]
     let initial = randomWord() and 0xFFFFFFDF'u32
     rf70.synthCtrl2c = initial
-    rf_pri_init(cold, 0)
+    initializeRfPri(cold, 0)
     doAssert rf70.synthCtrl2c == (initial or 0x4027'u32),
       "RF initialization omitted the vendor synthesizer bit-5 enable"
 ''')

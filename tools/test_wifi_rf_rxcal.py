@@ -78,7 +78,10 @@ proc waitRfUs(us: uint32) = events.add((0'u, us))
 proc rfPhyTraceCheckpoint(tag: uint32) = checkpoints.add(tag)
 proc rfPriApplyWb03RuntimeLatches() = inc workarounds
 proc rfPriApplyWb03RxcalTosdacLatch() = inc workarounds
-proc rfPriConfigChannelForCal(channel: int) = events.add((1'u, channel.uint32))
+var calChannelReady = true
+proc rfPriConfigChannelForCal(channel: int): bool =
+  events.add((1'u, channel.uint32))
+  calChannelReady
 '''
     for name in (
         "rfCalibRf70ReplayLowBandWord", "rfPriRf70ReplayWindow0Nibble", "waitRfMeasurementReady",
@@ -465,7 +468,9 @@ const searchSites = [0x33e'u32, 0x36c, 0x3a2, 0x3d4]
 proc saveRfPriCalState(): uint32 =
   events.add(saveEvent)
   return 0xCA1'u32
-proc prepareRfPriRxcal() = events.add(setupEvent)
+proc prepareRfPriRxcal(): bool =
+  events.add(setupEvent)
+  true
 proc searchRfRxcalParam(parameter: uint32; center, delta: int32):
     tuple[ok: bool, value: int32, power: uint32] =
   doAssert searchInputs.len < 4

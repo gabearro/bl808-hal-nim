@@ -57,10 +57,6 @@ const
   IpcE2aMsgParamLenOff = 4'u
   IpcE2aMsgParamOff = 8'u
 
-  OpEventGroupCreateOff = 36'u
-  OpEventGroupDeleteOff = 40'u
-  OpEventGroupSendOff = 44'u
-  OpEventGroupWaitOff = 48'u
   OpMutexCreateOff = 148'u
   OpMutexLockOff = 156'u
   OpMutexUnlockOff = 160'u

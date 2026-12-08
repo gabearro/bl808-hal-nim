@@ -263,8 +263,8 @@ def test_wifi_mgmr_scan_uses_semantic_broadcast_bssid_names():
         ROOT / "src/bl808/wifi/support/mgmr_facade_parts/scan_connect.nim"
     ).read_text()
 
-    body = scan_connect.split("proc wifi_mgmr_scan*", 1)[1].split(
-        "proc wifi_mgmr_sta_connect*", 1
+    body = scan_connect.split("proc submitScan()", 1)[1].split(
+        "proc wifi_mgmr_scan*", 1
     )[0]
 
     for expected in [
@@ -579,7 +579,7 @@ def test_wifi_async_lifecycle_uses_event_futures_not_poll_loops():
     assert "proc wifiConfigureServiceHook*" in wifi
     assert "proc wifiSetBleCoexistenceMode*" in wifi
     assert "proc wifiStaKeepaliveAckOkCount*" in wifi
-    assert "addSchedulerTimedPollHook(wifiServicePollHook, readTick())" in wifi
+    assert "addSchedulerTimedPollHook(wifiServicePollHook, readTick() + 1'u64)" in wifi
     for relative_path, name, value_type, slot in [
         ("service_futures_parts/waits.nim", "wifiBeginScanWait", "uint32", "wifiScanFuture"),
         ("service_futures_parts/waits.nim", "wifiBeginConnectWait", "WifiError", "wifiConnectFuture"),
@@ -591,14 +591,8 @@ def test_wifi_async_lifecycle_uses_event_futures_not_poll_loops():
         constructor = f"let fut = newLocalCpsFuture[{value_type}]()"
         assignment = f"{slot} = fut"
         assert body.index(constructor) < body.index(assignment) < body.index("return fut")
-    assert "proc wifi_main_service_step*" in wifi_fw
-    assert "proc wifi_main_poll_once*" in wifi_fw
-    assert "WifiMainServiceMode = enum" not in wifi_fw
-    assert "wifiServiceNonblocking" not in wifi_fw
-    assert "wifiServiceBlockingIdle" not in wifi_fw
-    assert "proc wifiMainServiceStep(blockWhenIdle = false): bool" in wifi_fw
-    assert "proc wifiMainServiceNonblocking(): bool" in wifi_fw
-    assert "proc wifiMainServiceBlockingIdle(): bool" in wifi_fw
+    assert "proc wifiFirmwareServiceStep*()" in wifi_fw
+    assert "proc wifiFirmwareServiceTx*()" in wifi_fw
     assert "proc wifiMainHasPendingWork(): bool" in wifi_fw
     assert "proc wifiMainHasPendingWork(): bool {.inline.}" not in wifi_fw
     assert "proc wifiEventPendingWork(): bool {.inline.}" in wifi_fw
@@ -608,9 +602,7 @@ def test_wifi_async_lifecycle_uses_event_futures_not_poll_loops():
     assert "proc wifiResetEventPending" not in wifi_fw
     assert "proc wifiMainModeFromAbi" not in wifi_fw
     assert "proc wifiUpdateMacPlCtrl() {.inline.}" in wifi_fw
-    assert "proc wifiWaitForWorkIfIdle(blockWhenIdle, hasWork: bool): bool" in wifi_fw
     assert "proc wifiDrainScheduledWork(): bool" in wifi_fw
-    assert "wifiMainServiceStep(blockWhenIdle != 0'u8)" in wifi_fw
     assert "keEnvEventField()[] != 0" in wifi_fw
     assert "wifiEventPendingWork() or wifiKernelTimerPendingWork() or" in wifi_fw
     assert "wifiMmTimerPendingWork() or wifiMessagePendingWork()" in wifi_fw
@@ -618,13 +610,6 @@ def test_wifi_async_lifecycle_uses_event_futures_not_poll_loops():
     assert "KeTaskInitSpec = object" in wifi_fw
     assert "let taskSpecs = [" in wifi_fw
     assert "for spec in taskSpecs:" in wifi_fw
-    assert "if blockWhenIdle and not result:" in wifi_fw
-    assert "wifiMainServiceStep(blockWhenIdle = true)" in wifi_fw
-    assert "discard wifiMainServiceNonblocking()" in wifi_fw
-    wifi_main_body = wifi_fw.split(
-        "proc wifi_main*(param: pointer) {.exportc, cdecl.} =", 1
-    )[1]
-    assert "discard wifiMainServiceBlockingIdle()" in wifi_main_body
     sleep_body = nim_procedure(wifi_fw, "bl_sleep_schedule")
     nap_body = wifi_fw.split("proc bl_nap_calculate*", 1)[1].split(
         "proc bl_nap_call*", 1
@@ -644,13 +629,8 @@ def test_wifi_async_lifecycle_uses_event_futures_not_poll_loops():
         "MACHW_BASE + 0x128'u + i * 4",
     ]:
         assert forbidden not in nap_body
-    wifi_step = wifi_fw.split(
-        "proc wifiMainServiceStep(blockWhenIdle = false): bool =", 1
-    )[1].split(
-        "proc wifi_main_service_step*", 1
-    )[0]
+    wifi_step = nim_procedure(wifi_fw, "wifiFirmwareServiceStep")
     assert "wifiUpdateMacPlCtrl()" in wifi_step
-    assert "result = wifiWaitForWorkIfIdle(blockWhenIdle, wifiMainHasPendingWork())" in wifi_step
     assert "if wifiDrainScheduledWork():" in wifi_step
     assert "ke_timer_schedule()" not in wifi_step
     assert "mm_timer_schedule()" not in wifi_step
@@ -659,7 +639,7 @@ def test_wifi_async_lifecycle_uses_event_futures_not_poll_loops():
     assert "macTimeNow()" not in wifi_step
     assert "ipc_emb_wait()" not in wifi_step
     wifi_drain = wifi_fw.split("proc wifiDrainScheduledWork(): bool =", 1)[1].split(
-        "proc wifiMainServiceStep", 1
+        "proc wifiFirmwareServiceStep", 1
     )[0]
     wifi_events = wifi_fw.split("proc wifiDispatchScheduledEvent(): bool =", 1)[1].split(
         "proc wifiDrainScheduledWork", 1
@@ -775,21 +755,16 @@ def test_wifi_async_lifecycle_uses_event_futures_not_poll_loops():
     assert "true" in kernel_event_body
     assert "high(uint32)" not in ble_step
     assert "while true:" not in ble_step
-    assert "proc wifi_main_poll_once() {.importc, cdecl.}" in wifi_support
+    assert "proc wifi_main_poll_once()" not in wifi_support
     assert "proc ke_evt_schedule() {.importc, cdecl.}" not in wifi_support
-    poll_once_body = wifi_support.split("proc vendorPollOnce()", 1)[1].split(
-        "proc vendorPollFor", 1
+    service_body = wifi_support.split("proc wifiBackendServiceStep*", 1)[1].split(
+        "proc bl808_wifi_backend_next_delay_us", 1
     )[0]
-    assert "wifi_main_poll_once()" in poll_once_body
-    assert "ipc_emb_wait()" not in poll_once_body
-    drain_body = wifi_support.split("proc vendorDrainScheduledWork()", 1)[1].split(
-        "proc vendorPollOnce()", 1
-    )[0]
-    assert "wifi_main_poll_once()" in drain_body
-    assert "ke_evt_schedule()" not in drain_body
+    assert service_body.count("wifiFirmwareServiceStep()") == 1
+    assert "ipc_emb_wait()" not in service_body
 
     scan_body = wifi.split("proc wifiScanAsync*", 1)[1].split(
-        "proc wifiConnect*", 1
+        "proc wifiConnectAsync*", 1
     )[0]
     connect_body = wifi.split("proc wifiConnectAsync*", 1)[1].split(
         "when defined(bl808WifiNimFw) and defined(bl808WifiNimFwDiag)", 1
@@ -802,26 +777,15 @@ def test_wifi_async_lifecycle_uses_event_futures_not_poll_loops():
         assert "while waited <" not in body
 
 
-def test_wifi_sync_connect_services_nim_firmware_tx():
+def test_wifi_service_has_no_legacy_entry_points():
     wifi = nim_source_with_includes(ROOT / "src/bl808/wifi.nim")
-
-    body = wifi.split(
-        "proc wifiConnect*(ssid, password: string, channel: uint8 = 0): WifiError =",
-        1,
-    )[1].split(
-        "proc wifiConnectAsync*",
-        1,
-    )[0]
-    wait_body = body.split("if wifiBackendUsesEventFutures():", 1)[1]
-
-    assert "wifiBackendPoll(8)" in wait_body
-    assert "wifiNimFirmwareServiceTx(8)" in wait_body
-    assert wait_body.index("wifiBackendPoll(8)") < wait_body.index(
-        "wifiNimFirmwareServiceTx(8)"
-    )
-    assert wait_body.index("wifiNimFirmwareServiceTx(8)") < wait_body.index(
-        "if wifiBackendConnectDone():"
-    )
+    support = nim_source_with_includes(ROOT / "src/bl808/wifi/support.nim")
+    firmware = nim_source_with_includes(ROOT / "src/bl808/wifi_fw.nim")
+    for name in ("wifiServicePump", "wifiWakeServiceOrPump", "bl808_wifi_backend_poll",
+                 "vendorPollOnce", "vendorPollFor", "wifiMainServiceBlockingIdle"):
+        assert name not in wifi + support + firmware
+    for name in ("wifiInit", "wifiConnect", "wifiDisconnect", "wifiStartAp", "wifiStopAp"):
+        assert f"proc {name}*(" not in wifi
 
 
 def test_wifi_firmware_hardware_waits_are_bounded_for_cps_runtime():
@@ -4037,11 +4001,11 @@ def test_wifi_apm_start_request_builder_uses_semantic_country_ie_names():
 
     for expected in [
         "let apmStartReq = blMsgZalloc(APM_START_REQ, TASK_APM, DRV_TASK_ID, SizeApmStartReq)",
-        "if apmStartReq == nil: return -Enomem",
+        "if apmStartReq == nil: return completedLocalFuture(-Enomem.cint)",
         "storeU8(apmStartReq, ApmChanOff + ScanChanBandOff, NL80211_BAND_2GHZ)",
         "copyMem(ptrAt(apmStartReq, ApmSsidOff + MacSsidArrayOff), ssid, ssidLen)",
         "storeU8(apmStartReq, ApmBcnBufLenOff, fillCountryIe(ptrAt(apmStartReq, ApmBcnBufOff)))",
-        "blSendMsg(blHw, apmStartReq, 1, APM_START_CFM, cfm)",
+        "blSendMsgAsync(blHw, apmStartReq, 1, APM_START_CFM, cfm)",
     ]:
         assert expected in start_body
 
@@ -5725,10 +5689,11 @@ def test_wifi_auth_handler_uses_semantic_auth_frame_overlay():
         "let status = frame.statusCode",
         "let algorithm = frame.authAlgo",
         "let sequence = frame.authSeq",
-        "handleSae(smAuthSaeBodyPtr(frame), frameLen - 6, sequence, nil)",
+        "handleSae(smAuthSaeBodyPtr(frame), (frameLen - 6).csize_t,",
+        "sequence.uint32, status)",
         "smAuthSharedChallengePtr(frame)",
         "if frameLen < 6 or frameLen.uint32 > payloadLength - 32: return",
-        "if not smAuthResponseMatches(algorithm, expectedSequence): return",
+        "if not associating and not smAuthResponseMatches(algorithm, expectedSequence): return",
         "sm_connect_ind(WLAN_FW_AUTHENTICATION_FAIILURE.uint16, status)",
     ]:
         assert expected in body
@@ -8789,12 +8754,6 @@ def test_wifi_rf_bringup_dependency_is_explicit_and_objdump_recoverable():
     assert "when defined(bl808WifiUseBl808Rf):" not in fw_start
     assert "rf_init begin" not in fw_start
 
-    wifi_main = wifi_fw.split("proc wifi_main*", 1)[1].split(
-        "proc wifi_main_init", 1
-    )[0]
-    assert wifi_main.index("wifi_hosal_rf_turn_on()") < wifi_main.index(
-        "wifiRfCoreInit(40000000'u32)"
-    )
     assert "WlRfConfig {.packed.} = object" in wifi_fw
     assert "doAssert offsetof(WlRfConfig, paramLoadCallback) == 200" in wifi_fw
     wl_rf_config = wifi_fw.split("WlRfConfig {.packed.} = object", 1)[1].split(
@@ -17891,7 +17850,7 @@ def test_wifi_sm_deauth_send_uses_typed_frame_overlays():
 def test_wifi_sm_handle_connection_uses_typed_frame_overlays():
     wifi_fw = wifi_fw_policy_source()
 
-    body = wifi_fw.rsplit("proc sm_handle_connection*", 1)[1].split(
+    body = wifi_fw.rsplit("proc smSendDisconnectDeauth(", 1)[1].split(
         "proc sm_disconnect_process*", 1
     )[0]
 
@@ -17915,7 +17874,8 @@ def test_wifi_sm_handle_connection_uses_typed_frame_overlays():
         "if desc.hdrLen != 8 or desc.secTailLen != 8:",
         "if micLen != 18:",
         "cast[proc(a: pointer; b, c: uint16) {.cdecl.}](failureFn)",
-        "if txl_frame_push(frame, 3) != 0:\n    return",
+        "let queued = txl_frame_push(frame, 3)",
+        "if queued != 0:\n    return",
     ]:
         assert expected in body
 

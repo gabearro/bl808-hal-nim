@@ -145,11 +145,11 @@ def test_phy_entrypoints_have_only_vendor_channel_calls(tmp_path: Path, mode: st
         "proc pulsePhyChannelRfWindow() = discard",
         'proc pulsePhyChannelRfWindow() = calls.add("extra-pulse")',
     )
-    channel_stub = "  programmed.add(center)\n  if retuneTypeDuringRfc:"
+    channel_stub = "  programmed.add(center)\n"
     assert code.count(channel_stub) == 1
     code = code.replace(
         channel_stub,
-        '  programmed.add(center)\n  calls.add("rf-channel")\n  if retuneTypeDuringRfc:',
+        '  programmed.add(center)\n  calls.add("rf-channel")\n',
     )
     code += "var nimFwDbgPhyInitPhase: uint32\n" + rf_procedure(rf, "phyInitProgramInitialChannel")
     code += f"const Initial = {str(initial).lower()}\n"
@@ -183,7 +183,7 @@ def rfc_source() -> str:
     rf = RF.read_text()
     code = eventful(source(real_io=True)) + r'''
 proc waitRfUs(us: uint32) = events.add((0'u, us))
-proc waitBl808RfcUs(us: uint32) = events.add((5'u, us))
+proc waitBl808RfCalUs(us: uint32) = events.add((5'u, us))
 proc rf_pri_update_param(freq: uint32) = events.add((1'u, freq))
 proc rfPriApplyNotchParam(freq: uint32) = events.add((2'u, freq))
 proc rf_pri_set_channel_pwr_comp(index: uint32) = events.add((3'u, index))
@@ -256,7 +256,7 @@ for highPart in [0'u32, 1, 32768, 65535]:
 
 
 def calibration_source() -> str:
-    code = eventful(xtal_source()).replace("RfConfigChannelWaitLimit = 2", "RfConfigChannelWaitLimit = 5000")
+    code = eventful(xtal_source())
     code = code.replace("proc waitRfUs(us: uint32) = discard", "proc waitRfUs(us: uint32) = events.add((0'u, us))")
     code = code.replace("proc volatileLoad(p: ptr uint32): uint32 =", r'''
 var busyReads, statusReads: int
@@ -299,29 +299,39 @@ for row in 0 ..< 6:
       wanted[0xC0 div 4] = wanted[0xC0 div 4] and 0xFFFFEFFF'u32
       wanted[0xB8 div 4] = wanted[0xB8 div 4] and 0xFFFEFFFF'u32
       wanted[0xB0 div 4] = wanted[0xB0 div 4] and 0xEFFFFFFF'u32
-      rfPriConfigChannelForCal(channel)
+      doAssert rfPriConfigChannelForCal(channel)
       doAssert registerStorage == wanted and statusReads == 1,
         "private channel configuration changed RFBC unowned bits or the saved LO fields"
 ''')
 
 
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
-def test_private_channel_waits_for_both_busy_bits_before_returning(tmp_path: Path, mode: str) -> None:
+def test_private_channel_wait_is_bounded_and_restores_tune_on_failure(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, calibration_source() + r'''
 for mask in [0x00100000'u32, 0x01000000, 0x01100000]:
-  for delay in [0, 1, 4999, 5000, 10001]:
+  for delay in [0, 1, RfCalChannelMaxAttempts - 1, RfCalChannelMaxAttempts, high(int)]:
     channelSetup(4)
     busyMask = mask
     busyReads = delay
     let previous = nim_wifi_rf_config_channel_wait_timeout_count
-    rfPriConfigChannelForCal(9)
-    doAssert statusReads == delay + 1 and nim_wifi_rf_last_config_channel_status == 0,
-      "channel calibration returned while hardware remained busy"
-    doAssert nim_wifi_rf_config_channel_wait_timeout_count == previous + (delay div 5000).uint32
+    var before = registerStorage
+    let savedCalibration = calibration
+    let ready = delay < RfCalChannelMaxAttempts
+    let attempts = min(delay, RfCalChannelMaxAttempts - 1) + 1
+    doAssert rfPriConfigChannelForCal(9) == ready
+    doAssert statusReads == attempts
+    doAssert nim_wifi_rf_last_config_channel_status == (if ready: 0'u32 else: mask)
+    doAssert nim_wifi_rf_config_channel_wait_timeout_count == previous + uint32(not ready)
+    doAssert (rf70.txcalCtrlB8 and 0x10000) == 0
+    doAssert (rf70.channelCalStrobeB0 and 0x10000000) == 0
+    if not ready:
+      before[0xB8 div 4] = before[0xB8 div 4] and not 0x10000'u32
+      before[0xB0 div 4] = before[0xB0 div 4] and not 0x10000000'u32
+      doAssert registerStorage == before and calibration == savedCalibration
     var waits: seq[uint32]
     for event in events:
       if event.address == 0: waits.add(event.value)
-    doAssert waits.len == (delay + 1) * 4
+    doAssert waits.len == attempts * 4
     for i, wait in waits: doAssert wait == [10'u32, 50, 10, 50][i mod 4]
 ''')
 

@@ -12,12 +12,15 @@ from test_wifi_message_allocation import run_program
 
 EXTRA = r'''
 const WLAN_FW_AUTHENTICATION_FAIILURE = 2
+const SmAssociatingState = 7'u16
 var
   wpa_cbs: pointer
   smAuthExpected: SmAuthResponseExpectation
   callbacks: array[16, pointer]
   saeResult: int32
   saeBodies: seq[seq[uint8]]
+  saeStatuses: seq[uint16]
+  saeDeferralStamp: uint32
   authRequests: seq[tuple[sequence: uint16, challenge: seq[uint8]]]
   associations, warnings: int
   onSae, onLog: proc()
@@ -26,11 +29,12 @@ var
 proc smAuthFrameView(p: pointer): ptr SmAuthFrameView = cast[ptr SmAuthFrameView](p)
 proc smAuthSaeBodyPtr(p: ptr SmAuthFrameView): pointer = addr p.saeBodyFirst
 proc smAuthSharedChallengePtr(p: ptr SmAuthFrameView): pointer = addr p.sharedChallengeFirst
-proc saeHandler(body: pointer; length, sequence: uint16; context: pointer): int32 {.cdecl.} =
-  doAssert context == nil
+proc saeHandler(body: pointer; length: csize_t; sequence: uint32;
+                status: uint16): cint {.cdecl.} =
   var bytes = newSeq[uint8](length.int)
   if length > 0: copyMem(addr bytes[0], body, length.int)
   saeBodies.add(bytes)
+  saeStatuses.add(status)
   invoke(onSae)
   saeResult
 {.emit: "#include <stdarg.h>".}
@@ -51,6 +55,10 @@ proc sm_auth_send_pre(sequence: uint16; challenge: pointer) =
     copyMem(addr bytes[0], challenge, 128)
   authRequests.add((sequence, bytes))
 proc sm_assoc_req_send_pre() = inc associations
+proc sm_auth_send(sequence: uint16; challenge: pointer) =
+  sm_auth_send_pre(sequence, challenge)
+proc saeDeferTemporaryRefusal(stamp: uint32) =
+  saeDeferralStamp = stamp
 proc authResponse(algorithm, sequence: uint16; status = 0'u16;
                   body: openArray[uint8] = []): pointer =
   result = response(body, status)
@@ -80,7 +88,9 @@ proc authResponse(algorithm, sequence: uint16; status = 0'u16;
   callbacks[15] = cast[pointer](saeHandler)
   wpa_cbs = addr callbacks
   saeResult = 0
+  saeDeferralStamp = 0
   saeBodies.setLen(0)
+  saeStatuses.setLen(0)
   authRequests.setLen(0)
   associations = 0
   warnings = 0
@@ -147,12 +157,48 @@ for mutation in 0 .. 4:
 ''',
     "matched_failure_consumes_exchange": r'''
 for algorithm in [0'u16, 1'u16, 3'u16]:
-  let sequence = if algorithm == 3: 1'u16 else: 2'u16
-  let p = authResponse(algorithm, sequence, 17)
+  let p = authResponse(algorithm, 2, 17)
   sm_auth_handler(p)
   doAssert failures == @[(2'u16, 17'u16)]
   doAssert clears == @[SM_RSP_TIMEOUT_IND]
   doAssert smAuthExpected.txSequence == 0
+  finish(p)
+''',
+    "sae_commit_token_and_h2e_are_delivered_to_the_parser": r'''
+for status in [76'u16, 126'u16]:
+  let p = authResponse(3, 1, status, [19'u8, 0, 1])
+  saeResult = if status == 76: 1 else: 0
+  sm_auth_handler(p)
+  doAssert saeStatuses == @[status] and failures.len == 0
+  doAssert clears == @[SM_RSP_TIMEOUT_IND]
+  doAssert authRequests.len == 1 and authRequests[0].sequence ==
+    (if status == 76: 1'u16 else: 2'u16)
+  doAssert conn.retry == (if status == 76: 7'u8 else: 0'u8)
+  finish(p)
+''',
+    "sae_accepted_recovery_preserves_association_wait": r'''
+let p = authResponse(3, 2, body = [1'u8, 2, 3])
+let wait = smGo(SmAssocRspState)
+saeResult = 2
+sm_auth_handler(p)
+doAssert opCurrent(smOwn.op, wait) and clears.len == 0 and associations == 0
+doAssert authRequests.len == 1 and authRequests[0].sequence == 2
+finish(p)
+''',
+    "sae_commit_status_preserves_retries_or_rejects_the_active_group": r'''
+for (status, parseResult) in [(30'u16, -8'i32), (77'u16, 3'i32)]:
+  let p = authResponse(3, 1, status, [19'u8, 0])
+  saeResult = parseResult
+  sm_auth_handler(p)
+  doAssert saeStatuses == @[status] and authRequests.len == 0
+  if status == 30:
+    doAssert clears.len == 0 and failures.len == 0
+    doAssert smAuthExpected.txSequence == 1
+    doAssert saeDeferralStamp == smOwn.op.serial
+  else:
+    doAssert saeDeferralStamp == 0
+    doAssert clears == @[SM_RSP_TIMEOUT_IND]
+    doAssert failures == @[(2'u16, 77'u16)]
   finish(p)
 ''',
     "sae_failure_finishes_attempt": r'''
@@ -229,16 +275,26 @@ for sequence in 1'u16 .. 2'u16:
   let p = authResponse(3, sequence, body = [9'u8, 8, 7])
   sm_auth_handler(p)
   doAssert saeBodies == @[@[9'u8, 8, 7]] and failures.len == 0
-  doAssert clears == @[SM_RSP_TIMEOUT_IND]
-  doAssert authRequests.len == (if sequence == 1: 1 else: 0)
-  doAssert associations == (if sequence == 2: 1 else: 0)
-  if sequence == 1: doAssert authRequests[0].sequence == 2
-  if sequence == 2: doAssert conn.retry == 0
+  doAssert associations == 0
+  if sequence == 1:
+    doAssert clears == @[SM_RSP_TIMEOUT_IND]
+    doAssert conn.retry == 0
+    doAssert authRequests.len == 1 and authRequests[0].sequence == 2
+  else:
+    doAssert clears.len == 0 and authRequests.len == 0 and conn.retry == 7
   finish(p)
 let p = authResponse(3, 1)
 saeResult = -8
 sm_auth_handler(p)
 doAssert clears.len == 0 and failures.len == 0 and associations == 0
+finish(p)
+''',
+    "newer_peer_confirm_during_delivery_retry_preserves_wait": r'''
+let p = authResponse(3, 2, body = [1'u8, 2, 3])
+saeResult = 2
+sm_auth_handler(p)
+doAssert saeBodies.len == 1 and clears.len == 0 and failures.len == 0
+doAssert smAuthExpected.txSequence == 2 and associations == 0
 finish(p)
 ''',
     "unexpected_success_sequences_keep_timer": r'''

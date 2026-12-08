@@ -264,10 +264,8 @@ for row in 0 ..< 6:
   for value in channelFcalTable.mitems: value = Unwritten
   for value in channelAcalTable.mitems: value = Unwritten
   let bounds = VendorRange[row]
-  # Reach base 15; put the 21 exact targets at sweep indices 16..36.
-  sampleValues = @[bounds[0]-1, bounds[0]-1, bounds[0]-1, bounds[0]-1,
-                   bounds[1]+1, bounds[1]+1, bounds[1]+1]
-  for i in countdown(16, 1): sampleValues.add(VendorCnt[row][0] - i.uint16)
+  # Reach base 32 and put the 21 exact targets at sweep indices 0..20.
+  sampleValues = @[bounds[0]-1, bounds[0]-1, bounds[0]+1]
   for target in VendorCnt[row]: sampleValues.add(target)
   sampleValues.add(bounds[2]+1)
   for acalPhase in [false, true]:
@@ -286,7 +284,7 @@ for row in 0 ..< 6:
         codes[i] = if i mod 2 == 0: 31 else: 2
         halves[14+i] = (halves[14+i] and 0xFF00) or codes[i]
       else:
-        codes[i] = uint16((1 - i) and 0xFFFF)
+        codes[i] = uint16(34 - i)
         halves[14+i] = (halves[14+i] and 255) or ((codes[i] and 255) shl 8)
     if isAcal: runRfPriLoAcal()
     else: runRfPriLoFcal()
@@ -301,9 +299,9 @@ for row in 0 ..< 6:
 def test_fcal_sample_preserves_ready_and_unowned_bits(tmp_path: Path, mode: str) -> None:
     rf = RF.read_text()
     code = lo_source()
-    start = code.index("proc sampleRfFcalCount(): uint16 =")
+    start = code.index("proc sampleRfFcalCount(count: var uint16): bool =")
     end = code.index("proc rfPriWifiPllConfig()", start)
-    code = code[:start] + "proc sampleRfFcalCount(): uint16\n" + code[end:]
+    code = code[:start] + "proc sampleRfFcalCount(count: var uint16): bool\n" + code[end:]
     code += r'''
 const
   RfFcalWaitLimit = 2
@@ -320,7 +318,8 @@ for vector in 0 ..< 100:
   let before = registerStorage
   let wanted = (rf70.calResultA8 shr 16).uint16
   let stalls = nim_wifi_rf_fcal_wait_timeout_count
-  doAssert sampleRfFcalCount() == wanted
+  var count: uint16
+  doAssert sampleRfFcalCount(count) and count == wanted
   doAssert registerStorage == before
   doAssert mmioWrites == @[
     (cast[uint](addr rf70.fcalAc), before[0xAC div 4] or 0x10'u32),

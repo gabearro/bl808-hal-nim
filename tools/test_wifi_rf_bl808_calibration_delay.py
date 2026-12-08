@@ -53,24 +53,19 @@ proc check(us: uint32; values: seq[uint32]; polls: int; stuck = false) =
   let prior = nimFwDbgRfCalDelayFallbacks
   waitBl808RfCalUs(us)
   doAssert timerReads == polls + 1 and spins == polls and decrements == 33 * polls
-  doAssert fallback == (if stuck: @[us] else: @[])
+  let expectedDelay = us + uint32(us != 0)
+  doAssert fallback == (if stuck: @[expectedDelay] else: @[])
   doAssert nimFwDbgRfCalDelayFallbacks == prior + stuck.uint32
 
 check(0, @[100'u32, 100], 1)
 check(1, @[100'u32, 102], 1)
-check(10, @[100'u32, 103, 109, 110], 3)
-check(10, @[0xFFFFFFFC'u32, 0xFFFFFFFF'u32, 0, 5, 6], 4)
+check(10, @[100'u32, 103, 109, 110, 111], 4)
+check(10, @[0xFFFFFFFC'u32, 0xFFFFFFFF'u32, 0, 5, 6, 7], 5)
 check(50, @[100'u32, 99, 105, 110], Bl808RfCalDelayPollLimit, true)
 check(100, @[100'u32], Bl808RfCalDelayPollLimit, true)
 
-# The RFC countdown never reads the MAC timer. Seed zero still decrements once.
-for (us, seed) in [(0'u32, 0'u32), (1'u32, 16'u32), (20'u32, 320'u32), (100'u32, 1600'u32)]:
-  spinSeed = seed
-  timerReads = 0
-  spins = 0
-  decrements = 0
-  fallback.setLen(0)
-  waitBl808RfcUs(us)
-  doAssert expectSeed and timerReads == 0 and spins == 1
-  doAssert decrements == seed.int + 1 and fallback.len == 0
+# The first tick may land immediately after the initial read.
+check(1, @[100'u32, 100, 101, 102], 3)
+check(20, @[100'u32, 105, 119, 120, 121], 4)
+check(100, @[0xFFFFFFF0'u32, 9, 83, 84, 85], 4)
 ''')

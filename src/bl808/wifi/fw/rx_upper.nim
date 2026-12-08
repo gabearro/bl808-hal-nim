@@ -1148,14 +1148,11 @@ proc rxuDispatchMpdu(param: pointer; generation: uint32;
           if c_memcmp(addr2Ptr, cast[pointer](addr rxu_mgmt_dup_addr[0]), 6) == 0:
             doReturn()
 
-      env.bssidSeq = frame.seqCtrl
-      discard c_memcpy(cast[pointer](addr rxu_mgmt_dup_addr[0]), addr2Ptr, 6)
-
       if (env.frameCtrl and 0x4000) != 0:
         if rxu_cntrl_protected_handle(cast[ptr uint8](frame), hwFlags) == 0:
           doReturn()
 
-      # Management frame filter check (blob: rxu_mgt_frame_check at reloc 0x324)
+      # The filter records the sequence when the indication is ready to queue.
       let mgtAccepted = rxu_mgt_frame_check(param, 0xFF'u8)
       nimFwTrace2U32("[WIFI-NIMFW] rxu_mgt ", frameControl.uint32, mgtAccepted)
       returnValue = mgtAccepted

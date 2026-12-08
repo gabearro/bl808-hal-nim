@@ -24,7 +24,6 @@ proc osWaitAgain(state: var OsWaitState): bool =
     state.started = true
   let quantum = if state.forever: 100'u32
                 else: min(state.remainingUs, 100'u64).uint32
-  vendorPollOnce()
   delayMtimeUs(quantum)
   var now: uint64
   let hasClock = sampleMtimeUs(now)

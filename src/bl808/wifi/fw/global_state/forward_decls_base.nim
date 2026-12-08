@@ -55,6 +55,7 @@ proc txl_frame_push*(param: pointer, ac: uint8): uint8 {.exportc, cdecl, noinlin
 proc txl_frame_get*(length: uint32): pointer {.exportc, cdecl.}
 proc txl_tx_desc_pointer_plausible(txDescPointer: pointer): bool {.raises: [].}
 proc txl_get_seq_ctrl*(): uint16 {.exportc, cdecl, raises: [].}
+proc wifiTryPrepareStaTxChannel(): bool
 proc wifi_nimfw_prepare_sta_tx_channel*() {.exportc, cdecl.}
 proc tpc_update_frame_tx_power*(env: pointer, frameDesc: pointer) {.exportc, cdecl, raises: [].}
 proc txu_cntrl_protect_mgmt_frame*(param: pointer, hdrPtr: pointer, extraLen: uint32) {.exportc, cdecl, raises: [].}

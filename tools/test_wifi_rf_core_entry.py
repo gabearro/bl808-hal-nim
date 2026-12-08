@@ -217,12 +217,14 @@ proc getSecond(a, b: ptr uint8) {.cdecl.} =
   doAssert a == b
   b[] = 43
   doAssert a[] == 43
-proc modemInitCoreMode(frequency, restore: uint32; radioMode: RadioPhyMode) =
+var modemOk = true
+proc modemInitCoreMode(frequency, restore: uint32; radioMode: RadioPhyMode): bool =
   calls.add("modem")
   programmedFrequency = frequency
   programmedRestore = restore
   programmedMode = radioMode
   if rebindAt == 4: rebind()
+  modemOk
 '''
     code += rf_procedure(RF.read_text(), "wlInitModemAndPublish")
     code += rf_procedure(RF.read_text(), "wl_init")
@@ -354,6 +356,10 @@ when compiles(block:
     doAssert memories[0].config.status == 0x1111 and memories[1].config.status == 0x2222
     doAssert memories[0].env[9] == 0x5A and memories[1].env[9] == 0x5A
     doAssert ("modem" in calls) == (phase == 4)
+  setup()
+  modemOk = false
+  doAssert wl_init() == -1 and "modem" in calls
+  doAssert memories[0].config.status == 0 and memories[0].env[9] == 0x5A
 else:
   doAssert false, "WL capcode getter callback ABI omits its second pointer"
 ''')

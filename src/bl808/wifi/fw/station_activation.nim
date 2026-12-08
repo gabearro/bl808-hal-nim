@@ -259,6 +259,10 @@ proc smActivationApply(): bool =
   let sta = staInfoForIdx(staIdx)
   let keyPointerFlags = vifKeyPointers(vif).flags
   let securityState = vifSecurity(vif)
+  # BSS selection can negotiate PMF even when the host only requested
+  # capability. Publish that result to the MAC peer used by robust RX/TX.
+  if securityState.pmfCapable != 0:
+    sta.capabilityFlags = sta.capabilityFlags or 8
   let configuredControlPortState = 2'u8 - (keyPointerFlags and 1).uint8
   let wpaPending = securityState.cipher >= 2 and
     (nimFwWpaPendingMask and (1'u32 shl vifIdx)) != 0

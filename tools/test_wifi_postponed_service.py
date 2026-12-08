@@ -161,10 +161,10 @@ setup()
 for sta in stas.mitems: sta.postponedList = default(CoList)
 frameEnv.postponedCount = 0
 now = high(uint32) - 100
-wifi_nimfw_service_tx(1)
+wifiFirmwareServiceTx()
 doAssert reconcileCalls == 1 and readyCalls == 0
 now += 200
-wifi_nimfw_service_tx(1)
+wifiFirmwareServiceTx()
 doAssert reconcileCalls == 1 and readyCalls == 0
 doAssert triggers == 2 and confirmations == 2
 
@@ -174,21 +174,21 @@ ready = false
 requestPostponedTx()
 requestPostponedTx()
 doAssert notifications == 1 and interrupts
-wifi_nimfw_service_tx(1)
+wifiFirmwareServiceTx()
 doAssert readyCalls == 1 and sent.len == 0 and reconcileCalls == 1
-wifi_nimfw_service_tx(1)
+wifiFirmwareServiceTx()
 doAssert readyCalls == 1, "blocked work kept polling"
 
 ready = true
 postponedTxChannelReady()
 resetting = true
-wifi_nimfw_service_tx(1)
+wifiFirmwareServiceTx()
 doAssert readyCalls == 1 and sent.len == 0
 resetting = false
 sendHook = proc() =
   stas[0].postponedList.first = nil
   frameEnv.postponedCount = 0
-wifi_nimfw_service_tx(1)
+wifiFirmwareServiceTx()
 doAssert sent == @[(0, 0)] and notifications == 2
 
 stas[1].postponedList.first = addr frames[1]
@@ -197,19 +197,19 @@ now += PostponedTxReconcileUs
 sendHook = proc() =
   stas[1].postponedList.first = nil
   frameEnv.postponedCount = 0
-wifi_nimfw_service_tx(1)
+wifiFirmwareServiceTx()
 doAssert reconcileCalls == 2 and sent == @[(0, 0), (1, 1)]
 
 stas[0].postponedList.first = addr frames[0]
 frameEnv.postponedCount = 2
 requestPostponedTx()
 sendHook = proc() = dec frameEnv.postponedCount
-wifi_nimfw_service_tx(1)
+wifiFirmwareServiceTx()
 doAssert notifications == 4, "a full TX budget lost the next wake"
 sendHook = proc() =
   stas[0].postponedList.first = nil
   frameEnv.postponedCount = 0
-wifi_nimfw_service_tx(1)
+wifiFirmwareServiceTx()
 doAssert notifications == 4 and sent == @[(0, 0), (1, 1), (0, 0), (0, 0)]
 ''',
     "service_admission": r'''
@@ -378,7 +378,7 @@ proc txl_transmit_trigger() = inc triggers
 proc txl_frame_evt() = inc confirmations
 '''
         support += (FW / "postponed_tx_work.nim").read_text()
-        code += procedure((FW / "task_init_main.nim").read_text(), "wifi_nimfw_service_tx")
+        code += procedure((FW / "task_init_main.nim").read_text(), "wifiFirmwareServiceTx")
     return PLATFORM + declarations + support + code
 
 

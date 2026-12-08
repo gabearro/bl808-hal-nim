@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "src/bl808/wifi/fw"
 
 PLATFORM = r"""
+var scanuDiscoveryNeedsRefresh: bool
 const
   SCANU_MAX_RESULT_ENTRIES = 6
   IE_ID_SSID = 0'u8
@@ -117,6 +118,7 @@ CHECKS = r"""
 var replayToken: uint8
 
 proc setup(irq: bool) =
+  scanuDiscoveryNeedsRefresh = false
   hook = nil
   incoming = irq
   interruptsEnabled = irq
@@ -234,10 +236,12 @@ for irq in [false, true]:
   let mismatch = scanu_env
   scanu_rm_exist_ssid(addr filter, 3)
   doAssert mismatch == scanu_env and freed[3] == 0
+  doAssert not scanuDiscoveryNeedsRefresh
   setup(irq)
   scanu_env.entries[3].cachedRxuMgtInd = nil
   scanu_rm_exist_ssid(addr filter, 3)
   doAssert scanu_env.entries[3] == default(ScanuResultEntry)
+  doAssert scanuDiscoveryNeedsRefresh
   for count in freed: doAssert count == 0
   setup(irq)
   scanu_env.entries[3].valid = 0

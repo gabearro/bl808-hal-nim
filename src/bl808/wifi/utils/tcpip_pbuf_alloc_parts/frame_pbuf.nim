@@ -50,6 +50,14 @@ proc snapshotRxFrame(msduOffset: uint32; pkt: pointer; frame: var RxFrameSpans):
   true
 
 proc allocFramePbuf(frame {.byref.}: RxFrameSpans): ptr Pbuf =
+  # A contiguous Ethernet frame needs one heap block, regardless of DMA spans.
+  result = pbuf_alloc(PbufLink, frame.length, PbufRam)
+  if result != nil:
+    return
+  if frame.count == 1:
+    inc nimFwDbgPbufAllocFail
+    return
+  # A fragmented heap may still have room for the original span-sized chain.
   for index in 0 ..< frame.count.int:
     # Reserve lwIP's transmit headroom on the first fragment for echo replies.
     let layer = if index == 0: PbufLink else: PbufRaw
@@ -63,11 +71,20 @@ proc allocFramePbuf(frame {.byref.}: RxFrameSpans): ptr Pbuf =
 
 proc copyRxFramePbuf(frame {.byref.}: RxFrameSpans; packet: ptr Pbuf): bool =
   ## Copy only after the upload lease has been revalidated with IRQs masked.
-  var current = packet
-  for index in 0 ..< frame.count.int:
-    let fragment = frame.fragments[index]
-    if pbuf_take(current, fragment.data, fragment.length) != 0'i8:
-      inc nimFwDbgPbufTakeFail
-      return false
-    current = current.next
+  if packet.next == nil:
+    var offset = 0'u16
+    for index in 0 ..< frame.count.int:
+      let fragment = frame.fragments[index]
+      if pbuf_take_at(packet, fragment.data, fragment.length, offset) != 0'i8:
+        inc nimFwDbgPbufTakeFail
+        return false
+      offset += fragment.length
+  else:
+    var current = packet
+    for index in 0 ..< frame.count.int:
+      let fragment = frame.fragments[index]
+      if pbuf_take(current, fragment.data, fragment.length) != 0'i8:
+        inc nimFwDbgPbufTakeFail
+        return false
+      current = current.next
   true

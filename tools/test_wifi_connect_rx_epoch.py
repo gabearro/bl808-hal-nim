@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / "src/bl808/wifi/fw"
 
 PLATFORM = r"""
+var scanuDiscoveryNeedsRefresh: bool
 const
   MAX_VIFS = 2
   TASK_SM = 4'u8
@@ -46,6 +47,7 @@ const StatusCfmPayloadSize = sizeof(StatusCfmPayload).uint32
 var
   rxVifEpochs: array[MAX_VIFS, uint32]
   sm: SmEnv
+  scanu_env: tuple[filterSsidLen: uint8]
   vifs: array[MAX_VIFS, Vif]
   request: ConnectInfoView
   storage: array[2, array[860, uint8]]

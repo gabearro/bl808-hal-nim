@@ -2,12 +2,18 @@
 ##
 ## This replaces src/bl808/wifi_vendor_support.c for NimFW builds. It owns the
 ## OS-adapter function table, minimal lwIP/pbuf shims, WiFi manager facade, and
-## host/firmware polling loop used by the hardware validation tests.
+## host service step driven by the CPS scheduler.
 
 include size_options
 
 when defined(bl808m0) and defined(bl808WifiNimFw):
   import sdk_headers
+  import ../kernel/cps
+  from driver import bl606a0_wifi_init
+  from main import bl_main_if_add, bl_main_if_remove, bl_main_scan, bl_main_connect,
+    bl_main_request_connect_abort, bl_main_powersaving, bl_main_phy_up,
+    bl_main_apm_start, bl_main_apm_stop
+  from msg_tx import bl_send_add_if
   from ../sec import secOk, trngReadAll
   from ../kernel/jtaglog import hwValidationLogByte
   import ../wifi_fw

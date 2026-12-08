@@ -13,7 +13,7 @@ from test_wifi_rf_xtal_pll import xtal_source
 
 def cw_source() -> str:
     rf = RF.read_text()
-    code = xtal_source().replace("RfConfigChannelWaitLimit = 2", "RfConfigChannelWaitLimit = 5000")
+    code = xtal_source()
     code = code.replace(
         "proc volatileLoad(p: ptr uint32): uint32 =",
         "var events: seq[tuple[address: uint, value: uint32]]\n"
@@ -41,12 +41,14 @@ const
     114, 128, 144, 161, 181, 204, 229, 256, 288, 323, 362, 407, 456,
     512, 575, 645, 724, 812, 911, 1023]
 var
+  tuneInvalidations: int
   bl808RfChannelPowerComp: array[14, int16]
   bl808RfTempPowerComp, bl808RfTxGainComp: int16
   nim_wifi_rf_cw_start_count, nim_wifi_rf_cw_start_channel: uint32
   nim_wifi_rf_cw_start_channel_index, nim_wifi_rf_cw_start_power_index: uint32
   nim_wifi_rf_cw_start_sdm_div, nim_wifi_rf_cw_start_rf220: uint32
   nim_wifi_rf_cw_start_rf20c, nim_wifi_rf_cw_start_rf214, nim_wifi_rf_cw_start_rf218: uint32
+proc invalidatePhyChannelTune() = inc tuneInvalidations
 '''
     for name in (
         "startRfPriTxDfeForCal", "rfPriCwChannelIndex", "rfPriCwLoCalIndex",
@@ -64,6 +66,7 @@ proc cwSetup() =
   events.setLen(0)
   busyReads = 0
   statusReads = 0
+  tuneInvalidations = 0
   busyMask = 0x01100000
   nim_wifi_rf_cw_start_count = 0
   nim_wifi_rf_config_channel_wait_timeout_count = 0
@@ -165,7 +168,7 @@ for mask in 1 ..< 64:
 
 
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
-def test_cw_channel_programming_preserves_unowned_rfbc_fields(tmp_path: Path, mode: str) -> None:
+def test_cw_channel_programming_invalidates_tune_and_preserves_rfbc(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, cw_source() + r'''
 for row in 0 ..< 6:
   for f in 2402'u32 .. 2484'u32:
@@ -175,6 +178,7 @@ for row in 0 ..< 6:
     let index = ((f - 2402) shr 2).int
     let expected = (before and 0xFF0FFFFF'u32) or ((loFcalValues[index].uint32 shr 4) shl 20)
     rfPriProgramCwChannel(f)
+    doAssert tuneInvalidations == 1
     doAssert rf70.channelFcalConfigBc == expected
     doAssert (rf70.sdmDivC4 and 0x3FFFFFFF) == vendorSdm(f, 1 shl row)
 ''')
@@ -184,17 +188,19 @@ for row in 0 ..< 6:
 def test_cw_strobes_wait_until_both_status_bits_clear(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, cw_source() + r'''
 for mask in [0x00100000'u32, 0x01000000, 0x01100000]:
-  for count in [0, 1, 4999, 5000, 10001]:
+  for count in [0, 1, RfCalChannelMaxAttempts - 1, RfCalChannelMaxAttempts, high(int)]:
     cwSetup()
     busyMask = mask
     busyReads = count
     let initialB8 = rf70.txcalCtrlB8
     let initialB0 = rf70.channelCalStrobeB0
-    rfPriStartCwDfeStrobes()
-    doAssert statusReads == count + 1, "CW returned with calibration still busy"
-    doAssert nim_wifi_rf_config_channel_wait_timeout_count == (count div 5000).uint32
-    doAssert events.len == (count + 1) * 8
-    for i in 0 ..< count + 1:
+    let ready = count < RfCalChannelMaxAttempts
+    let attempts = if ready: count + 1 else: RfCalChannelMaxAttempts
+    doAssert rfPriStartCwDfeStrobes() == ready
+    doAssert statusReads == attempts
+    doAssert nim_wifi_rf_config_channel_wait_timeout_count == (not ready).uint32
+    doAssert events.len == attempts * 8
+    for i in 0 ..< attempts:
       let b8 = if i == 0: initialB8 else: initialB8 and 0xFFFEFFFF'u32
       let b0 = if i == 0: initialB0 else: initialB0 and 0xEFFFFFFF'u32
       let expected = @[(cast[uint](addr rf70.txcalCtrlB8), b8 or 0x10000'u32),
@@ -301,7 +307,21 @@ for missingCal in [false, true]:
     let before = registerStorage
     rf_pri_cw_start(12, f)
     doAssert registerStorage == before and events.len == 0 and mmioReads.len == 0
+    doAssert tuneInvalidations == 0
     doAssert nim_wifi_rf_cw_start_count == 0
+
+for mask in [0x00100000'u32, 0x01000000, 0x01100000]:
+  cwSetup()
+  busyMask = mask
+  busyReads = high(int)
+  let before = registerStorage
+  rf_pri_cw_start(12, 2412)
+  doAssert statusReads == RfCalChannelMaxAttempts
+  doAssert nim_wifi_rf_config_channel_wait_timeout_count == 1
+  doAssert registerStorage == before
+  doAssert tuneInvalidations == 1
+  for event in events:
+    doAssert event.address != cast[uint](addr rf70.calSingenCtrl20c)
 ''')
 
 

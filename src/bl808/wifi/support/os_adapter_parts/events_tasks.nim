@@ -11,7 +11,6 @@ proc osSleepUs(duration: uint64) =
   var hadClock = sampleMtimeUs(previous)
   while remaining != 0:
     let quantum = min(remaining, 100'u64).uint32
-    vendorPollOnce()
     delayMtimeUs(quantum)
     var now: uint64
     let hasClock = sampleMtimeUs(now)

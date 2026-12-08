@@ -68,6 +68,7 @@ type
   Sta = object
     valid, instNbr, controlPortState: uint8
     rateWord: uint16
+    capabilityFlags: uint32
     macAddr: array[6, uint8]
     keyHolder: pointer
   Vif = object
@@ -75,7 +76,7 @@ type
     listenInterval: uint16
     psOptions: uint8
     key: tuple[flags: uint32]
-    security: tuple[cipher, connected: uint8, keyMgmt: uint32]
+    security: tuple[cipher, connected, pmfCapable: uint8, keyMgmt: uint32]
     ap: tuple[securityFlags: uint32]
   Wps = object
     staAddConfirm: pointer
@@ -415,6 +416,18 @@ def source(trace: bool = False) -> str:
 
 
 CASES = {
+    "negotiated_pmf_reaches_the_station_record": r"""
+for pmf in 0'u8 .. 1'u8:
+  setup(cipher=4)
+  connection.authType = 3
+  vifs[1].security.keyMgmt = 1024
+  vifs[1].security.pmfCapable = pmf
+  stations[2].capabilityFlags = 2
+  sm_assoc_done(7)
+  drain()
+  doAssert stations[2].capabilityFlags == (2'u32 or (pmf.uint32 shl 3))
+  finish()
+""",
     # A WPA2-PSK TX peer must be linked by the host while it handles the
     # indication; otherwise the attempt fails (it is reported, whatever the
     # host did to the station).

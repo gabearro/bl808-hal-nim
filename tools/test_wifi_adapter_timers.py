@@ -219,6 +219,28 @@ osTimerPoll()
 doAssert fired == 2
 doAssert osTimerDelete(timer, 0) == 1
 ''',
+    "cached_deadline_follows_timer_lifetime": r'''
+var timer: pointer
+var nextSeen: uint64
+proc callback(arg: pointer) {.cdecl.} =
+  # A callback may ask for the next deadline while its timer is running.
+  nextSeen = osTimerNextDelayUs(clock)
+let other = osTimerCreate(cast[pointer](callback), nil)
+timer = osTimerCreate(cast[pointer](callback), nil)
+doAssert osTimerNextDelayUs(0) == high(uint64)
+doAssert osTimerStartOnce(other, 0, 2_000_000) == 0
+doAssert osTimerNextDelayUs(0) == 2000
+doAssert osTimerStartPeriodic(timer, 0, 1_000_000) == 0
+doAssert osTimerNextDelayUs(0) == 1000
+doAssert osTimerDelete(other, 0) == 1
+doAssert osTimerNextDelayUs(0) == 1000
+clock = 1000
+osTimerPoll()
+doAssert nextSeen == high(uint64)
+doAssert osTimerNextDelayUs(clock) == 1000
+doAssert osTimerDelete(timer, 0) == 1
+doAssert osTimerNextDelayUs(clock) == high(uint64)
+''',
     "timer_poll_defers_with_irqs_masked": r'''
 var fired = 0
 proc callback(arg: pointer) {.cdecl.} =

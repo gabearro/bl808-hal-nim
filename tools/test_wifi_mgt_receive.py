@@ -34,7 +34,8 @@ type
   RxEnv {.packed.} = object
     frameCtrl, seqCtrl, seqNum: uint16
     fragNum, tid, machdrLen, staIdx, vifIdx: uint8
-    vifToDestinationPadding: array[25, uint8]
+    bssidSeq: uint16
+    vifToDestinationPadding: array[23, uint8]
     flags: uint8
   MgmtEnv = object
     activeList: CoList
@@ -62,6 +63,7 @@ const
   ScanChannelRunningState = 3'u16
 var
   env: RxEnv
+  rxu_mgmt_dup_addr: array[6, uint8]
   mgmt: MgmtEnv
   mm: MmEnv
   frame: Frame

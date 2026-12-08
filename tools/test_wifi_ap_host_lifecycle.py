@@ -8,7 +8,8 @@ from test_wifi_disconnect_tx import ROOT, procedure
 from test_wifi_message_allocation import run_program
 
 
-PLATFORM = r'''
+KERNEL = ROOT / "src/bl808/kernel"
+PLATFORM = f'import "{KERNEL / "runtime"}", "{KERNEL / "transform"}"\n' + r'''
 type
   Netif = object
     when defined(bl808WifiRealLwip):
@@ -101,30 +102,30 @@ proc netif_set_link_down(n: ptr Netif) =
   calls.add("link down")
   linked = false
 proc bl_send_add_if(hw: pointer; mac: ptr uint8; role: cint;
-                    p2p: bool; cfm: ptr MmAddIfCfm): cint =
+                    p2p: bool; cfm: ptr MmAddIfCfm): CpsFuture[cint] =
   doAssert role == Nl80211IftypeAp and not p2p and netifPresent
   doAssert mac == addr apNetif.hwaddr[0]
   doAssert apNetif.hwaddr == [2'u8, 4, 6, 8, 10, 13]
   calls.add("add AP VIF")
   # Host slot 1 is mapped to firmware slot 0. STA already has firmware slot 1.
   cfm[] = [fwAddStatus, 0'u8]
-  addRc
-proc bl_send_remove_if(hw: pointer; i: uint8): cint =
+  completedLocalFuture(addRc)
+proc bl_send_remove_if(hw: pointer; i: uint8): CpsFuture[cint] =
   doAssert i == 0 and netifPresent
   calls.add("remove AP VIF")
-  removeRc
+  completedLocalFuture(removeRc)
 proc bl_msg_get_channel_nums(): cint = 11
-proc bl_send_apm_start_req(hw: pointer; cfm: ptr ApmStartCfm;
+proc bl_send_apm_start_req(hw: pointer; cfm: pointer;
                            ssid, password: cstring; channel: cint;
-                           i, hidden: uint8; bcnInt: uint16): cint =
+                           i, hidden: uint8; bcnInt: uint16): CpsFuture[cint] =
   doAssert i == 0 and channel == 11 and not linked and apRegistered
   calls.add("start")
-  if not noStartCfm: cfm[] = [fwStartStatus, fwStartVif, 0'u8, 5'u8]
-  startRc
-proc bl_send_apm_stop_req(hw: pointer; i: uint8): cint =
+  if not noStartCfm: cast[ptr ApmStartCfm](cfm)[] = [fwStartStatus, fwStartVif, 0'u8, 5'u8]
+  completedLocalFuture(startRc)
+proc bl_send_apm_stop_req(hw: pointer; i: uint8): CpsFuture[cint] =
   doAssert i == 0 and apRegistered
   calls.add("stop")
-  stopRc
+  completedLocalFuture(stopRc)
 '''
 
 
@@ -133,14 +134,14 @@ staNetif.hwaddr = [2'u8, 4, 6, 8, 10, 12]
 vifs[0][BlVifUpOff] = 1
 vifs[0][BlVifVifIdxOff] = 1
 let initialSta = vifs[0]
-proc start(): cint = wifi_mgmr_ap_start(nil, "setup", 0, "test-only", 11)
-proc stop(): cint = wifi_mgmr_ap_stop(nil)
+proc start(): cint = wifi_mgmr_ap_start("setup", "test-only", 0, 11).read()
+proc stop(): cint = wifi_mgmr_ap_stop().read()
 proc assertUnregistered() =
   doAssert not apEnabled and not apRegistered and not netifPresent and not linked and not busy
   doAssert wifi_mgmr_ap_netif_get() == nil
   doAssert vifs[0] == initialSta and vifs[1] == default(typeof(vifs[1]))
 
-doAssert bl_main_apm_start("setup", "test-only", 11, 0, 100) == -Eio
+doAssert bl_main_apm_start("setup", "test-only", 11, 0, 100).read() == -Eio
 doAssert calls.len == 0
 for mode in 0..5:
   failNetif = mode == 0
@@ -226,10 +227,10 @@ staNetif.hwaddr = [2'u8, 4, 6, 8, 10, 12]
 vifs[0][BlVifUpOff] = 1
 vifs[0][BlVifVifIdxOff] = 1
 let originalSta = vifs[0]
-doAssert bl_main_apm_start("setup", "test-only", 11, 0, 100) == -1
-doAssert bl_main_apm_stop() == -1
-doAssert wifi_mgmr_ap_start(nil, "setup", 0, "test-only", 11) == -1
-doAssert wifi_mgmr_ap_stop(nil) == -1
+doAssert bl_main_apm_start("setup", "test-only", 11, 0, 100).read() == -1
+doAssert bl_main_apm_stop().read() == -1
+doAssert wifi_mgmr_ap_start("setup", "test-only", 0, 11).read() == -1
+doAssert wifi_mgmr_ap_stop().read() == -1
 doAssert calls.len == 0 and not busy and not apRegistered and not apEnabled
 doAssert not netifPresent and not linked and wifi_mgmr_ap_netif_get() == nil
 doAssert vifs[0] == originalSta and vifs[1] == default(typeof(vifs[1]))

@@ -1,6 +1,6 @@
-proc bl_send_me_config_req*(blHw: ptr BlHw): cint {.exportc, cdecl.} =
+proc bl_send_me_config_req*(blHw: pointer): CpsFuture[cint] =
   let req = blMsgZalloc(ME_CONFIG_REQ, TASK_ME, DRV_TASK_ID, SizeMeConfigReq)
-  if req == nil: return -Enomem
+  if req == nil: return completedLocalFuture(-Enomem.cint)
   let hw = cast[pointer](blHw)
   let htCap = ptrAt(hw, BlHwHtCapOff)
   let modp = loadPtr(hw, BlHwModParamsOff)
@@ -21,7 +21,7 @@ proc bl_send_me_config_req*(blHw: ptr BlHw): cint {.exportc, cdecl.} =
   if modp != nil:
     storeU8(req, MeConfigPsOnOff, loadU8(modp, BlModParamsPsOnOff))
     storeU16(req, MeConfigTxLftOff, loadI32(modp, BlModParamsTxLftOff).uint16)
-  blSendMsg(blHw, req, 1, ME_CONFIG_CFM, nil)
+  blSendMsgAsync(blHw, req, 1, ME_CONFIG_CFM, nil)
 
 proc bl_send_me_rate_config_req*(blHw: ptr BlHw; staIdx: uint8;
                                  fixedRateCfg: uint16): cint {.exportc, cdecl.} =

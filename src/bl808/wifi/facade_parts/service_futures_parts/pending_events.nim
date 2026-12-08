@@ -1,3 +1,5 @@
+var wifiDisconnectCommand: CpsFuture[cint]
+
 proc wifiCompletePendingEvents() =
   if wifiScanFuture != nil and not wifiScanFuture.finished and
       wifiBackendScanDone():
@@ -14,15 +16,21 @@ proc wifiCompletePendingEvents() =
     let pending = wifiDisconnectFuture
     let timeout = wifiDisconnectIssueTimeoutMs
     wifiDisconnectIssuePending = false
-    let disconnectIssueStatus = wifiNimFirmwareIssueDisconnect()
-    if wifiDisconnectFuture != pending or pending.finished: return
-    if disconnectIssueStatus != 0:
-      completeWifiDisconnect(wifiFail)
-      return
-    elif timeout != 0'u32:
-      wifiDisconnectTimer = addTimerMs(
-        timeout.uint64,
-        proc() = completeWifiDisconnect(wifiFail))
+    let command = wifiNimFirmwareIssueDisconnect()
+    wifiDisconnectCommand = command
+    command.addCallback(proc() =
+      if wifiDisconnectCommand == command: wifiDisconnectCommand = nil
+      if wifiDisconnectFuture != pending or pending.finished: return
+      if command.hasError or command.read() != 0:
+        completeWifiDisconnect(wifiFail)
+      elif wifiNimFirmwareStaDisconnected():
+        completeWifiDisconnect(wifiOk)
+      else:
+        if timeout != 0'u32:
+          wifiDisconnectTimer = addTimerMs(
+            timeout.uint64, proc() = completeWifiDisconnect(wifiFail))
+        bl808_wifi_backend_signal_work())
+    return
   if wifiDisconnectFuture != nil and not wifiDisconnectFuture.finished:
-    if wifiNimFirmwareStaDisconnected():
+    if wifiDisconnectCommand == nil and wifiNimFirmwareStaDisconnected():
       completeWifiDisconnect(wifiOk)

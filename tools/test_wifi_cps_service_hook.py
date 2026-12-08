@@ -28,12 +28,11 @@ var
   timedHook: proc(now: uint64): uint64 {.closure.}
   deadline: uint64
   workHook: proc() {.cdecl.}
-  active, pending, wifiInitialized, pmWaking, notifyDuringService: bool
+  active, waiting, pending, wifiInitialized, pmWaking, notifyDuringService: bool
   reenterDuringService: bool
   firmwareDelay: int32 = high(int32)
   hostDelay = high(uint64)
   serviceCalls, txCalls, completions: int
-  lastBudget: uint32
 
 template withInterruptsDisabled(body: untyped) =
   block:
@@ -70,17 +69,17 @@ proc rescheduleSchedulerTimedPollHook(
 proc bl808_wifi_backend_set_work_hook(hook: proc() {.cdecl.}) = workHook = hook
 proc bl808_wifi_backend_signal_work() =
   if workHook != nil: workHook()
-proc wifiServicePump(iterations: uint32) = discard iterations
+proc wifiBackendSchedulePm() = discard
 proc bl808_wifi_backend_next_delay_us(): uint64 = hostDelay
 proc bl808_wifi_backend_work_pending(): bool = pending
 proc wifi_nimfw_next_timer_delay_us(): int32 = firmwareDelay
 proc wifi_pm_wake_pending(): bool = pmWaking
-proc wifiServiceWanted(): bool = active
+proc wifiServiceAwaitingProgress(): bool = waiting
+proc wifiServiceWanted(): bool = active or waiting
 proc wifiServiceRun(fromTimer: bool)
-proc bl808_wifi_backend_service(maxRounds: uint32): uint32 =
+proc wifiBackendServiceStep() =
   doAssert irqEnabled
   inc serviceCalls
-  lastBudget = maxRounds
   if reenterDuringService:
     reenterDuringService = false
     wifiServiceRun(true)
@@ -89,9 +88,7 @@ proc bl808_wifi_backend_service(maxRounds: uint32): uint32 =
     notifyDuringService = false
     workHook()
   pending = false
-  1
-proc wifiNimFirmwareServiceTx(count: uint32) =
-  doAssert count == 1
+proc wifiFirmwareServiceTx() =
   inc txCalls
 proc wifiCompletePendingEvents() =
   doAssert irqEnabled
@@ -135,10 +132,11 @@ doAssert serviceCalls == 2 and priority == nil and posted.len == 0
 
 # Active cadence, firmware timer, and host timer can each shorten the deadline.
 active = true
+waiting = true
 wifiInitialized = true
 wifiConfigureServiceHook(2_000, 100)
 runPosted()
-doAssert lastBudget == 1 and txCalls == 1 and deadline == 2_000
+doAssert txCalls == 1 and deadline == 2_000
 firmwareDelay = 100
 workHook()
 runPosted()
@@ -152,6 +150,7 @@ doAssert deadline == 50
 # A full ISR queue cannot latch the coalescing flag indefinitely. Its timed
 # backstop still runs when work is pending.
 active = false
+waiting = false
 hostDelay = high(uint64)
 priorityOccupied = true
 postFails = true
@@ -178,6 +177,28 @@ reenterDuringService = true
 workHook()
 runPosted()
 doAssert irqEnabled and posted.len == 0 and serviceCalls == 9
+
+# An established idle link uses the backstop cadence. The tick still runs
+# maintenance and an interrupt can schedule work before it.
+active = true
+workHook()
+runPosted()
+doAssert serviceCalls == 10 and deadline == now + 10_000
+now = deadline
+deadline = timedHook(now)
+doAssert serviceCalls == 11 and deadline == now + 10_000
+active = false
+
+# Power wake retries continue even when disconnected and with no queued work.
+pmWaking = true
+workHook()
+runPosted()
+doAssert serviceCalls == 12 and deadline == now + 1_000
+now = deadline
+deadline = timedHook(now)
+doAssert serviceCalls == 13 and deadline == now + 1_000
+
+
 '''
     run_program(tmp_path, mode, code)
 
@@ -216,39 +237,21 @@ def test_cps_handoff_dispatches_one_firmware_event_per_turn(
 ) -> None:
     code = r'''
 var
-  wifiSchedulerWorkHook: proc() {.cdecl.}
-  hostPollEnabled = false
+  hostPollEnabled = true
   ipcPollIrqCount: uint32
-  events, firmwareCalls: int
-proc wake() {.cdecl.} = discard
-proc wifi_pm_wake_pending(): bool = false
-proc bl808WifiBackendHostIpcStatus(): uint32 = 0
-proc ke_evt_field_get(): uint32 = events.uint32
-proc wifi_main_poll_once() =
-  inc firmwareCalls
-  dec events
-proc bl_irq_handler() = discard
+  hostSteps: int
+  status = 1'u32
+proc bl808WifiBackendHostIpcStatus(): uint32 = status
+proc bl_irq_handler() = status = 0
 proc wifiHwRaw(): pointer = nil
-proc loadPtr(base: pointer; offset: int): pointer = nil
-proc bl_main_event_handle(a: int; b: pointer) = discard
+proc loadPtr(base: pointer; offset: int): pointer = cast[pointer](1)
+proc bl_main_event_handle(a: int; b: pointer) = inc hostSteps
 '''
     code += SCHEDULED.read_text()
     code += r'''
-# The caller's first firmware step and the host handoff share one CPS turn.
-wifiSchedulerWorkHook = wake
-events = 2
-wifi_main_poll_once()
-vendorDrainScheduledWork()
-doAssert firmwareCalls == 1 and events == 1
-wifi_main_poll_once()
-vendorDrainScheduledWork()
-doAssert firmwareCalls == 2 and events == 0
-
-# Bare-loop callers still drain bounded queued firmware work.
-wifiSchedulerWorkHook = nil
-events = 2
-firmwareCalls = 0
-vendorDrainScheduledWork()
-doAssert firmwareCalls == 2 and events == 0
+vendorScheduledWorkStep()
+doAssert ipcPollIrqCount == 1 and hostSteps == 1
+vendorScheduledWorkStep()
+doAssert ipcPollIrqCount == 1 and hostSteps == 2
 '''
     run_program(tmp_path, mode, code)

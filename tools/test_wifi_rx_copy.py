@@ -27,6 +27,7 @@ var
   expected: seq[uint8]
   enabled = true
   dmaCurrent = true
+  rejectContiguous: bool
   pending: proc()
   onAllocate, onRead, onTake: proc()
   outstanding, allocations, takes, failAlloc, failTake, sourceReads: int
@@ -81,7 +82,7 @@ proc pbuf_alloc(layer: cint; length: uint16; kind: cint): ptr Pbuf =
     let action = onAllocate
     onAllocate = nil
     interrupt(action)
-  if allocations == failAlloc: return nil
+  if allocations == failAlloc or (rejectContiguous and length > 1736): return nil
   result = cast[ptr Pbuf](alloc0(sizeof(Pbuf)))
   let headroom = if layer == PbufLink: PbufLinkHeadroom else: 0'u
   result.storage = alloc0(max(1, length.int + headroom.int))
@@ -98,17 +99,19 @@ proc pbuf_free(p: ptr Pbuf): uint8 =
     dec outstanding
     inc result
     current = next
-proc pbuf_take(p: ptr Pbuf; data: pointer; length: uint16): int8 =
+proc pbuf_take_at(p: ptr Pbuf; data: pointer; length, offset: uint16): int8 =
   doAssert not enabled
   inc takes
   if takes == failTake: return -1
-  doAssert length <= p.len
-  copyMem(p.payload, resolve(data, length.uint), length.int)
+  doAssert length.uint + offset.uint <= p.len.uint
+  copyMem(ptrAt(p.payload, offset.uint), resolve(data, length.uint), length.int)
   if onTake != nil:
     let action = onTake
     onTake = nil
     interrupt(action)
   0
+proc pbuf_take(p: ptr Pbuf; data: pointer; length: uint16): int8 =
+  pbuf_take_at(p, data, length, 0)
 proc pbuf_cat(head, tail: ptr Pbuf) =
   var current = head
   while true:
@@ -131,6 +134,7 @@ proc prepare(length: int; offset = 0'u32) =
   failTake = 0
   sourceReads = 0
   dmaCurrent = true
+  rejectContiguous = false
   expected = newSeq[uint8](length)
   for i in 0 ..< length: expected[i] = ((i * 43 + 9) mod 256).uint8
   var remaining = length + offset.int
@@ -173,13 +177,21 @@ for state in [false, true]:
       enabled = state
       let p = allocFramePbuf(offset, addr packet)
       checkCopy(p)
+      doAssert allocations == 1 and p.next == nil
       doAssert enabled == state
       discard pbuf_free(p)
       doAssert outstanding == 0
 prepare(6944)
 let p = allocFramePbuf(0, addr packet)
 checkCopy(p)
+doAssert allocations == 1 and p.next == nil
 discard pbuf_free(p)
+prepare(6944)
+rejectContiguous = true
+let chained = allocFramePbuf(0, addr packet)
+checkCopy(chained)
+doAssert allocations == 5 and chained.next != nil
+discard pbuf_free(chained)
 """,
     "allocate_reset": r"""
 for state in [false, true]:
@@ -237,8 +249,11 @@ for state in [false, true]:
     for takeFailure in [false, true]:
       prepare(6000)
       enabled = state
-      if takeFailure: failTake = stage
-      else: failAlloc = stage
+      if takeFailure:
+        failTake = stage
+      else:
+        rejectContiguous = true
+        failAlloc = stage + 1
       doAssert allocFramePbuf(0, addr packet) == nil
       doAssert outstanding == 0 and enabled == state
 """,
@@ -308,7 +323,7 @@ def source(case: str, mutation: str | None = None) -> str:
     diagnostic = procedure((UTILS / "tcpip_diag.nim").read_text(), "noteTcpipNoPbuf")
     endian = (UTILS / "tcpip_pbuf_diag_parts/byte_loads.nim").read_text()
     mutations = {
-        "headroom": ("if index == 0: PbufLink else: PbufRaw", "PbufRaw"),
+        "headroom": ("pbuf_alloc(PbufLink, frame.length, PbufRam)", "pbuf_alloc(PbufRaw, frame.length, PbufRam)"),
         "copy_lock": ("    disableInterrupts()\n", "    discard\n"),
         "capacity": ("if index != frame.count.int or fragmentLength > WifiPktFragmentSize:",
                      "if index != frame.count.int:"),

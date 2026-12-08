@@ -28,6 +28,7 @@ def roscal_source() -> str:
 type RfRoscalSample = object
   measurementWord: uint32
   signed: int32
+  ok: bool
 var
   nim_wifi_rf_roscal_wait_timeout_count, nim_wifi_rf_pri_roscal_count: uint32
   nim_wifi_rf_last_roscal_i, nim_wifi_rf_last_roscal_q: uint32
@@ -298,7 +299,7 @@ var
 proc rfPhyTraceCheckpoint(tag: uint32) = discard
 proc saveRfPriCalState(): uint32 = 0
 proc restoreRfPriCalState(saved: uint32) = discard
-proc prepareRfPriRxcal() = discard
+proc prepareRfPriRxcal(): bool = true
 proc searchRfRxcalParam(param: uint32; initial, delta: int32):
     tuple[ok: bool, value: int32, power: uint32] =
   (true, (if param == 2: rxCode else: 0'i32), 1'u32)
@@ -335,18 +336,19 @@ def full_calibration_source() -> str:
     code = source(real_io=True) + procedure(rf, "rfCalibSetWord")
     code += r'''
 var rosBytes, rxCode: uint32
-proc runRfPriLoFcal() = discard
+proc runRfPriLoFcal(): bool = true
 proc runRfPriLoAcal() = discard
 proc runRfPriRoscal() =
   for word in [24, 22, 20, 18]:
     rfCalibSetWord(word, (rfCalibWord(word) and 0xFFFF0000'u32) or rosBytes)
 proc runRfPriRccal() = discard
-proc runRfPriTxcal() = discard
-proc runRfPriBzTxcal() = discard
+proc runRfPriTxcal(): bool = true
+proc runRfPriBzTxcal(): bool = true
 proc rfPriSeedBzTxcalFallbackRecords() = discard
-proc runRfPriRxcal() =
+proc runRfPriRxcal(): bool =
   for word in [24, 22, 20, 18]:
     rfCalibSetWord(word, (rfCalibWord(word) and 0xFFFF'u32) or (rxCode shl 16))
+  true
 proc rfPriSnapshotStage(tag: uint32) = discard
 proc replayRfPriCalRegisters() = discard
 proc rfPriReplayWb03Rf70FromTxcalCalWords() = discard
@@ -378,14 +380,14 @@ for roscal in [0'u32, 0x2023, 0x2123, 0x3F3F, 0xFFFF]:
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
 def test_full_calibration_stops_rx_dfe_at_entry_and_exit(tmp_path: Path, mode: str) -> None:
     code = full_calibration_source().replace(
-        "proc runRfPriLoFcal() = discard",
+        "proc runRfPriLoFcal(): bool = true",
         "var exitMode: uint32\n"
-        "proc runRfPriLoFcal() =\n"
+        "proc runRfPriLoFcal(): bool =\n"
         "  doAssert mmioWrites.len == 2, \"RX DFE was not stopped before LO calibration\"\n"
-        "  doAssert (rf70.rxMode220 and 0x19E3'u32) == 0",
+        "  doAssert (rf70.rxMode220 and 0x19E3'u32) == 0\n  true",
     ).replace(
-        "proc runRfPriRxcal() =\n",
-        "proc runRfPriRxcal() =\n"
+        "proc runRfPriRxcal(): bool =\n",
+        "proc runRfPriRxcal(): bool =\n"
         "  volatileStore(addr rf70.rxMode220, exitMode)\n",
         1,
     )

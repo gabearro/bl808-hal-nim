@@ -31,6 +31,7 @@ proc trpc_init() =
   mmioWrites.add((4'u, 0'u32))
 proc rfc_config_channel(mhz: uint32) =
   doAssert phy.centerFreq1 == previousCenter
+  rfRegs().channelFreqMhz264 = mhz and 0xFFF'u32
   mmioWrites.add((5'u, mhz))
 proc rfPhyTraceCheckpoint(phase: uint32) = discard
 proc rfBankHasBl808WlanCal(): bool = true
@@ -43,7 +44,10 @@ proc phyInitProgramReceiveTail() = doAssert false
 proc phyInitProgramInitialChannel() = doAssert false
 '''
     code += rf_procedure(rf, "copyPhyInitCfg")
+    code += rf_procedure(rf, "invalidatePhyChannelTune")
+    code += rf_procedure(rf, "phyChannelTuneMatches")
     code += rf_procedure(rf, "phyChannelMatches")
+    code += rf_procedure(rf, "rf_set_channel")
     code += RF.with_name("rf_bl808_phy_init.nim").read_text()
     # Do not include the adjacent firmware-only include block in this fixture.
     code += rf_procedure(rf, "modemVersionReg")
@@ -132,6 +136,42 @@ phy_set_channel(addr ch, 1)
 doAssert phy == state and mmioWrites.len == 0
 phy_set_channel(addr ch, 0)
 doAssert mmioWrites == @[(reset, 0x1111'u32), (reset, 0'u32), (5'u, 5200'u32)]
+
+previousCenter = 5200
+ch = ChanCtxtDefView(primFreq: 2437, centerFreq1: 2437, txPower: 16)
+phy_set_channel(addr ch, 0)
+previousCenter = 2437
+rf_set_channel(0, 2412)
+doAssert phy.centerFreq1 == 255
+previousCenter = 255
+mmioWrites.setLen(0)
+phy_set_channel(addr ch, 0)
+doAssert mmioWrites == @[(reset, 0x1111'u32), (reset, 0'u32), (5'u, 2437'u32)]
+
+# A raw tune can bypass the wrapper that invalidates the descriptor.
+previousCenter = 2437
+rfc_config_channel(2412)
+doAssert phy.centerFreq1 == 2437 and not phyChannelMatches(addr ch)
+mmioWrites.setLen(0)
+phy_set_channel(addr ch, 0)
+doAssert mmioWrites == @[(reset, 0x1111'u32), (reset, 0'u32), (5'u, 2437'u32)]
+doAssert rfRegs().channelFreqMhz264 == 2437 and phyChannelMatches(addr ch)
+mmioWrites.setLen(0)
+rfRegs().channelFreqMhz264 = 0xA5A50000'u32 or 2437
+phy_set_channel(addr ch, 0)
+doAssert mmioWrites.len == 0
+
+# Calibration can change the synthesizer without touching RF264.
+invalidatePhyChannelTune()
+doAssert rfRegs().channelFreqMhz264 == (0xA5A50000'u32 or 2437)
+doAssert not phyChannelMatches(addr ch)
+previousCenter = 255
+phy_set_channel(addr ch, 0)
+doAssert mmioWrites == @[(reset, 0x1111'u32), (reset, 0'u32), (5'u, 2437'u32)]
+doAssert phyChannelMatches(addr ch)
+mmioWrites.setLen(0)
+phy_set_channel(addr ch, 0)
+doAssert mmioWrites.len == 0
 ''')
 
 

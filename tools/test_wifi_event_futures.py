@@ -29,7 +29,6 @@ var
   wifiDisconnectIssuePending: bool
   wifiDisconnectIssueTimeoutMs: uint32
   scanDone, connectDone, connected, idle, disconnected: bool
-  eventFutures = true
   scanCount = 7'u32
   scanConfirmationStatus: uint32
   staIface: pointer
@@ -46,7 +45,6 @@ proc cancelTimer(id: TimerId) =
 proc fire(id: TimerId) =
   if not timers[id.int - 1].cancelled:
     timers[id.int - 1].callback()
-proc wifiBackendUsesEventFutures(): bool = eventFutures
 proc wifiBackendScanDone(): bool = scanDone
 proc bl808_wifi_backend_scan_count(): uint32 = scanCount
 proc bl808_wifi_backend_scan_confirmation(): uint32 = scanConfirmationStatus
@@ -61,18 +59,19 @@ proc msgParam(p: pointer): pointer =
 proc loadU8(p: pointer; offset: uint): uint8 =
   doAssert offset == 0
   cast[ptr uint8](p)[]
-proc wifi_mgmr_scan(data: pointer; callback: pointer): cint =
+proc wifi_mgmr_scan(data: pointer; callback: pointer): CpsFuture[cint] =
   doAssert data == (addr staIface) and callback == nil
   scanDone = false
   scanConfirmationStatus = 0
-  scanSubmitStatus
+  completedLocalFuture(scanSubmitStatus)
 proc wifiBackendConnectDone(): bool = connectDone
 proc wifiBackendConnected(): bool = connected
 proc wifiNimFirmwareStaIdle(): bool = idle
 proc wifiNimFirmwareStaDisconnected(): bool = disconnected
-proc wifiNimFirmwareIssueDisconnect(): cint =
+proc wifiNimFirmwareIssueDisconnect(): CpsFuture[cint] =
   inc issued
-  issueStatus
+  completedLocalFuture(issueStatus)
+proc bl808_wifi_backend_signal_work() = discard
 proc wifiCompletePendingEvents()
 proc notifyEventScanDone(joinScan: bool) =
   if not joinScan:
@@ -83,6 +82,7 @@ proc notifyEventScanDone(joinScan: bool) =
 
 def source() -> str:
     code = f'import "{ROOT / "src/bl808/kernel/runtime"}"\n' + PLATFORM
+    code = f'import "{ROOT / "src/bl808/kernel/transform"}"\n' + code
     state = (FACADE / "runtime_wrappers_parts/state.nim").read_text()
     code += "when defined(bl808WifiDiagLinkDrop):\n" + state.split(
         "when defined(bl808WifiDiagLinkDrop):\n", 1
@@ -119,7 +119,6 @@ proc setup() =
   connected = false
   idle = false
   disconnected = false
-  eventFutures = true
   issueStatus = 0
   issued = 0
 '''
@@ -213,7 +212,7 @@ for timeout in [0'u32, 100]:
   doAssert not wifiDisconnectIssuePending
   for timer in timers: doAssert timer.cancelled
 ''',
-    "timeouts_and_fallback": r'''
+    "timeouts": r'''
 setup()
 let scanned = wifiBeginScanWait(100)
 let scanTimer = wifiScanTimer
@@ -236,16 +235,7 @@ doAssert issued == 1 and not left.finished
 fire(wifiDisconnectTimer)
 doAssert left.finished and left.read() == wifiFail
 doAssert wifiDisconnectFuture == nil and not wifiDisconnectIssuePending
-setup()
-eventFutures = false
-doAssert wifiBeginScanWait(100).read() == 0
-doAssert wifiBeginConnectWait(100).read() == wifiFail
-connected = true
-doAssert wifiBeginConnectWait(100).read() == wifiOk
-doAssert wifiIssueDisconnectAsync(100).read() == wifiOk
-issueStatus = -1
-doAssert wifiIssueDisconnectAsync(100).read() == wifiFail
-doAssert timers.len == 0
+
 ''',
     "reentrant_completion": r'''
 for route in 0 .. 3:

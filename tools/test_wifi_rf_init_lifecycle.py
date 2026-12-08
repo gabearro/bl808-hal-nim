@@ -120,11 +120,12 @@ proc rf_pri_xtalfreq() = stages.add(3)
 proc writeRfPriFixedValueRegs() = stages.add(4)
 proc rfPriWifiPllConfig() = stages.add(5)
 proc prepareBl808RfColdRegisters() = stages.add(9)
-proc runRfPriFullCalRestoreBaseline() =
+proc runRfPriFullCalRestoreBaseline(): bool =
   stages.add(6)
   inc fullCalls
   volatileStore(addr rf70.txcalParam74, published74)
   volatileStore(addr rf70.txcalTosdac600, published600)
+  true
 proc rfPriWaitConfigIdleForWb03RfcEntry() = discard
 proc rfPriWriteTxPowerTable(scope: RfPriPowerTableScope = rfPowerAll;
     phases: set[RfPriPowerTablePhase] = {rfPowerFields, rfPowerCalibration}) =
@@ -135,7 +136,7 @@ proc rfPriWriteTxPowerTable(scope: RfPriPowerTableScope = rfPowerAll;
     code += "proc replayRfPriCalRegisters() =\n  stages.add(7)\n  inc restoreCalls\n"
     code += "  rawReplayRfPriCalRegisters()\n" if real_restore else "  discard\n"
     for name in ("rf_pri_init_calib_mem", "rfCalibHasTxcalData", "rfPriApplyWb03RuntimeLatches",
-                 "rfPriApplyWb03RxcalTosdacLatch", "rfPriApplyWb03RfcEntryBaseline", "rf_pri_init"):
+                 "rfPriApplyWb03RxcalTosdacLatch", "rfPriApplyWb03RfcEntryBaseline", "initializeRfPri"):
         if f"proc {name}(" in rf:
             code += core_procedure(rf, name)
     return code + r'''
@@ -176,7 +177,7 @@ for cold in [0'u32, 1, 2, 0x80000000'u32, high(uint32)]:
       initSetup(pattern)
       wb03 = board
       let saved = calibration
-      rf_pri_init(cold, 0x1234)
+      initializeRfPri(cold, 0x1234)
       doAssert fullCalls == (cold != 0).int and restoreCalls == (cold == 0).int,
         "saved values changed the explicit cold/warm branch"
       doAssert stages == @[2, 3, 4, 5, (if cold != 0: 6 else: 7), 8]
@@ -193,7 +194,7 @@ for cold in [0'u32, 1]:
     for xtal40 in [0'u8, 1]:
       initSetup(1)
       bl808RfPriXtal40mFlag = xtal40
-      rf_pri_init(cold, api)
+      initializeRfPri(cold, api)
       let native = cold != 0 and api == wifiOnly and xtal40 != 0
       if native:
         doAssert stages == @[3, 9, 6, 8], "40 MHz WLAN boot used the inherited RF profile"
@@ -234,7 +235,7 @@ for board in [false, true]:
       put(0x2C, 0xFFFFFFFF'u32, 0x4021)
       put(0x63C, 0xFFFFFFFF'u32, 0x8080)
       put(0x220, 0xFFFFF9FF'u32, 0)
-      rf_pri_init(Cold.uint32, 0)
+      initializeRfPri(Cold.uint32, 0)
       doAssert registerStorage == expected and dfe == expectedDfe,
         "initializer overwrote calibrated state or unowned register bits"
       doAssert mmioWrites == trace, "initializer added or reordered physical stores"
@@ -278,7 +279,7 @@ for pattern in 0 ..< 3:
       wb03 = board
       let saved = calibration
       let expected = expectedRestore(registerStorage)
-      rf_pri_init(0, 0)
+      initializeRfPri(0, 0)
       doAssert fullCalls == 0 and restoreCalls == 1 and calibration == saved
       for offset in [0x168, 0x16C, 0x84, 0x70, 0x170, 0x174, 0x178, 0x17C, 0x600, 0x80, 0x90, 0x88, 0xA4, 0xBC, 0x608, 0x618, 0x8C]:
         doAssert registerStorage[offset div 4] == expected[offset div 4],

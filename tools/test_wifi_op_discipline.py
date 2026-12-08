@@ -57,7 +57,7 @@ SM_FILES = sorted(FW.glob("station_*.nim")) + [FW / "deferred_auth.nim", FW / "o
 
 # SM's frame builders and response handlers, which live among SCANU, APM and
 # ME code in scan_station_ap_me.nim.
-BUILDERS = ["sm_auth_send", "sm_assoc_req_send", "sm_handle_connection",
+BUILDERS = ["sm_auth_send", "sm_assoc_req_send", "smSendDisconnectDeauth",
             "sm_deauth_send", "sm_handle_supplicant_result"]
 SM_PROCS = BUILDERS + ["sm_auth_handler", "sm_assoc_rsp_handler", "sm_assoc_done",
                        "smAssocDone", "sm_get_bss_params", "smConnectEnd"]
@@ -210,7 +210,12 @@ def test_pushed_callbacks_carry_the_wait_stamp(name: str) -> None:
         if value == "nil":
             continue
         assert "desc.callbackArg = opStampEnv(wait)" in body, name
-        assert "smDeauthWait(" in body, name
+        if name == "sm_auth_send":
+            assert "let wait = smGo(SmAuthenticatingState)" in body, name
+        elif name == "sm_assoc_req_send":
+            assert "let wait = smGo(SmAssocRspState)" in body, name
+        else:
+            assert "smDeauthWait(" in body, name
 
 
 @pytest.mark.parametrize("name", ["sm_connect_abort_deauth_cfm", "sm_supplicant_deauth_cfm",
@@ -219,12 +224,19 @@ def test_deauth_confirmations_check_the_stamp(name: str) -> None:
     assert "smDeauthConfirmed(param)" in code(find_procedure(name))
 
 
-def test_auth_and_assoc_frames_have_no_confirmation() -> None:
-    """Their response, not their confirmation, ends the wait (sm.o)."""
-    for name in ["sm_auth_send", "sm_assoc_req_send"]:
-        body = code(find_procedure(name))
-        assert "desc.callback = nil" in body and "desc.callback = " not in body.replace(
-            "desc.callback = nil", ""), name
+def test_sae_and_association_track_mac_confirmation() -> None:
+    auth = code(find_procedure("sm_auth_send"))
+    assert re.findall(r"desc\.callback = (.*)", auth) == ["nil", "cast[pointer](mgmtTxComplete)"]
+    assert re.search(
+        r"if authAlgo == 3:\n    saeTxBegin\(wait,[^\n]+\)\n"
+        r"    desc\.callback = cast\[pointer\]\(mgmtTxComplete\)\n"
+        r"    desc\.callbackArg = opStampEnv\(wait\)", auth
+    )
+    assoc = code(find_procedure("sm_assoc_req_send"))
+    assert re.findall(r"desc\.callback = (.*)", assoc) == ["cast[pointer](mgmtTxComplete)"]
+    callback = code(find_procedure("mgmtTxComplete"))
+    assert "mgmtTxAttempt(opEnvStamp(env))" in callback
+    assert "smGo(" not in callback and "sm_connect_ind(" not in callback
 
 
 def test_session_machinery_is_gone() -> None:

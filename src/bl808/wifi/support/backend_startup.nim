@@ -8,6 +8,18 @@ proc bl808WifiBackendApplyHighPowerProfile() =
   bl_tpc_update_power_rate_11g(addr pwr11g[0])
   bl_tpc_update_power_rate_11n(addr pwr11n[0])
 
+when defined(bl808WifiDsssHighPower):
+  proc bl808WifiBackendApplyDsssHighPower() =
+    ## Opt-in link-margin boost for the native BL808 RF path: request 28 dBm
+    ## for the 1 to 11 Mbps DSSS/CCK rates, which carry management frames and
+    ## low-rate data. The native gain table tops out at its 20 dBm row, so the
+    ## radio adds the remaining 8 dB as digital gain and the PA runs towards
+    ## saturation: about 4 to 5 dB more signal at a nearby receiver on the
+    ## Ox64. This exceeds the vendor's rated 20 dBm; OFDM rates keep the
+    ## vendor table because they do not tolerate the compression.
+    var pwr11b = [0x1c'i8, 0x1c'i8, 0x1c'i8, 0x1c'i8]
+    bl_tpc_update_power_rate_11b(addr pwr11b[0])
+
 proc bl808WifiBackendReport(step: cstring) =
   validationPutsRaw("[WIFI-NIMFW] ")
   validationPutsRaw(step)
@@ -59,6 +71,9 @@ proc bl808WifiBackendFwStart(): bool {.discardable.} =
     bl808WifiBackendTrace("high_power_profile begin")
     bl808WifiBackendApplyHighPowerProfile()
     bl808WifiBackendTrace("high_power_profile done")
+  else:
+    when defined(bl808WifiDsssHighPower):
+      bl808WifiBackendApplyDsssHighPower()
   bl808WifiBackendTrace("mpif_clk_init begin")
   mpif_clk_init()
   bl808WifiBackendTrace("mpif_clk_init done")

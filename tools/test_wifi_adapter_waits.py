@@ -1,4 +1,4 @@
-"""Exercise the real adapter with modeled clocks, IRQ state and polling.
+"""Exercise the real adapter with modeled clocks, IRQ state and delays.
 
 These are cooperative bare-metal contracts, not an RTOS scheduler model.
 """
@@ -24,12 +24,12 @@ var
   clockAvailable = true
   advanceDelay = true
   delayed: uint64
-  polls, samples, copies, allocations, frees, saves, restores: int
-  maxPolls = 1000
+  delayCalls, samples, copies, allocations, frees, saves, restores: int
+  maxDelayCalls = 1000
   lastAllocation: uint64
   failAllocation: bool
   live: seq[pointer]
-  pollHook: proc() {.closure.}
+  duringDelay: proc() {.closure.}
   osMutexDepth, osMutexSavedIrq: uint32
   osTaskNotifications: uint32
 proc calloc(n, size: csize_t): pointer {.importc, header: "<stdlib.h>".}
@@ -71,13 +71,11 @@ proc delayMtimeUs(us: uint32) =
   doAssert interrupts, "blocking delay inside a critical section"
   delayed += us.uint64
   if advanceDelay: clock += us.uint64
+  inc delayCalls
+  doAssert delayCalls <= maxDelayCalls, "wait did not terminate"
+  if duringDelay != nil: duringDelay()
 proc rawDelay(loops: uint32) =
   doAssert false, "adapter waits must use time units, not raw loop counts"
-proc vendorPollOnce() =
-  doAssert interrupts, "polling inside a critical section"
-  inc polls
-  doAssert polls <= maxPolls, "wait did not terminate"
-  if pollHook != nil: pollHook()
 proc vendorNotifyWork() = discard
 '''
     code += (SUPPORT / "defs_parts/local_types.nim").read_text()
@@ -98,7 +96,7 @@ var taskHandle = cast[pointer](0x1234'u)
 doAssert osTaskCreate("worker", cast[pointer](taskEntry), 1024, nil, 1,
                       addr taskHandle) == -1
 doAssert taskHandle == cast[pointer](0x1234'u)
-doAssert polls == 0 and allocations == 0
+doAssert delayCalls == 0 and allocations == 0
 ''',
     "mutex_independent_locks": r'''
 let first = osMutexCreate()
@@ -159,37 +157,37 @@ doAssert osEventGroupSend(event, 3) == 0xA3
 doAssert osEventGroupWait(event, 6, 1, 1, 0) == 0xA3
 doAssert osEventGroupWait(event, 6, 1, 0, 0) == 0xA3
 doAssert cast[ptr SimpleEventGroup](event).bits == 0xA1
-doAssert polls == 0 and samples == 0
+doAssert delayCalls == 0 and samples == 0
 osEventGroupDelete(event)
 ''',
     "event_timeout_units": r'''
 let event = osEventGroupCreate()
 discard osEventGroupSend(event, 0x80)
 doAssert osEventGroupWait(event, 3, 1, 1, 2) == 0x80
-doAssert polls == 20 and delayed == 2000
+doAssert delayCalls == 20 and delayed == 2000
 doAssert cast[ptr SimpleEventGroup](event).bits == 0x80
 osEventGroupDelete(event)
 ''',
     "event_last_quantum": r'''
 let event = osEventGroupCreate()
-pollHook = proc() =
-  if polls == 10: discard osEventGroupSend(event, 0x83)
+duringDelay = proc() =
+  if delayCalls == 10: discard osEventGroupSend(event, 0x83)
 doAssert osEventGroupWait(event, 3, 1, 1, 1) == 0x83
-doAssert polls == 10
+doAssert delayCalls == 10
 doAssert cast[ptr SimpleEventGroup](event).bits == 0x80
 osEventGroupDelete(event)
 ''',
     "event_broadcast": r'''
 let event = osEventGroupCreate()
 var nested = false
-pollHook = proc() =
+duringDelay = proc() =
   if not nested:
     nested = true
     doAssert osEventGroupWait(event, 3, 1, 1, 1) == 0x83
   else:
     doAssert osEventGroupSend(event, 0x83) == 0x80
 doAssert osEventGroupWait(event, 1, 1, 0, 1) == 0x83
-doAssert polls == 2 and cast[ptr SimpleEventGroup](event).waiters == nil
+doAssert delayCalls == 2 and cast[ptr SimpleEventGroup](event).waiters == nil
 doAssert cast[ptr SimpleEventGroup](event).bits == 0x80
 osEventGroupDelete(event)
 ''',
@@ -197,7 +195,7 @@ osEventGroupDelete(event)
 let event = osEventGroupCreate()
 var nested = false
 var sent = false
-pollHook = proc() =
+duringDelay = proc() =
   if not nested:
     nested = true
     doAssert osEventGroupWait(event, 3, 0, 1, 1) == 0x80
@@ -210,12 +208,12 @@ osEventGroupDelete(event)
 ''',
     "event_delivered_before_delete": r'''
 let event = osEventGroupCreate()
-pollHook = proc() =
+duringDelay = proc() =
   discard osEventGroupSend(event, 0x81)
   osEventGroupDelete(event)
   doAssert frees == 0
 doAssert osEventGroupWait(event, 1, 1, 1, BlOsWaitingForever) == 0x81
-doAssert frees == 1 and polls == 1
+doAssert frees == 1 and delayCalls == 1
 ''',
     "semaphore_binary": r'''
 for initial in [0'u32, 1, 2, high(uint32)]:
@@ -227,15 +225,15 @@ for initial in [0'u32, 1, 2, high(uint32)]:
   doAssert osSemTake(sem, 0) == 0
   doAssert osSemTake(sem, 0) == 1
   osSemDelete(sem)
-doAssert polls == 0 and samples == 0
+doAssert delayCalls == 0 and samples == 0
 ''',
     "semaphore_wait": r'''
 let sem = osSemCreate(0)
 doAssert osSemTake(sem, 2) == 1
-doAssert delayed == 2000 and polls == 20
-pollHook = proc() = discard osSemGive(sem)
+doAssert delayed == 2000 and delayCalls == 20
+duringDelay = proc() = discard osSemGive(sem)
 doAssert osSemTake(sem, BlOsWaitingForever) == 0
-doAssert polls == 21
+doAssert delayCalls == 21
 osSemDelete(sem)
 ''',
     "queue_fifo_fixed_items": r'''
@@ -253,7 +251,7 @@ for batch in 0'u32 ..< 100:
   doAssert osQueueRecv(queue, addr output, 4, 0) == 1
   let state = cast[ptr SimpleQueue](queue)
   doAssert state.readIdx < 3 and state.writeIdx < 3 and state.count == 0
-doAssert copies == 600 and polls == 0
+doAssert copies == 600 and delayCalls == 0
 osQueueDelete(queue)
 ''',
     "queue_partial_wrap": r'''
@@ -277,10 +275,10 @@ var first = 11'u32
 var second = 22'u32
 var output: uint32
 doAssert osQueueSend(queue, addr first, 4) == 0
-pollHook = proc() =
+duringDelay = proc() =
   doAssert osQueueRecv(queue, addr output, 4, 0) == 0 and output == 11
 doAssert osQueueSendWait(queue, addr second, 4, 1, 9) == 0
-doAssert polls == 1
+doAssert delayCalls == 1
 doAssert osQueueRecv(queue, addr output, 4, 0) == 0 and output == 22
 osQueueDelete(queue)
 ''',
@@ -288,19 +286,19 @@ osQueueDelete(queue)
 let queue = osQueueCreate(1, 4)
 var value = 0x12345678'u32
 var output: uint32
-pollHook = proc() = doAssert osQueueSend(queue, addr value, 4) == 0
+duringDelay = proc() = doAssert osQueueSend(queue, addr value, 4) == 0
 doAssert osQueueRecv(queue, addr output, 4, BlOsWaitingForever) == 0
-doAssert polls == 1 and output == value
+doAssert delayCalls == 1 and output == value
 osQueueDelete(queue)
 ''',
     "queue_timeout_units": r'''
 let queue = osQueueCreate(1, 4)
 var value = 7'u32
 doAssert osQueueRecv(queue, addr value, 4, 1) == 1
-doAssert polls == 10 and delayed == 1000 and value == 7
+doAssert delayCalls == 10 and delayed == 1000 and value == 7
 doAssert osQueueSend(queue, addr value, 4) == 0
 doAssert osQueueSendWait(queue, addr value, 4, 2, 0) == 1
-doAssert polls == 30 and delayed == 3000
+doAssert delayCalls == 30 and delayed == 3000
 osQueueDelete(queue)
 ''',
     "queue_zero_size": r'''
@@ -342,7 +340,7 @@ osQueueDelete(queue)
 osQueueDelete(nil)
 osSemDelete(nil)
 osEventGroupDelete(nil)
-doAssert polls == 0
+doAssert delayCalls == 0
 ''',
     "interrupt_masked_immediate_only": r'''
 let event = osEventGroupCreate()
@@ -359,7 +357,7 @@ doAssert osQueueRecv(queue, addr value, 4, 0) == 0
 doAssert osSemGive(sem) == 0 and osSemTake(sem, 0) == 0
 doAssert osEventGroupSend(event, 0x81) == 0x81
 doAssert osEventGroupWait(event, 1, 1, 1, 1) == 0x81
-doAssert not interrupts and polls == 0 and samples == 0
+doAssert not interrupts and delayCalls == 0 and samples == 0
 interrupts = true
 osQueueDelete(queue)
 osSemDelete(sem)
@@ -372,43 +370,43 @@ for available in [false, true]:
     clockAvailable = available
     advanceDelay = moving
     clock = high(uint64) - 7
-    let before = polls
+    let before = delayCalls
     doAssert osSemTake(sem, 1) == 1
-    doAssert polls - before == 10
+    doAssert delayCalls - before == 10
 doAssert delayed == 4000
 osSemDelete(sem)
 ''',
     "clock_large_progress": r'''
 let sem = osSemCreate(0)
-pollHook = proc() = clock += high(uint32).uint64 * 1000
+duringDelay = proc() = clock += high(uint32).uint64 * 1000
 doAssert osSemTake(sem, high(uint32) - 1) == 1
-doAssert polls == 1
+doAssert delayCalls == 1
 osSemDelete(sem)
 ''',
     "delete_during_wait": r'''
 let event = osEventGroupCreate()
-pollHook = proc() =
+duringDelay = proc() =
   osEventGroupDelete(event)
   doAssert frees == 0
   doAssert osEventGroupSend(event, 1) == 0
 doAssert osEventGroupWait(event, 1, 0, 0, 1) == 0
 doAssert frees == 1
 let sem = osSemCreate(0)
-pollHook = proc() =
+duringDelay = proc() =
   osSemDelete(sem)
   doAssert frees == 1 and osSemGive(sem) == 1
 doAssert osSemTake(sem, 1) == 1
 doAssert frees == 2
 let queue = osQueueCreate(1, 4)
 var value = 7'u32
-pollHook = proc() =
+duringDelay = proc() =
   osQueueDelete(queue)
   doAssert frees == 2 and osQueueSend(queue, addr value, 4) == 1
 doAssert osQueueRecv(queue, addr value, 4, 1) == 1
 doAssert frees == 3 and value == 7
 let fullQueue = osQueueCreate(1, 4)
 doAssert osQueueSend(fullQueue, addr value, 4) == 0
-pollHook = proc() =
+duringDelay = proc() =
   osQueueDelete(fullQueue)
   doAssert frees == 3
 doAssert osQueueSendWait(fullQueue, addr value, 4, 1, 0) == 1
@@ -416,7 +414,7 @@ doAssert frees == 4
 ''',
     "exception_cleanup": r'''
 let event = osEventGroupCreate()
-pollHook = proc() = raise newException(ValueError, "poll")
+duringDelay = proc() = raise newException(ValueError, "poll")
 try:
   discard osEventGroupWait(event, 1, 0, 0, 1)
   doAssert false
@@ -443,7 +441,7 @@ osQueueDelete(queue)
 ''',
     "exception_after_delete": r'''
 let event = osEventGroupCreate()
-pollHook = proc() =
+duringDelay = proc() =
   osEventGroupDelete(event)
   doAssert frees == 0
   raise newException(ValueError, "deleted event")
@@ -453,7 +451,7 @@ try:
 except ValueError: discard
 doAssert frees == 1 and interrupts
 let sem = osSemCreate(0)
-pollHook = proc() =
+duringDelay = proc() =
   osSemDelete(sem)
   raise newException(ValueError, "deleted semaphore")
 try:
@@ -463,7 +461,7 @@ except ValueError: discard
 doAssert frees == 2 and interrupts
 let queue = osQueueCreate(1, 4)
 var value: uint32
-pollHook = proc() =
+duringDelay = proc() =
   osQueueDelete(queue)
   raise newException(ValueError, "deleted queue")
 try:
@@ -475,7 +473,7 @@ doAssert frees == 3 and interrupts
     "replacement_during_wait": r'''
 var event = osEventGroupCreate()
 let oldEvent = event
-pollHook = proc() =
+duringDelay = proc() =
   osEventGroupDelete(event)
   event = osEventGroupCreate()
   doAssert event != oldEvent
@@ -485,7 +483,7 @@ doAssert osEventGroupWait(event, 2, 0, 0, 0) == 0x42
 osEventGroupDelete(event)
 var sem = osSemCreate(0)
 let oldSem = sem
-pollHook = proc() =
+duringDelay = proc() =
   osSemDelete(sem)
   sem = osSemCreate(1)
   doAssert sem != oldSem
@@ -495,7 +493,7 @@ var queue = osQueueCreate(1, 4)
 let oldQueue = queue
 var value = 22'u32
 var output = 7'u32
-pollHook = proc() =
+duringDelay = proc() =
   osQueueDelete(queue)
   queue = osQueueCreate(1, 4)
   doAssert queue != oldQueue

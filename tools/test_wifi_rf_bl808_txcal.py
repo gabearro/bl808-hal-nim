@@ -47,12 +47,12 @@ for trial in 0 ..< 5:
     of 0: @[64'i32]
     of 1: @[128'i32]
     of 2: @[129'i32, 63, 96]
-    of 3: @[-1'i32, -1, -1, -1, -1, -1, -1, -1]
+    of 3: @[-1'i32, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
     else: @[129'i32, 129, 129, 129, 129, 129, 129, 129]
   let ampPath = case trial
     of 0, 1: @[128'u32]
     of 2: @[128'u32, 64, 96]
-    of 3: @[128'u32, 192, 224, 240, 248, 252, 254, 255]
+    of 3: @[128'u32, 1088, 1568, 1808, 1928, 1988, 2018, 2033, 2040, 2044, 2046, 2047]
     else: @[128'u32, 64, 32, 16, 8, 4, 2, 1]
   for mixerCase in 0 ..< 10:
     for readyDelay in [0, 2]:
@@ -63,12 +63,15 @@ for trial in 0 ..< 5:
       let originalHbn = fixtureDfe.hbnCtrl30
       let originalRecords = calibration
       for mean in meanPath: appendRawAdc(mean * 1024)
-      for candidate in 0 ..< 8:
-        appendRawAdc(
-          if mixerCase == 0: -2048'i32
-          elif mixerCase == 9 and candidate in [2, 6]: 0x00FFFFFF'i32
-          elif mixerCase == candidate + 1: -1'i32
-          else: -4000'i32)
+      let mixerCalibrated = trial < 3
+      nimFwTxcalFallbackMask = 0
+      if mixerCalibrated:
+        for candidate in 0 ..< 8:
+          appendRawAdc(
+            if mixerCase == 0: -2048'i32
+            elif mixerCase == 9 and candidate in [2, 6]: 0x00FFFFFF'i32
+            elif mixerCase == candidate + 1: -1'i32
+            else: -4000'i32)
       let winner = case mixerCase
         of 0: 5'u32
         of 9: 2'u32
@@ -120,24 +123,30 @@ for trial in 0 ..< 5:
         startDfe()
         eventsExpected.add((0'u, 10'u32))
         average()
-      for candidate in 0'u32 ..< 8:
-        put(0x6C, 0xFFFFFFF8'u32, candidate)
-        average()
       var expectedRecords = originalRecords
-      expectedRecords[3] = (expectedRecords[3] and 0xF8FFFFFF'u32) or (winner shl 24)
-      eventsExpected.add((cast[uint](addr calibration[3]), expectedRecords[3]))
-      put(0x6C, 0xFFFFFFF8'u32, winner)
-      let saved = beginBl808Txcal()
+      if mixerCalibrated:
+        for candidate in 0'u32 ..< 8:
+          put(0x6C, 0xFFFFFFF8'u32, candidate)
+          average()
+        expectedRecords[3] = (expectedRecords[3] and 0xF8FFFFFF'u32) or (winner shl 24)
+        eventsExpected.add((cast[uint](addr calibration[3]), expectedRecords[3]))
+        put(0x6C, 0xFFFFFFF8'u32, winner)
+      else:
+        put(0x6C, 0xFFFFFFF8'u32, originalRf[0x6C div 4] and 7)
+      var saved: Bl808RfCalibrationSnapshot
+      doAssert beginBl808Txcal(saved)
       doAssert events == eventsExpected, "native mixer setup, wait, sampling or publication differs"
       doAssert registerStorage == expected and calibration == expectedRecords
-      doAssert adcIndex == ampPath.len + 8 and not pending
+      doAssert adcIndex == ampPath.len + (if mixerCalibrated: 8 else: 0) and not pending
+      doAssert nimFwTxcalFallbackMask == (if mixerCalibrated: 0'u32 else: 0x100'u32)
       let hbnAddress = cast[uint](addr fixtureDfe.hbnCtrl30)
       var snapshotReads: seq[uint]
       for i, offset in RfSnapshotOffsets:
         if i == 7: snapshotReads.add(hbnAddress)
         snapshotReads.add(rfAddress(offset))
-      doAssert mmioReads[0] == rfAddress(0x14)
-      doAssert mmioReads[1 .. 27] == snapshotReads
+      doAssert mmioReads[0] == rfAddress(0x6C)
+      doAssert mmioReads[1] == rfAddress(0x14)
+      doAssert mmioReads[2 .. 28] == snapshotReads
 
       # Restore must restore RCCAL's scratch bit but keep the measured RF6C code.
       for offset in [0x88, 0x90, 0x74]: registerStorage[offset div 4] = randomWord()
@@ -324,7 +333,9 @@ rxcalSetup()
 let initialIq = rf70.txcalParam70
 let initialOffsets = rf70.txcalTosdac600
 adcValues = @[(123'u32, 0'u32)]
-let measured = searchBl808TxcalRow()
+var valid: bool
+let measured = searchBl808TxcalRow(valid)
+doAssert valid
 doAssert call == 8 and events.len == 12
 doAssert measured == [31'i32, 8, 998, -47]
 doAssert rf70.txcalParam70 == ((initialIq and 0xC0C0FFFF'u32) or (31'u32 shl 24) or (8'u32 shl 16))
@@ -377,6 +388,22 @@ for slot in 0 ..< 8:
 
 
 @pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
+def test_bl808_txcal_finds_tone_above_twice_the_seed(tmp_path: Path, mode: str) -> None:
+    run_program(tmp_path, mode, bl808_txcal_source() + r'''
+rxcalSetup()
+# Row 0 on the Ox64 had a negative mean at 192 and was still below
+# its window at 382. The modeled response reaches the window at 482.
+for mean in [-348'i32, 1508, 580, 116, 348, 232]:
+  adcValues.add((cast[uint32](mean * 1024), 0'u32))
+doAssert tuneBl808TxcalAmplitude(192, 256, 128)
+doAssert adcIndex == 6 and not pending
+let amplitude = rf70.calSingenAmpLo214 and 0x7FF
+doAssert amplitude == 482
+doAssert (rf70.calSingenAmpHi218 and 0x7FF) == amplitude
+''')
+
+
+@pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
 def test_bl808_txcal_runs_eight_rows_with_native_gain_indices(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, bl808_txcal_source() + r'''
 rxcalSetup()
@@ -410,4 +437,93 @@ for slot in 0 ..< 8:
     doAssert registerStorage[a + 1] == ((savedRf[a + 1] and 0xFF000003'u32) or 0x2080'u32)
 doAssert rf70.txcalParam70 == ((savedRf[0x70 div 4] and 0xC0C0FFFF'u32) or 0x20200000'u32)
 doAssert rf70.txcalTosdac600 == ((savedRf[0x600 div 4] and 0xFF800C00'u32) or 0x00400000'u32)
+
+rxcalSetup()
+rf70.measureCtrl618 = 0
+let defaultMixer = rf70.txcalDc6c and 7
+let mixerWord = (calibration[3] and 0xF8FFFFFF'u32) or ((defaultMixer xor 7) shl 24)
+calibration[3] = mixerWord
+for sample in 0 ..< 12:
+  adcValues.add((cast[uint32](-1024'i32), 0'u32))
+# The first gain row never reaches its tone window. It must skip the sweep.
+for sample in 0 ..< 12:
+  adcValues.add((cast[uint32](-1024'i32), 0'u32))
+for slot in 1 ..< 8:
+  adcValues.add((128'u32 shl 10, 0'u32))
+  for sample in 0 ..< 101: adcValues.add((0'u32, 0'u32))
+doAssert runBl808Txcal()
+doAssert adcIndex == 738 and not pending
+doAssert nimFwTxcalFallbackMask == 0x101'u32
+doAssert calibration[3] == ((mixerWord and 0xF8FFFFFF'u32) or (defaultMixer shl 24))
+doAssert (rf70.txcalDc6c and 7) == defaultMixer
+doAssert (calibration[26] and 0x007FFFFF'u32) == 0x00400820'u32
+doAssert (calibration[27] and 0x3FF'u32) == 0
+''')
+
+
+@pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
+def test_bl808_txcal_preserves_warm_row_in_both_banks_and_active_path(tmp_path: Path, mode: str) -> None:
+    run_program(tmp_path, mode, bl808_txcal_source() + r'''
+rxcalSetup()
+const row = 26 + 3 * 2
+calibration[row] = 0xA5000000'u32 or (998'u32 shl 12) or (8'u32 shl 6) or 31'u32
+calibration[row + 1] = 0xB6000000'u32 or 977'u32
+let savedRow = (calibration[row], calibration[row + 1])
+let savedRf = registerStorage
+for sample in 0 ..< 9:
+  adcValues.add(((if sample == 0: 64'u32 shl 10 else: 0'u32), 0'u32))
+for slot in 0 ..< 8:
+  if slot == 3:
+    for sample in 0 ..< 12: adcValues.add((cast[uint32](-1024'i32), 0'u32))
+  else:
+    adcValues.add((128'u32 shl 10, 0'u32))
+    for sample in 0 ..< 101: adcValues.add((0'u32, 0'u32))
+runBl808Txcal(preserveRows = true)
+doAssert adcIndex == 735 and not pending
+doAssert nimFwTxcalFallbackMask == 1'u32 shl 3
+doAssert (calibration[row], calibration[row + 1]) == savedRow
+doAssert (calibration[26] and 0x007FFFFF'u32) == 0x00400820'u32
+for bank in [0x708, 0x764]:
+  let a = (bank + 3 * 8) div 4
+  doAssert registerStorage[a] == ((savedRf[a] and 0xFFFFF800'u32) or 998'u32)
+  doAssert registerStorage[a + 1] == ((savedRf[a + 1] and 0xFF000003'u32) or
+    (977'u32 shl 14) or (31'u32 shl 8) or (8'u32 shl 2))
+doAssert rf70.txcalParam70 == ((savedRf[0x70 div 4] and 0xC0C0FFFF'u32) or 0x1F080000'u32)
+doAssert rf70.txcalTosdac600 == ((savedRf[0x600 div 4] and 0xFF800C00'u32) or
+  (998'u32 shl 12) or 977'u32)
+''')
+
+
+@pytest.mark.parametrize("mode", ["checked", "asan", "firmware"])
+def test_cold_txcal_failure_skips_correction_replay(tmp_path: Path, mode: str) -> None:
+    run_program(tmp_path, mode, bl808_txcal_source() + r'''
+rxcalSetup()
+calChannelReady = false
+let before = calibration
+var expected = registerStorage
+expected[0x14 div 4] = expected[0x14 div 4] and not RfTxcalModeMask
+doAssert not runBl808Txcal()
+doAssert adcIndex == 0 and not pending
+doAssert calibration == before and registerStorage == expected
+
+for preserve in [false, true]:
+  rxcalSetup()
+  calChannelReady = true
+  rf70.measureCtrl618 = 0
+  readyAfter = RfMeasureWaitLimit * 4
+  let before = calibration
+  var expected = registerStorage
+  expected[0x14 div 4] = expected[0x14 div 4] and not RfTxcalModeMask
+  let oldTimeouts = nim_wifi_rf_txcal_wait_timeout_count
+  doAssert runBl808Txcal(preserveRows = preserve) == preserve
+  doAssert nimFwTxcalFallbackMask == 0x1FF'u32
+  # Each unfinished measurement crosses all three bounded poll intervals.
+  doAssert nim_wifi_rf_txcal_wait_timeout_count == oldTimeouts + 9 * 3
+  doAssert adcIndex == 0 and not pending
+  if preserve:
+    doAssert calibration == before
+    doAssert rf70.txcalDc6c == ((expected[0x6C div 4] and not 7'u32) or ((before[3] shr 24) and 7))
+    doAssert (rf70.calMode14 and RfTxcalModeMask) == RfTxcalDoneMode
+  else:
+    doAssert registerStorage == expected
 ''')

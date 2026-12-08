@@ -1,9 +1,8 @@
-proc bl_main_rtthread_start*(blHwOut: ptr ptr BlHw): cint {.exportc, cdecl.} =
+proc bl_main_rtthread_start*(blHwOut: ptr pointer): CpsFuture[cint] {.cps.} =
   if blHwOut == nil:
     return -1
   bl_main_lowlevel_init()
   blHwOut[] = hwPtr()
-  result = cfg80211_init(hwPtr())
-  if result != 0:
-    return result
-  result = bl_open(blHwOut[])
+  let status = await cfg80211_init(hwPtr())
+  if status != 0: return status
+  return bl_open(hwPtr())

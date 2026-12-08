@@ -1,26 +1,17 @@
-proc wifiStartAp*(ssid, password: string, channel: int = 1): WifiError =
-  let apStartStatus = wifi_mgmr_ap_start(addr staIface, ssid.cstring,
-                                          0, password.cstring, channel.cint)
-  if apStartStatus == 0:
-    wifiApEnabled = true
-    wifiOk
-  else:
-    wifiFail
-
 proc wifiStartApAsync*(ssid, password: string,
                        channel: int = 1): CpsFuture[WifiError] {.cps.} =
-  return wifiStartAp(ssid, password, channel)
-
-proc wifiStopAp*(): WifiError =
-  let apStopStatus = wifi_mgmr_ap_stop(addr staIface)
-  if apStopStatus == 0:
-    wifiApEnabled = false
-    wifiOk
-  else:
-    wifiFail
+  await yieldNow()
+  let status = await wifi_mgmr_ap_start(ssid, password, 0, channel.cint)
+  if status != 0: return wifiFail
+  wifiApEnabled = true
+  return wifiOk
 
 proc wifiStopApAsync*(): CpsFuture[WifiError] {.cps.} =
-  return wifiStopAp()
+  await yieldNow()
+  let status = await wifi_mgmr_ap_stop()
+  if status != 0: return wifiFail
+  wifiApEnabled = false
+  return wifiOk
 
 proc wifiGetNetif*(): pointer =
   ## Get the lwIP netif for the STA interface.

@@ -13,6 +13,9 @@ import bl808/startup, bl808/core
 import bl808/glb, bl808/gpio, bl808/uart, bl808/mmio, bl808/memmap
 import bl808/tzc, bl808/sec
 import bl808/wifi
+from bl808/wifi/support import wifi_mgmr_sta_enable, wifi_mgmr_scan
+import bl808/kernel/sched
+import wifi_example_scheduler
 import bl808/panicoverride
 import bl808/kernel/alloc
 
@@ -84,6 +87,7 @@ proc applyEnclaveLock() =
 
 proc main() {.exportc, cdecl.} =
   systemInit(); heapInit()
+  schedulerInit()
   enableAllPeriphClocks(); enablePeriphClock(periphUart0)
   setMcuXclkSource(mcuXclkXtal); setUartClock(true, uartClkXclk, 0)
   gpioSetupUart(14, 15)
@@ -103,7 +107,7 @@ proc main() {.exportc, cdecl.} =
         eq(hwSha(), refDigest))
 
   check("wifi credentials supplied", WifiSsid.len > 0 and WifiPassword.len > 0)
-  check("wifi init under locked partition", wifiInit() == wifiOk)
+  check("wifi init under locked partition", waitForWifi(wifiInitAsync()) == wifiOk)
   var iface = wifi_mgmr_sta_enable()
   check("wifi sta enable", iface != nil)
 
@@ -115,9 +119,9 @@ proc main() {.exportc, cdecl.} =
   var scansIssued = 0
   var digestStable = true
   for r in 0 ..< Rounds:
-    if wifi_mgmr_scan(addr iface, nil) == 0: inc scansIssued
+    if waitForWifi(wifi_mgmr_scan(addr iface, nil)) == 0: inc scansIssued
     for _ in 0 ..< 1200:                    # bounded poll: drive TX/RX this round
-      bl808_wifi_backend_poll(8)
+      pollScheduler()
       delayUs(700)
     if not eq(hwSha(), refDigest): digestStable = false   # enclave crypto under load
 
@@ -131,7 +135,7 @@ proc main() {.exportc, cdecl.} =
 
   # SE block is still exclusively the enclave's: WiFi (group 1) cannot have
   # disturbed the group-0-locked SHA engine — proven by the stable digest above.
-  discard wifiDisconnect()
+  discard waitForWifi(wifiDisconnectAsync())
 
   withInterruptsDisabled:
     console.flushTx(); discard console.sendString("Result: ")

@@ -3,6 +3,8 @@
 when defined(bl808MbedTlsProtectedDma):
   from fw_messages import APM_START_REQ
 
+import ../kernel/cps
+
 include size_options
 
 include cmds/layout

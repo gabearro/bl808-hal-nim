@@ -15,6 +15,8 @@ import bl808/startup
 import bl808/core
 import bl808/glb, bl808/gpio, bl808/uart
 import bl808/wifi
+import bl808/kernel/sched
+import wifi_example_scheduler
 import bl808/panicoverride
 import bl808/psram
 import bl808/mmio
@@ -345,7 +347,7 @@ proc nowMs(): uint32 {.inline.} =
   (kernel_read_tick_ms() and 0xffffffff'u64).uint32
 
 proc pollNetwork() {.inline.} =
-  bl808_wifi_backend_poll(4)
+  pollScheduler()
   sysCheckTimeouts()
 
 proc setupConsole() =
@@ -728,7 +730,7 @@ when defined(bl808WifiApHttpSmoke):
     when defined(bl808WifiMbedTlsSha1Profile):
       let observedAt = regRead(ClicMtimeBase)
       let cycleStart = apBenchCycles()
-    let startResult = wifiStartAp(ssid, WifiPassword, channel)
+    let startResult = waitForWifi(wifiStartApAsync(ssid, WifiPassword, channel))
     when defined(bl808WifiMbedTlsSha1Profile):
       let cycles = apBenchCycles() - cycleStart
       let observedUs = regRead(ClicMtimeBase) - observedAt
@@ -781,7 +783,7 @@ when defined(bl808WifiApHttpSmoke):
     proc startApSweepChannel(channel: int): bool =
       let ssid = apSweepSsid(WifiSsid, channel)
       if not startApHttpSmoke(ssid, channel):
-        discard wifiStopAp()
+        discard waitForWifi(wifiStopApAsync())
         return false
       apSweepOpen(apChannelSweep, channel)
       phaseMark(Phase.scan, Kind.info):
@@ -794,7 +796,7 @@ when defined(bl808WifiApHttpSmoke):
     proc stopApSweepChannel(last: bool): bool =
       let ap = cast[ptr Netif](wifiGetApNetif())
       if ap == nil or dhcpServerStop(ap) != ErrOk: return false
-      if wifiStopAp() != wifiOk: return false
+      if waitForWifi(wifiStopApAsync()) != wifiOk: return false
       # Keep the listener across AP netif replacement. Old accepted or
       # TIME-WAIT connections can make a new bind to the same port fail.
       if last:
@@ -820,7 +822,7 @@ when defined(bl808WifiApHttpSmoke):
         discard console.sendLine("[FAIL] AP sweep start")
 
 proc connectWifiAndDhcp(): bool =
-  if wifiInit() != wifiOk:
+  if waitForWifi(wifiInitAsync()) != wifiOk:
     phaseMark(Phase.scan, Kind.fail):
       kvWrite("reason", "init")
     return false
@@ -830,7 +832,7 @@ proc connectWifiAndDhcp(): bool =
     kvWrite("mode", "auto")
   phaseMark(Phase.auth, Kind.start)
   let scanItemsBefore = bl808_wifi_backend_scan_count()
-  if wifiConnect(WifiSsid, WifiPassword, 0'u8) != wifiOk:
+  if waitForWifi(wifiConnectAsync(WifiSsid, WifiPassword, 0'u8)) != wifiOk:
     phaseMark(Phase.auth, Kind.fail):
       kvWrite("reason", "connect")
       kvWrite("status", bl808_wifi_backend_last_status())
@@ -888,12 +890,14 @@ when defined(bl808WifiBenchConnectedScanAB):
   var wifiScanAbHome {.importc: "nimfw_dbg_home_wake_ab", volatile.}: array[7, uint32]
   proc wifiScanAbConfirmStatus(): uint32 {.importc: "bl808_wifi_backend_scan_confirmation", cdecl.}
   proc wifiScanAbWpaState(): uint32 {.importc: "bl808_wpa_current_state", cdecl.}
+  from bl808/wifi/support import wifi_mgmr_scan
   include wifi_scan_ab_bench
 
 proc main() {.exportc, cdecl.} =
   systemInit()
   initHttpPsram()
   heapInit()
+  schedulerInit()
   setupConsole()
   e2eMarkerInit(addr console)
   discard console.sendLine("")
@@ -901,14 +905,14 @@ proc main() {.exportc, cdecl.} =
   lwipInit()
 
   when defined(bl808WifiApHttpSmoke):
-    if WifiSsid.len == 0 or WifiPassword.len notin 8..63 or wifiInit() != wifiOk:
+    if WifiSsid.len == 0 or WifiPassword.len notin 8..63 or waitForWifi(wifiInitAsync()) != wifiOk:
       discard console.sendLine("[FAIL] AP smoke setup")
       return
     when defined(bl808WifiApChannelSweep):
       if not startApSweepChannel(ApSweepFirstChannel): return
     else:
       if not startApHttpSmoke(WifiSsid, WifiApBenchChannel):
-        discard wifiStopAp()
+        discard waitForWifi(wifiStopApAsync())
         return
   else:
     if WifiSsid.len == 0:

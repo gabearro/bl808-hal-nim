@@ -268,6 +268,7 @@ def source() -> str:
     tx = (FW / "tx_layer.nim").read_text()
     sm = (FW / "scan_station_ap_me.nim").read_text()
     code = station_source()
+    code = code.replace(procedure(code, "txlFrameCallbackCurrent"), "", 1)
     code = code.replace("    connectFlags: uint8", "    connectFlags, deauthPending: uint8", 1)
     code = code.replace("    smConnecting = false\n  of 2:",
                         "    smConnecting = false\n    sm.deauthPending = 9\n  of 2:", 1)
@@ -305,8 +306,10 @@ def source() -> str:
     code += TEARDOWN
     code += station_sm_source("smTakeAnswer", "smDeauthConfirmed", "smDeauthVif",
                               "smDeauthGuardExpired", "smDeauthWait", record=False)
-    for name in ["me_build_deauthenticate", "sm_disconnect_deauth_cfm",
-                 "sm_connect_abort_deauth_cfm", "sm_handle_connection", "sm_deauth_send"]:
+    for name in ["me_build_deauthenticate", "smSendDisconnectDeauth",
+                 "smRetryProtectedDeauth", "smScheduleProtectedDeauthRetry",
+                 "sm_disconnect_deauth_cfm", "sm_connect_abort_deauth_cfm",
+                 "sm_handle_connection", "sm_deauth_send"]:
         if not re.search(rf"^proc {name}\*?\(", sm, re.M):
             continue
         code += procedure(sm, name)

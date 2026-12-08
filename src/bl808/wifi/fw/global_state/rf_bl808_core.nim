@@ -866,9 +866,10 @@ const
   RfTxcalOsdacTraceEntries = 8
   RfTxcalSampleTraceEntries = 48
   RfLoChannelCount = 21
-  RfFcalWaitLimit = 5000
+  RfFcalWaitLimit = 30_000
+  RfFcalSearchAttempts = 3
   RfMeasureWaitLimit = 10000
-  RfConfigChannelWaitLimit = 5000
+  RfCalChannelMaxAttempts = 16
   RfCalibRccalReplayWordIndex = 2
   RfCalibRf70ReplayLowBandWordIndex = 3
   RfCalibRf70ReplayHighBandWordIndex = 4
@@ -2376,15 +2377,27 @@ proc phy_update_power_table*() {.exportc, cdecl.} =
   let channelType = volatileLoad(addr channelTypeBytes[1])
   trpcLoadPowerFromConfig(channelType)
 
+proc invalidatePhyChannelTune() {.inline.} =
+  volatileStore(addr phyEnvViewPtr().centerFreq1, 255'u16)
+
+proc phyChannelTuneMatches(channel: ptr ChanCtxtDefView): bool {.inline.} =
+  let env = phyEnvViewPtr()
+  let bandType = channel.band.uint16 or (channel.chanType.uint16 shl 8)
+  # A low-level retune can move RF without updating the Wi-Fi descriptor.
+  # Read the programmed frequency only when the cached tune would be reused.
+  volatileLoad(addr env.channelBandType) == bandType and
+    volatileLoad(addr env.primaryFreq) == channel.primFreq and
+    volatileLoad(addr env.centerFreq1) == channel.centerFreq1 and
+    (volatileLoad(addr rfRegs().channelFreqMhz264) and 0xFFF'u32) ==
+      (channel.centerFreq1.uint32 and 0xFFF'u32)
+
 proc phyChannelMatches(channel: ptr ChanCtxtDefView): bool =
   if channel == nil:
     return false
   let env = phyEnvViewPtr()
-  volatileLoad(addr env.channelBandType) == cast[ptr uint16](channel)[] and
-    volatileLoad(addr env.primaryFreq) == channel.primFreq and
-    volatileLoad(addr env.centerFreq1) == channel.centerFreq1 and
-    volatileLoad(addr env.centerFreq2) == channel.centerFreq2 and
-    (volatileLoad(addr env.txPowerAndFlags) shr 8).uint8 == channel.phyEnvFlags
+  volatileLoad(addr env.centerFreq2) == channel.centerFreq2 and
+    (volatileLoad(addr env.txPowerAndFlags) shr 8).uint8 == channel.phyEnvFlags and
+    phyChannelTuneMatches(channel)
 
 proc rfPhyTraceCheckpoint(phase: uint32)
 
@@ -2523,6 +2536,7 @@ var trpcEnv* {.align: 4, exportc: "trpc_env".}: array[2, uint32]
 
 when defined(bl808WifiNativeWlanCalibration):
   include rf_bl808_trpc
+  proc invalidateBl808StationTxPower() {.raises: [].}
 
 proc trpcCopyTable(dstOffset: int, src: pointer, count: int) =
   if src == nil:
@@ -2530,8 +2544,15 @@ proc trpcCopyTable(dstOffset: int, src: pointer, count: int) =
   let bytes = cast[ptr UncheckedArray[uint8]](src)
   when defined(bl808WifiNativeWlanCalibration):
     if rfBankHasBl808WlanCal() and dstOffset div 10 < bl808TrpcPowerByRate.len:
+      let group = dstOffset div 10
+      var changed = false
       for rate in 0 ..< count:
-        bl808TrpcPowerByRate[dstOffset div 10][rate] = bytes[rate]
+        let power = bytes[rate]
+        if bl808TrpcPowerByRate[group][rate] != power:
+          bl808TrpcPowerByRate[group][rate] = power
+          changed = true
+      if changed:
+        invalidateBl808StationTxPower()
       return
   for txPowerRateTableByteIndex in 0 ..< count:
     trpcTxpwrVsRateTable[dstOffset + txPowerRateTableByteIndex] =
@@ -3095,6 +3116,8 @@ proc wlLpProgramPostAgcPowerDetectTail() =
 
 proc lp_phy_init*(xtalIndex, channelMhz: uint32) {.exportc, cdecl.} =
   ## lp_phy_init samples API mode once, after the common RF register phase.
+  # The common phase changes synth controls even with no WLAN tune branch.
+  invalidatePhyChannelTune()
   wlLpProgramEarlyPhyRegs(xtalIndex)
   if not wlLpApiModeActive():
     return
@@ -3103,6 +3126,8 @@ proc lp_phy_init*(xtalIndex, channelMhz: uint32) {.exportc, cdecl.} =
   wlLpCopyAgcMemoryAndReleaseGate()
   wlLpProgramAgcCoreRegs()
   wlLpProgramPostAgcPowerDetectTail()
+
+proc initializeLpRfPri(coldInit: uint32): bool {.discardable.}
 
 proc wl_lp_init*(rmem: ptr WlRfMemoryOverlay; channelMhz: uint32): int32
     {.exportc, cdecl.} =
@@ -3121,7 +3146,8 @@ proc wl_lp_init*(rmem: ptr WlRfMemoryOverlay; channelMhz: uint32): int32
   var cfg = cast[ptr WlRfConfig](wlCfgGlobal)
   if cfg == nil:
     return -1'i32
-  lp_rf_pri_init(0'u32, cfg.efuseChipVersion.uint32)
+  if not initializeLpRfPri(0'u32):
+    return -1'i32
   cfg = cast[ptr WlRfConfig](wlCfgGlobal)
   if cfg == nil:
     return -1'i32
@@ -3275,6 +3301,8 @@ proc rf_pri_manual_incremental_cal_start() {.exportc, cdecl.} =
   ## RF calibration-control registers, pulse the manual trigger, then adjust
   ## RF[0x10a0] coarse/fine fields while RF[0x10ac] status remains in the
   ## vendor retry states 0 or 3.
+  # Manual calibration replaces the divider without updating RF264.
+  invalidatePhyChannelTune()
   let rf = rfRegs()
 
   var txcalCtrl = volatileLoad(addr rf.txcalCtrlB8)
@@ -3781,7 +3809,7 @@ var nim_wifi_rf_tx_power_bz_txcal_complete* {.exportc.}: uint32
 proc sampleRfTxcalAverage(): tuple[ok: bool, value: int32, ctrl, mode, iRaw: uint32]
 proc rfPriWriteTxPowerTable(scope: RfPriPowerTableScope = rfPowerAll;
     phases: set[RfPriPowerTablePhase] = {rfPowerFields, rfPowerCalibration})
-proc rfPriConfigChannelForCal(loChannelIndex: int)
+proc rfPriConfigChannelForCal(loChannelIndex: int): bool {.discardable.}
 when defined(bl808WifiRfTraceHistory):
   var nim_wifi_rf_roscal_search_log* {.exportc.}: array[16, uint32]
   var nim_wifi_rf_fcal_search_log* {.exportc.}: array[16, uint32]
@@ -3960,6 +3988,7 @@ proc rfPriSearchRf70ReplayWindow(window: int): tuple[ok: bool, nibble: uint32] =
   for candidate in 0'u32 .. 15'u32:
     updateReg32(addr rf.txcalParam70, 0xFFFF_FFF0'u32, candidate)
     let sample = sampleRfTxcalAverage()
+    if not sample.ok: return (false, 0'u32)
     let candidateTraceIndex = window * 16 + int(candidate)
     rf70ReplayCandidateAverageSample[candidateTraceIndex] = cast[uint32](sample.value)
     rf70ReplayCandidateValidMask[window] =
@@ -3985,9 +4014,16 @@ proc rfPriSearchRf70ReplayWindow(window: int): tuple[ok: bool, nibble: uint32] =
     lastMeasureCtrl, lastMeasureMode, lastMeasureIRaw)
   (true, selected)
 
-proc rfPriPopulateTxcalRf70ReplayFields() =
+proc rfPriPopulateTxcalRf70ReplayFields(): bool {.discardable.} =
   if rfCalibDataGlobal == nil:
-    return
+    return false
+  let lowBefore = rfCalibWord(RfCalibRf70ReplayLowBandWordIndex)
+  let highBefore = rfCalibWord(RfCalibRf70ReplayHighBandWordIndex)
+  template tuneChannel(channel: int) =
+    if not rfPriConfigChannelForCal(channel):
+      rfCalibSetWord(RfCalibRf70ReplayLowBandWordIndex, lowBefore)
+      rfCalibSetWord(RfCalibRf70ReplayHighBandWordIndex, highBefore)
+      return false
   nim_wifi_rf_rf70_txcal_search_ok_mask = 0'u32
   for rf70ReplayWindowIndex in 0 ..< 3:
     rf70ReplaySearchBestNibble[rf70ReplayWindowIndex] = 0'u32
@@ -4002,15 +4038,16 @@ proc rfPriPopulateTxcalRf70ReplayFields() =
       rf70ReplayCandidateAverageSample[rf70ReplayWindowIndex * 16 + candidate] =
         0'u32
   let window0 = rfPriSearchRf70ReplayWindow(0)
-  rfPriStoreRf70ReplayWindowNibble(0, window0.nibble)
-  rfPriConfigChannelForCal(2)
+  if window0.ok: rfPriStoreRf70ReplayWindowNibble(0, window0.nibble)
+  tuneChannel(2)
   let window1 = rfPriSearchRf70ReplayWindow(1)
-  rfPriStoreRf70ReplayWindowNibble(1, window1.nibble)
-  rfPriConfigChannelForCal(0x11)
+  if window1.ok: rfPriStoreRf70ReplayWindowNibble(1, window1.nibble)
+  tuneChannel(0x11)
   let window2 = rfPriSearchRf70ReplayWindow(2)
-  rfPriStoreRf70ReplayWindowNibble(2, window2.nibble)
-  rfPriConfigChannelForCal(9)
+  if window2.ok: rfPriStoreRf70ReplayWindowNibble(2, window2.nibble)
+  tuneChannel(9)
   nim_wifi_rf_rf70_replay_reason = RfPriRf70ReplayFieldsMeasuredByTxcal
+  true
 
 
 proc rfPriCaptureWb03AuthTxPrePush() =
@@ -4164,6 +4201,8 @@ when defined(bl808WifiNativeWlanCalibration):
   proc saveRfLoCalState(): RfLoCalState {.noinit.} =
     result.native = rfBankUsesBl808LoCal()
     if result.native:
+      # FCAL and ACAL program the synthesizer outside the PHY channel path.
+      invalidatePhyChannelTune()
       saveCalibrationRegisters(Bl808CalibrationRegisters, result.registers)
     else:
       saveLegacyRfCalibration(result.registers)
@@ -4174,22 +4213,18 @@ when defined(bl808WifiNativeWlanCalibration):
 
 proc waitRfFcalReady(): bool =
   let rf = rfRegs()
-  # The vendor polls until READY. This interval only records stalls; it must
-  # not let the caller consume an unfinished measurement.
-  var stalledPolls = 0
-  while true:
+  for poll in 0 ..< RfFcalWaitLimit:
     if (volatileLoad(addr rf.fcalAc) and RfFcalReadyMask) != 0'u32:
       return true
-    inc stalledPolls
-    if stalledPolls == RfFcalWaitLimit:
-      inc nim_wifi_rf_fcal_wait_timeout_count
-      stalledPolls = 0
+  inc nim_wifi_rf_fcal_wait_timeout_count
+  false
 
-proc sampleRfFcalCount(): uint16 =
+proc sampleRfFcalCount(count: var uint16): bool =
   let rf = rfRegs()
   updateReg32(addr rf.fcalAc, not 0'u32, RfFcalStartMask)
-  discard waitRfFcalReady()
-  result = uint16((volatileLoad(addr rf.calResultA8) shr 16) and 0xFFFF'u32)
+  result = waitRfFcalReady()
+  if result:
+    count = uint16(volatileLoad(addr rf.calResultA8) shr 16)
   updateReg32(addr rf.fcalAc, not RfFcalStartMask, 0'u32)
 
 proc writeRfFcalCode(code: uint16) =
@@ -4231,31 +4266,37 @@ proc prepareRfPriLoFcal() =
   updateReg32(addr rf.acalCtrlA4, not 0x3'u32, 0x2'u32)
   waitRfCalibrationUs(50'u32)
 
-proc chooseRfBaseFcalCode(): uint16 =
+proc chooseRfBaseFcalCode(baseCode: var uint16): bool =
   var code = 0x80'u16
   when defined(bl808WifiRfTraceHistory):
     var logIndex = 0
-  while true:
+  for attempt in 0 ..< RfFcalSearchAttempts:
     var fcalSearchStep = 0x40'u16
-    while fcalSearchStep != 0'u16:
+    while true:
       writeRfFcalCode(code)
       waitRfCalibrationUs(100'u32)
-      let count = sampleRfFcalCount()
+      var count: uint16
+      if not sampleRfFcalCount(count):
+        return false
       when defined(bl808WifiRfTraceHistory):
         if logIndex < nim_wifi_rf_fcal_search_log.len:
           nim_wifi_rf_fcal_search_log[logIndex] =
             (uint32(code) shl 24) or (uint32(fcalSearchStep) shl 16) or uint32(count)
           inc logIndex
+      if count in rfPriLoFcalCountBound(0) .. rfPriLoFcalCountBound(1):
+        if code in 15'u16 .. 240'u16:
+          baseCode = code
+          return true
+        break
+      if fcalSearchStep == 0'u16:
+        break
       if count < rfPriLoFcalCountBound(0):
         code = uint16((uint32(code) - uint32(fcalSearchStep)) and 0x00FF'u32)
-      elif count > rfPriLoFcalCountBound(1):
-        code = uint16((uint32(code) + uint32(fcalSearchStep)) and 0x00FF'u32)
       else:
-        fcalSearchStep = 0'u16
-        break
+        code = uint16((uint32(code) + uint32(fcalSearchStep)) and 0x00FF'u32)
       fcalSearchStep = fcalSearchStep shr 1
-    if code >= 15'u16 and code <= 240'u16:
-      return code
+    if attempt == RfFcalSearchAttempts - 1:
+      break
     let rf = rfRegs()
     updateReg32(addr rf.sdmCtrlC0, not 0x00010000'u32, 0'u32)
     updateReg32(addr rf.txcalCtrlB8, not 0'u32, 0x00010000'u32)
@@ -4264,10 +4305,11 @@ proc chooseRfBaseFcalCode(): uint16 =
     updateReg32(addr rf.txcalCtrlB8, not 0x00010000'u32, 0'u32)
     waitRfCalibrationUs(50'u32)
     code = 0x80'u16
+  false
 
-proc runRfPriLoFcal() =
+proc runRfPriLoFcal(): bool {.discardable.} =
   if rfCalibDataGlobal == nil or not rfPriXtalTablesReady():
-    return
+    return false
   let rf = rfRegs()
   inc nim_wifi_rf_pri_lo_fcal_count
   updateReg32(addr rf.calMode14, not 0x00000030'u32, 0x00000010'u32)
@@ -4277,28 +4319,39 @@ proc runRfPriLoFcal() =
   else:
     let saved = saveRfPriCalState()
     const native = false
+  let savedFcalCode = uint16(volatileLoad(addr rf.fcalCtrlA0) and RfFcalCodeMask)
+  let savedDivider = volatileLoad(addr rf.calResultA8) and 0xFFFF'u32
+  template restoreLoRegisters() =
+    when defined(bl808WifiNativeWlanCalibration): restoreRfLoCalState(saved)
+    else: restoreRfPriCalState(saved)
+  defer:
+    if not result:
+      restoreLoRegisters()
+      writeRfFcalCode(savedFcalCode)
+      updateReg32(addr rf.calResultA8, 0xFFFF0000'u32, savedDivider)
+      updateReg32(addr rf.calMode14, not 0x00000030'u32, 0'u32)
   prepareRfPriLoFcal()
 
-  let baseCode = chooseRfBaseFcalCode()
+  var baseCode: uint16
+  if not chooseRfBaseFcalCode(baseCode):
+    return false
   var measured: array[40, uint16]
   var measuredLen = 0
-  var code = uint16(uint32(baseCode + 1'u16) and 0x00FF'u32)
+  var code = baseCode + 1'u16
   while measuredLen < measured.len:
-    if native:
-      # Demo +0x246/+0x2ae clear only the low byte before inserting the sweep code.
-      updateReg32(addr rf.fcalCtrlA0, not RfFcalCodeMask, code.uint32)
-    else:
-      writeRfFcalCode(code)
+    writeRfFcalCode(code)
     waitRfCalibrationUs(100'u32)
-    measured[measuredLen] = sampleRfFcalCount()
+    if not sampleRfFcalCount(measured[measuredLen]):
+      return false
     when defined(bl808WifiRfTraceHistory):
       if measuredLen < 7:
         nim_wifi_rf_fcal_search_log[8 + measuredLen] =
           (uint32(code) shl 16) or uint32(measured[measuredLen])
     inc measuredLen
-    if measuredLen > 1 and measured[measuredLen - 1] > rfPriLoFcalCountBound(2):
+    if code == 0'u16 or
+        (measuredLen > 1 and measured[measuredLen - 1] > rfPriLoFcalCountBound(2)):
       break
-    code = uint16((code.uint32 - 1'u32) and (if native: 0xFFFF'u32 else: 0xFF'u32))
+    dec code
 
   when defined(bl808WifiRfTraceHistory):
     nim_wifi_rf_fcal_search_log[15] =
@@ -4315,9 +4368,10 @@ proc runRfPriLoFcal() =
     while channelCountCrossingIndex < measuredLen and
         measured[channelCountCrossingIndex] < targetCount:
       inc channelCountCrossingIndex
-    var backoff = min(channelCountCrossingIndex, max(0, measuredLen - 1))
-    if not native and channelCountCrossingIndex > 0 and
-        channelCountCrossingIndex < measuredLen:
+    if channelCountCrossingIndex == measuredLen:
+      return false
+    var backoff = channelCountCrossingIndex
+    if not native and channelCountCrossingIndex > 0:
       let belowDistance = targetCount.int - measured[channelCountCrossingIndex - 1].int
       let aboveDistance = measured[channelCountCrossingIndex].int - targetCount.int
       if belowDistance < aboveDistance:
@@ -4325,17 +4379,16 @@ proc runRfPriLoFcal() =
     # The FCAL sweep has at most 40 samples. Keep only the distance from
     # baseCode + 2 until the RF registers have been restored.
     codeBackoffs[loChannelCalIndex] = backoff.uint8
-    # BL808 rf_pri_lo_fcal+0x318..0x352 keeps the first crossing, not the
-    # adjacent sample with minimum error. Stay bounded if none crosses.
+    # The BL808 profile uses the first crossing for each channel.
     channelCountCrossingIndex = if native: 0 else: max(0, channelCountCrossingIndex - 1)
 
-  when defined(bl808WifiNativeWlanCalibration): restoreRfLoCalState(saved)
-  else: restoreRfPriCalState(saved)
+  restoreLoRegisters()
   let first = baseCode.int + 2
   for loChannelCalIndex, backoff in codeBackoffs:
-    setRfLoFcal(loChannelCalIndex, uint16((first - backoff.int) and 0xFFFF))
+    setRfLoFcal(loChannelCalIndex, uint16(first - backoff.int))
   updateReg32(addr rf.calMode14, not 0'u32, 0x00000030'u32)
   nim_wifi_rf_last_lo_fcal = uint32(rfLoFcal(RfLoChannelCount - 1))
+  true
 
 proc prepareRfPriLoAcal() =
   let rf = rfRegs()
@@ -4421,32 +4474,41 @@ proc rf_pri_cw_stop() {.exportc, cdecl.} =
                 volatileLoad(addr rf.rxMode220) and 0xFFFFE67D'u32)
   rf_pri_restore_state_after_cal()
 
-proc rfPriConfigChannelForCal(loChannelIndex: int) =
+proc rfPriConfigChannelForCal(loChannelIndex: int): bool =
   if rfCalibDataGlobal == nil or not rfPriXtalTablesReady() or loChannelIndex < 0 or
       loChannelIndex >= RfLoChannelCount:
-    return
+    return false
+  when defined(bl808WifiNativeWlanCalibration):
+    if rfBankUsesBl808LoCal():
+      # The calibration strobes change the synthesizer without updating RF264.
+      invalidatePhyChannelTune()
   let rf = rfRegs()
   nim_wifi_rf_last_config_channel_index = uint32(loChannelIndex)
-  updateReg32(addr rf.priModeCtrl30, not 0'u32, 0x00F00000'u32)
-
+  let oldMode = volatileLoad(addr rf.priModeCtrl30)
+  volatileStore(addr rf.priModeCtrl30, oldMode or 0x00F00000'u32)
   let fcalByte = uint32(rfLoFcal(loChannelIndex))
   let acalCode = uint32(rfLoAcal(loChannelIndex)) and (RfAcalCodeMask shr 16)
+  let divider = rfPriChannelDivValue(loChannelIndex)
   nim_wifi_rf_last_config_channel_fcal = fcalByte
   nim_wifi_rf_last_config_channel_acal = acalCode
-  nim_wifi_rf_last_config_channel_sdm2 = rfPriChannelDivValue(loChannelIndex)
+  nim_wifi_rf_last_config_channel_sdm2 = divider
+  let oldFcal = volatileLoad(addr rf.fcalCtrlA0)
   volatileStore(addr rf.fcalCtrlA0,
-                (volatileLoad(addr rf.fcalCtrlA0) and not (RfFcalCodeMask or RfAcalCodeMask)) or
+                (oldFcal and not (RfFcalCodeMask or RfAcalCodeMask)) or
                 fcalByte or (acalCode shl 16))
+  let oldChannelFcal = volatileLoad(addr rf.channelFcalConfigBc)
   volatileStore(addr rf.channelFcalConfigBc,
-                (volatileLoad(addr rf.channelFcalConfigBc) and 0xFF0FFFFF'u32) or
+                (oldChannelFcal and 0xFF0FFFFF'u32) or
                 (((fcalByte shr 4) shl 20) and 0x00F00000'u32))
+  let oldDivider = volatileLoad(addr rf.sdmDivC4)
   volatileStore(addr rf.sdmDivC4,
-                (volatileLoad(addr rf.sdmDivC4) and 0xC0000000'u32) or
-                (rfPriChannelDivValue(loChannelIndex) and 0x3FFFFFFF'u32))
-  updateReg32(addr rf.sdmCtrlC0, not 0x00001000'u32, 0'u32)
+                (oldDivider and 0xC0000000'u32) or (divider and 0x3FFFFFFF'u32))
+  let oldSdm = volatileLoad(addr rf.sdmCtrlC0)
+  volatileStore(addr rf.sdmCtrlC0, oldSdm and not 0x00001000'u32)
 
-  var stalledAttempts = 0
-  while true:
+  # The two pulses take 120 us per attempt. Bound startup on stuck status.
+  var status: uint32
+  for attempt in 0 ..< RfCalChannelMaxAttempts:
     updateReg32(addr rf.txcalCtrlB8, not 0'u32, 0x00010000'u32)
     waitRfCalibrationUs(10'u32)
     updateReg32(addr rf.txcalCtrlB8, not 0x00010000'u32, 0'u32)
@@ -4455,17 +4517,20 @@ proc rfPriConfigChannelForCal(loChannelIndex: int) =
     waitRfCalibrationUs(10'u32)
     updateReg32(addr rf.channelCalStrobeB0, not 0x10000000'u32, 0'u32)
     waitRfCalibrationUs(50'u32)
-    let status = volatileLoad(addr rf.channelCalStatusB4)
+    status = volatileLoad(addr rf.channelCalStatusB4)
     if (status and 0x01100000'u32) == 0'u32:
       nim_wifi_rf_last_config_channel_b8 = volatileLoad(addr rf.txcalCtrlB8)
       nim_wifi_rf_last_config_channel_b0 = volatileLoad(addr rf.channelCalStrobeB0)
       nim_wifi_rf_last_config_channel_status = status
-      return
-    inc stalledAttempts
-    if stalledAttempts == RfConfigChannelWaitLimit:
-      inc nim_wifi_rf_config_channel_wait_timeout_count
-      nim_wifi_rf_last_config_channel_status = status
-      stalledAttempts = 0
+      return true
+  inc nim_wifi_rf_config_channel_wait_timeout_count
+  nim_wifi_rf_last_config_channel_status = status
+  volatileStore(addr rf.sdmCtrlC0, oldSdm)
+  volatileStore(addr rf.sdmDivC4, oldDivider)
+  volatileStore(addr rf.channelFcalConfigBc, oldChannelFcal)
+  volatileStore(addr rf.fcalCtrlA0, oldFcal)
+  volatileStore(addr rf.priModeCtrl30, oldMode)
+  false
 
 proc startRfPriTxDfeForCal() =
   let rf = rfRegs()
@@ -4539,6 +4604,8 @@ proc rfPriProgramCwChannel(channelMhz: uint32) =
   ## divisor and channel MHz instead of replaying the 40 MHz divider table.
   if rfCalibDataGlobal == nil:
     return
+  # CW uses the raw divider and leaves RF264's WLAN frequency unchanged.
+  invalidatePhyChannelTune()
   let loCalHalfwordIndex = rfPriCwLoCalIndex(channelMhz)
   let fcalByte = uint32(rfLoFcal(loCalHalfwordIndex))
   let acalByte = uint32(rfLoAcal(loCalHalfwordIndex))
@@ -4561,12 +4628,11 @@ proc rfPriProgramCwChannel(channelMhz: uint32) =
                 sdmDivWord)
   updateReg32(addr rf.sdmCtrlC0, not 0x00001000'u32, 0'u32)
 
-proc rfPriStartCwDfeStrobes() =
+proc rfPriStartCwDfeStrobes(): bool =
   ## Port of rf_pri_cw_start+0x272..0x2d6: pulse TXCAL and channel
   ## calibration strobes until RF[0xB4] clears the busy/error bits.
   let rf = rfRegs()
-  var stalledAttempts = 0
-  while true:
+  for _ in 0 ..< RfCalChannelMaxAttempts:
     updateReg32(addr rf.txcalCtrlB8, not 0'u32, 0x00010000'u32)
     waitRfUs(10'u32)
     updateReg32(addr rf.txcalCtrlB8, not 0x00010000'u32, 0'u32)
@@ -4576,11 +4642,9 @@ proc rfPriStartCwDfeStrobes() =
     updateReg32(addr rf.channelCalStrobeB0, not 0x10000000'u32, 0'u32)
     waitRfUs(50'u32)
     if (volatileLoad(addr rf.channelCalStatusB4) and 0x01100000'u32) == 0'u32:
-      return
-    inc stalledAttempts
-    if stalledAttempts == RfConfigChannelWaitLimit:
-      inc nim_wifi_rf_config_channel_wait_timeout_count
-      stalledAttempts = 0
+      return true
+  inc nim_wifi_rf_config_channel_wait_timeout_count
+  false
 
 proc rf_pri_cw_start(targetPowerDbm: int32; channelMhz: uint32)
     {.exportc, cdecl.} =
@@ -4601,6 +4665,27 @@ proc rf_pri_cw_start(targetPowerDbm: int32; channelMhz: uint32)
   let compensatedTarget = rfPriCwCompensatedTarget(targetPowerDbm, cwChannelIndex)
 
   let rf = rfRegs()
+  # Save only the RF words touched before the strobe result is known.
+  const stagedRegisters = [
+    offsetof(RfRegBlock, txcalGain68),
+    offsetof(RfRegBlock, rccalTone48),
+    offsetof(RfRegBlock, synthDfePathControl63c),
+    offsetof(RfRegBlock, fcalCtrlA0),
+    offsetof(RfRegBlock, channelFcalConfigBc),
+    offsetof(RfRegBlock, sdmDivC4),
+    offsetof(RfRegBlock, sdmCtrlC0),
+    offsetof(RfRegBlock, txcalCtrlB8),
+    offsetof(RfRegBlock, channelCalStrobeB0),
+    offsetof(RfRegBlock, priModeCtrl30),
+    offsetof(RfRegBlock, baseCtrl1),
+    offsetof(RfRegBlock, synthCtrl2c),
+    offsetof(RfRegBlock, rxMode220)]
+  template stagedReg(offset: int): ptr uint32 =
+    cast[ptr uint32](cast[uint](rf) + offset.uint)
+  var prior {.noinit.}: array[stagedRegisters.len, uint32]
+  for index, offset in stagedRegisters:
+    prior[index] = volatileLoad(stagedReg(offset))
+
   updateReg32(addr rf.synthCtrl2c, not 0x00000004'u32, 0'u32)
   updateReg32(addr rf.txcalGain68, 0x0C00C088'u32, 0xE1770244'u32)
   updateReg32(addr rf.rccalTone48, 0xCE08FFFF'u32, 0x10700000'u32)
@@ -4615,7 +4700,10 @@ proc rf_pri_cw_start(targetPowerDbm: int32; channelMhz: uint32)
   updateReg32(addr rf.priModeCtrl30, not 0'u32, 0x0F000000'u32)
 
   rfPriProgramCwChannel(channelMhz)
-  rfPriStartCwDfeStrobes()
+  if not rfPriStartCwDfeStrobes():
+    for index, offset in stagedRegisters:
+      volatileStore(stagedReg(offset), prior[index])
+    return
 
   updateReg32(addr rf.calSingenCtrl20c, 0xFC00FFFF'u32, 0'u32)
   updateReg32(addr rf.calSingenAmpLo214, 0x003FFFFF'u32, 0'u32)
@@ -4675,14 +4763,12 @@ proc saturatingRfUint32(value: uint64): uint32 {.inline.} =
 
 proc waitRfMeasurementReady(timeoutCount: var uint32): bool {.noinline.} =
   let rf = rfRegs()
-  var stalledPolls = 0
-  while true:
-    if (volatileLoad(addr rf.measureCtrl618) and RfMeasureReadyMask) != 0'u32:
-      return true
-    inc stalledPolls
-    if stalledPolls == RfMeasureWaitLimit:
-      inc timeoutCount
-      stalledPolls = 0
+  # Count each slow interval as before, but stop if the ADC never completes.
+  for _ in 0 ..< 3:
+    for _ in 0 ..< RfMeasureWaitLimit:
+      if (volatileLoad(addr rf.measureCtrl618) and RfMeasureReadyMask) != 0'u32:
+        return true
+    inc timeoutCount
 
 proc waitRfRoscalMeasurementReady(): bool =
   waitRfMeasurementReady(nim_wifi_rf_roscal_wait_timeout_count)
@@ -4691,6 +4777,7 @@ type
   RfRoscalSample = object
     measurementWord: uint32
     signed: int32
+    ok: bool
 
 proc sampleRfRoscalMeasurement(iBranch: bool): RfRoscalSample =
   let rf = rfRegs()
@@ -4698,7 +4785,10 @@ proc sampleRfRoscalMeasurement(iBranch: bool): RfRoscalSample =
   updateReg32(addr rf.measureMode61c, RfMeasureModeKeepMask,
               RfMeasureRoscalMode)
   updateReg32(addr rf.measureCtrl618, 0xFFFFFFFF'u32, RfMeasureStartMask)
-  discard waitRfRoscalMeasurementReady()
+  if not waitRfRoscalMeasurementReady():
+    updateReg32(addr rf.measureCtrl618, not RfMeasureTriggerClearMask, 0'u32)
+    return
+  result.ok = true
   result.measurementWord =
     if iBranch:
       volatileLoad(addr rf.measureI620)
@@ -4720,13 +4810,12 @@ proc logRfRoscalSearch(roscalSearchLogSlotIndex: var int, iBranch: bool,
       inc roscalSearchLogSlotIndex
 
 proc searchRfRoscalCode(iBranch: bool; lanes: ptr uint32;
-                        candidateMask: uint32): int32 {.noinline.} =
+                        requireConvergence: static bool): int32 {.noinline.} =
   # Both profiles use the same coarse search and alternating-sign fine walk.
-  # The legacy register accepts six bits; the BL808 demo ORs the full code.
   let shift = if iBranch: 8 else: 0
   let keep = not (RfRoscalCodeMask shl shift)
   template sampleCode(code: int32): RfRoscalSample =
-    updateReg32(lanes, keep, (cast[uint32](code) and candidateMask) shl shift)
+    updateReg32(lanes, keep, (cast[uint32](code) and RfRoscalCodeMask) shl shift)
     sampleRfRoscalMeasurement(iBranch)
 
   var step = 32'i32
@@ -4734,6 +4823,7 @@ proc searchRfRoscalCode(iBranch: bool; lanes: ptr uint32;
   while step != 0:
     let candidate = result + step
     let sample = sampleCode(candidate)
+    if not sample.ok: return low(int32)
     logRfRoscalSearch(logIndex, iBranch, cast[uint32](candidate), sample)
     if sample.signed <= 0:
       result = candidate
@@ -4742,23 +4832,29 @@ proc searchRfRoscalCode(iBranch: bool; lanes: ptr uint32;
   var history = 0'u32
   for attempt in 0 ..< 63:
     let sample = sampleCode(result)
+    if not sample.ok: return low(int32)
     if attempt < 2:
       logRfRoscalSearch(logIndex, iBranch, cast[uint32](result), sample)
     let positive = sample.signed > 0
     history = ((history shl 1) or uint32(positive)) and 0xF'u32
     result += (if positive: -1'i32 else: 1'i32)
+    when requireConvergence:
+      if result notin 0'i32 .. int32(RfRoscalCodeMask):
+        return low(int32)
     if history == 5 or history == 10:
-      break
+      return
+  when requireConvergence:
+    return low(int32)
 
-proc chooseRfRoscalCode(iBranch: bool): uint8 =
-  let code = searchRfRoscalCode(iBranch, addr rfRegs().rbbRccalCtrl80, RfRoscalCodeMask)
-  uint8(cast[uint32](code) and 0xFF'u32)
+proc chooseRfRoscalCode(iBranch: bool): uint32 =
+  let code = searchRfRoscalCode(iBranch, addr rfRegs().rbbRccalCtrl80, false)
+  if code == low(int32): high(uint32) else: cast[uint32](code) and 0xFF'u32
 
 proc storeRfRoscalCode(iBranch: bool; code: uint32; nativeWlan: bool) {.noinline.} =
   let byteShift = if iBranch: 0 else: 8
   let packedShift = if nativeWlan and not iBranch: 6 else: byteShift
   let packedMask = if nativeWlan: RfRoscalCodeMask else: 0xFF'u32
-  let liveCode = if nativeWlan: code else: code and RfRoscalCodeMask
+  let liveCode = code and RfRoscalCodeMask
   let rf = rfRegs()
   let legacyRecords = cast[ptr UncheckedArray[uint32]](rfCalibDataGlobal)
   for slot, index in [24, 22, 20, 18]:
@@ -4811,12 +4907,19 @@ proc runRfPriRoscal() =
   updateReg32(addr rf.calMode14, not RfRoscalModeMask, RfRoscalStartMode)
   let saved = saveRfPriCalState()
   prepareRfPriRoscal()
-  let iCode = uint32(chooseRfRoscalCode(true))
-  applyRfRoscalCode(true, iCode)
-  let qCode = uint32(chooseRfRoscalCode(false))
-  applyRfRoscalCode(false, qCode)
+  let iCode = chooseRfRoscalCode(true)
+  var calibrated = false
+  if iCode != high(uint32):
+    applyRfRoscalCode(true, iCode)
+    let qCode = chooseRfRoscalCode(false)
+    if qCode != high(uint32):
+      applyRfRoscalCode(false, qCode)
+      calibrated = true
   restoreRfPriCalState(saved)
-  updateReg32(addr rf.calMode14, not 0'u32, RfRoscalDoneMode)
+  if calibrated:
+    updateReg32(addr rf.calMode14, not 0'u32, RfRoscalDoneMode)
+  else:
+    updateReg32(addr rf.calMode14, not RfRoscalModeMask, 0'u32)
 
 proc rf_pri_roscal() {.exportc, cdecl.} =
   ## Vendor rf_pri_roscal checks RF[0x20] bit 8, clears the ROSCAL mode
@@ -4835,7 +4938,9 @@ proc sampleRfRccalPower(): uint32 =
   updateReg32(addr rf.measureCtrl618, not RfMeasureRccalTriggerMask, 0'u32)
   updateReg32(addr rf.measureCtrl618, not RfMeasureRccalTriggerMask,
               RfMeasureRccalTriggerMask)
-  discard waitRfRccalMeasurementReady()
+  if not waitRfRccalMeasurementReady():
+    updateReg32(addr rf.measureCtrl618, not RfMeasureRccalTriggerMask, 0'u32)
+    return high(uint32)
 
   let iSample = signedRfPowerMeasurement(volatileLoad(addr rf.measureI620))
   let qSample = signedRfPowerMeasurement(volatileLoad(addr rf.measureQ624))
@@ -4851,8 +4956,7 @@ proc primeRfRccalPowerMeasurement() =
               RfMeasureRoscalMode)
   updateReg32(addr rf.measureCtrl618, not RfMeasureStartMask,
               RfMeasureStartMask)
-  discard waitRfRccalMeasurementReady()
-  discard volatileLoad(addr rf.measureI620)
+  if waitRfRccalMeasurementReady(): discard volatileLoad(addr rf.measureI620)
   updateReg32(addr rf.measureCtrl618, not RfMeasureRccalTriggerMask, 0'u32)
 
 proc storeRfRccalLanes(lanes: ptr uint32): ptr uint32 {.noinline.} =
@@ -4942,7 +5046,8 @@ proc clearRfRccalSearchLog() {.inline.} =
     nim_wifi_rf_rccal_power_log = default(typeof(nim_wifi_rf_rccal_power_log))
 
 proc writeRfRccalSearchCode(lanes: ptr uint32; code: uint32) {.inline.} =
-  updateReg32(lanes, 0xC0FFC0FF'u32, (code shl 24) or (code shl 8))
+  let trim = code and RfRccalCodeMask
+  updateReg32(lanes, 0xC0FFC0FF'u32, (trim shl 24) or (trim shl 8))
 
 proc searchRfRccalLanes(lanes: ptr uint32; target: uint32;
                         nativeWlan: bool): tuple[ok: bool, code: uint32] {.noinline.} =
@@ -4950,9 +5055,9 @@ proc searchRfRccalLanes(lanes: ptr uint32; target: uint32;
   var lastCode, lastPower: uint32
   template aboveTarget(candidate: int32): bool =
     let raw = cast[uint32](candidate)
-    let codeBits = if nativeWlan: raw else: raw and RfRccalCodeMask
-    writeRfRccalSearchCode(lanes, codeBits)
+    writeRfRccalSearchCode(lanes, raw and RfRccalCodeMask)
     lastPower = sampleRfRccalPower()
+    if lastPower == high(uint32): return (false, high(uint32))
     lastCode = raw and RfRccalCodeMask
     if nativeWlan:
       nim_wifi_rf_last_rccal_code = lastCode
@@ -4968,6 +5073,8 @@ proc searchRfRccalLanes(lanes: ptr uint32; target: uint32;
     step = step shr 1
   var history = 0
   for _ in 0 ..< 63:
+    if nativeWlan and code notin 0'i32 .. int32(RfRccalCodeMask):
+      break
     let above = aboveTarget(code)
     history = ((history shl 1) or ord(above)) and 15
     if history == 5 or history == 10:
@@ -4983,6 +5090,7 @@ proc chooseRfRccalCode(): tuple[ok: bool, code: uint32] =
   clearRfRccalSearchLog()
   primeRfRccalPowerMeasurement()
   let baseline = sampleRfRccalPower()
+  if baseline == high(uint32): return (false, high(uint32))
   nim_wifi_rf_last_rccal_baseline = baseline
   let target = (baseline * RfRccalTargetNumerator) div RfRccalTargetDenominator
   nim_wifi_rf_last_rccal_target = target
@@ -5000,7 +5108,7 @@ proc runRfPriRccal() =
   let saved = saveRfPriCalState()
   prepareRfPriRccal()
   let result = chooseRfRccalCode()
-  publishRfRccalResults()
+  if result.code != high(uint32): publishRfRccalResults()
   restoreRfPriCalState(saved)
   updateReg32(addr rf.calPathCtrl90, not 0x00001000'u32, 0'u32)
   if result.ok:
@@ -5064,7 +5172,9 @@ proc sampleRfTxcalAverage(): tuple[ok: bool, value: int32, ctrl, mode, iRaw: uin
   volatileStore(addr rf.measureMode61c, mode)
   updateReg32(addr rf.measureCtrl618, not RfMeasureStartMask,
               RfMeasureStartMask)
-  discard waitRfTxcalMeasurementReady()
+  if not waitRfTxcalMeasurementReady():
+    updateReg32(addr rf.measureCtrl618, not RfMeasureTriggerClearMask, 0'u32)
+    return
   let iRaw = volatileLoad(addr rf.measureI620)
   let ctrl = volatileLoad(addr rf.measureCtrl618)
   volatileStore(addr rf.measureCtrl618, ctrl and not RfMeasureTriggerClearMask)
@@ -5184,8 +5294,7 @@ proc primeRfTxcalSearch() =
   updateReg32(addr rf.measureCtrl618, not RfMeasureTriggerClearMask, 0'u32)
   updateReg32(addr rf.measureMode61c, RfMeasureModeKeepMask, 0x10000000'u32)
   updateReg32(addr rf.measureCtrl618, not 0'u32, RfMeasureStartMask)
-  discard waitRfTxcalMeasurementReady()
-  discard volatileLoad(addr rf.measureI620)
+  if waitRfTxcalMeasurementReady(): discard volatileLoad(addr rf.measureI620)
   updateReg32(addr rf.measureCtrl618, not RfMeasureTriggerClearMask, 0'u32)
 
 proc prepareRfTxcalSearchStage() =
@@ -5227,7 +5336,9 @@ proc sampleRfTxcalPower(measFreq: uint32; initializeMeasurement = false):
   updateReg32(addr rf.measureCtrl618, not RfMeasureRccalTriggerMask, 0'u32)
   updateReg32(addr rf.measureCtrl618, not RfMeasureRccalTriggerMask,
               RfMeasureRccalTriggerMask)
-  discard waitRfTxcalMeasurementReady()
+  if not waitRfTxcalMeasurementReady():
+    updateReg32(addr rf.measureCtrl618, not RfMeasureRccalTriggerMask, 0'u32)
+    return (false, high(uint32), 0'u32, 0'u32, 0'u32)
 
   let iRaw = volatileLoad(addr rf.measureI620)
   let qRaw = volatileLoad(addr rf.measureQ624)
@@ -5269,16 +5380,19 @@ proc searchTxcalParam(sample: TxcalPowerSampler; parameter: uint32;
     elif parameter == 2'u32: 2047'i32
     else: 511'i32
   result = (center, sample(parameter, center, frequency, true))
+  if result.power == high(uint32): return
   var step = delta
   while true:
     let left = max(lowerBound, result.value -% step)
     let right = min(upperBound, result.value +% step)
     step = ashr(step, 1)
     let leftPower = sample(parameter, left, frequency, false)
+    if leftPower == high(uint32): return (center, high(uint32))
     if leftPower < result.power:
       result = (left, leftPower)
     else:
       let rightPower = sample(parameter, right, frequency, false)
+      if rightPower == high(uint32): return (center, high(uint32))
       if rightPower < result.power:
         result = (right, rightPower)
     if step == 0:
@@ -5292,7 +5406,7 @@ proc searchRfTxcalParam(paramInd: uint32; center, delta: int32; measFreq: uint32
     tuple[ok: bool, value: int32, power: uint32] =
   inc nim_wifi_rf_txcal_search_count
   let best = searchTxcalParam(sampleLegacyTxcalSearch, paramInd, center, delta, measFreq)
-  (true, best.value, best.power)
+  (best.power != high(uint32), best.value, best.power)
 
 const
   TxcalRowCenters = [0x20'i32, 0x20'i32, 0x400'i32, 0'i32]
@@ -5395,7 +5509,7 @@ proc configureRfPriTxcalGain(txcalPowerSetupIndex: int; gain: RfPriTxcalGain) =
 include rf_bl808_tx_gain
 include rf_bl808_txcal
 
-proc prepareRfPriTxcal() =
+proc prepareRfPriTxcal(): bool {.discardable.} =
   let rf = rfRegs()
   # BL808 demo rf_pri_txcal+0x3c..0xf8 starts DFE without changing RF23C.
   programRfPriModeRegisters(0xCEFFF8FF'u32, 0xCEFF7800'u32)
@@ -5404,7 +5518,8 @@ proc prepareRfPriTxcal() =
     registerRmwStep(0, RfRegBlock, rxMode220, not 0x00000060'u32, 0'u32),
     registerRmwStep(0, RfRegBlock, rxMode220, not 0'u32, 0x00000021'u32),
     registerRmwStep(0, RfRegBlock, rxMode220, not 0'u32, 0x00000040'u32)])
-  rfPriConfigChannelForCal(9)
+  if not rfPriConfigChannelForCal(9):
+    return false
   applyRegisterProgram([cast[uint](rf)], [
     registerRmwStep(0, RfRegBlock, calCtrl1c, not 0'u32, 0x00003000'u32),
     registerRmwStep(0, RfRegBlock, txcalDfe88, not 0x80000000'u32, 0x80000000'u32),
@@ -5434,8 +5549,9 @@ proc prepareRfPriTxcal() =
   preRf70SingenAmplitudeHiReg = volatileLoad(addr rf.calSingenAmpHi218)
   preRf70AverageMeasureCtrlReg = volatileLoad(addr rf.measureCtrl618)
   preRf70AverageMeasureModeReg = volatileLoad(addr rf.measureMode61c)
+  true
 
-proc prepareRfPriBzTxcal() =
+proc prepareRfPriBzTxcal(): bool {.discardable.} =
   let rf = rfRegs()
   updateReg32(addr rf.baseCtrl1, not RfCtrlTuneEnableMask, 0'u32)
   applyRegisterProgram([cast[uint](rf)], [
@@ -5451,7 +5567,8 @@ proc prepareRfPriBzTxcal() =
     rfRmwStep(rxMode220, not 0x00000060'u32, 0'u32),
     rfRmwStep(rxMode220, not 0'u32, 0x00000021'u32),
     rfRmwStep(rxMode220, not 0'u32, 0x00000040'u32)])
-  rfPriConfigChannelForCal(9)
+  if not rfPriConfigChannelForCal(9):
+    return false
   applyRfRegisterProgram([
     rfRmwStep(calCtrl1c, not 0'u32, 0x00003000'u32),
     rfRmwStep(txcalDfe88, not 0x80000000'u32, 0x80000000'u32),
@@ -5465,6 +5582,7 @@ proc prepareRfPriBzTxcal() =
     rfRmwStep(rccalTone48, 0xCE0FFFFF'u32, 0x00770000'u32),
     rfRmwStep(calPathCtrl90, not 0x00000030'u32, 0x00000010'u32),
     rfRmwStep(txcalGain64, 0xF8FFFFFF'u32, 0x04000000'u32)])
+  true
 
 proc publishRfTxcalActiveRecord() =
   if rfCalibDataGlobal == nil:
@@ -5487,20 +5605,26 @@ proc searchRfPriTxcalRow(row: var RfPriTxcalSearchRow) {.noinline.} =
     let frequency = if parameter < 2: RfTxcalSearchFreqIq else: RfTxcalSearchFreqOsdac
     let measured = searchRfTxcalParam(parameter.uint32, row.values[parameter],
                                       delta.int32, frequency)
+    if measured.power == high(uint32):
+      row.values = TxcalRowCenters
+      row.powers = default(typeof(row.powers))
+      return
     writeRfTxcalParam(parameter.uint32, measured.value)
     row.values[parameter] = measured.value
     row.powers[parameter] = measured.power
     row.okMask = row.okMask or (measured.ok.uint32 shl phase)
 
-proc runRfPriTxcal() =
+proc runRfPriTxcal(): bool {.discardable.} =
   if rfCalibDataGlobal == nil:
-    return
+    return false
   let rf = rfRegs()
   inc nim_wifi_rf_pri_txcal_count
   updateReg32(addr rf.calMode14, not RfTxcalModeMask, RfTxcalStartMode)
   let saved = saveRfPriCalState()
-  prepareRfPriTxcal()
-  rfPriPopulateTxcalRf70ReplayFields()
+  if not prepareRfPriTxcal() or not rfPriPopulateTxcalRf70ReplayFields():
+    restoreRfPriCalState(saved)
+    updateReg32(addr rf.calMode14, not RfTxcalModeMask, 0'u32)
+    return false
   rfPriApplyTxcalLowBandRf70ReplayNibble()
   prepareRfTxcalSearchStage()
   rfTxcalOsdacCode = chooseRfTxcalOsdacCode()
@@ -5529,14 +5653,18 @@ proc runRfPriTxcal() =
   restoreRfPriCalState(saved)
   updateReg32(addr rf.calMode14, not 0'u32, RfTxcalDoneMode)
   publishRfTxcalActiveRecord()
+  true
 
-proc runRfPriBzTxcal() =
+proc runRfPriBzTxcal(): bool {.discardable.} =
   if rfCalibDataGlobal == nil:
-    return
+    return false
   let rf = rfRegs()
   updateReg32(addr rf.calMode14, not RfTxcalModeMask, RfTxcalStartMode)
   let saved = saveRfPriCalState()
-  prepareRfPriBzTxcal()
+  if not prepareRfPriBzTxcal():
+    restoreRfPriCalState(saved)
+    updateReg32(addr rf.calMode14, not RfTxcalModeMask, 0'u32)
+    return false
   rfPriSnapshotBzTxcalState(0xB3'u32)
 
   for bzTxcalSearchRecordIndex in 0 ..< RfPriBzTxcalSearchRecords:
@@ -5566,6 +5694,7 @@ proc runRfPriBzTxcal() =
   updateReg32(addr rf.txcalGain64, 0xF8FFFFFF'u32, 0x03000000'u32)
   restoreRfPriCalState(saved)
   updateReg32(addr rf.calMode14, not 0'u32, RfTxcalDoneMode)
+  true
 
 proc waitRfRxcalMeasurementReady(): bool =
   waitRfMeasurementReady(nim_wifi_rf_rxcal_wait_timeout_count)
@@ -5591,7 +5720,9 @@ proc sampleRfRxcalPower(initializeMeasurement = false): tuple[ok: bool, power: u
   updateReg32(addr rf.measureCtrl618, not RfRxcalMeasureClearMask, 0'u32)
   updateReg32(addr rf.measureCtrl618, not RfRxcalMeasureClearMask,
               RfRxcalMeasureClearMask)
-  discard waitRfRxcalMeasurementReady()
+  if not waitRfRxcalMeasurementReady():
+    updateReg32(addr rf.measureCtrl618, not RfRxcalMeasureClearMask, 0'u32)
+    return
 
   let iSample = signedRfPowerMeasurement(volatileLoad(addr rf.measureI620))
   let qSample = signedRfPowerMeasurement(volatileLoad(addr rf.measureQ624))
@@ -5609,7 +5740,9 @@ proc searchRfRxcalParam(paramInd: uint32, center, delta: int32):
     tuple[ok: bool, value: int32, power: uint32] =
   inc nim_wifi_rf_rxcal_search_count
   var bestValue = center
-  var bestPower = measureRfRxcalCandidate(paramInd, center, true).power
+  let first = measureRfRxcalCandidate(paramInd, center, true)
+  if not first.ok: return
+  var bestPower = first.power
   let minimum = if paramInd == 2'u32: 0'i32 else: -0x200'i32
   let maximum = if paramInd == 2'u32: 0x7FF'i32 else: 0x1FF'i32
   var step = delta
@@ -5618,11 +5751,13 @@ proc searchRfRxcalParam(paramInd: uint32, center, delta: int32):
     let rightValue = min(maximum, bestValue + step)
     step = step shr 1
     let leftSample = measureRfRxcalCandidate(paramInd, leftValue)
+    if not leftSample.ok: return
     if leftSample.power < bestPower:
       bestValue = leftValue
       bestPower = leftSample.power
     else:
       let rightSample = measureRfRxcalCandidate(paramInd, rightValue)
+      if not rightSample.ok: return
       if rightSample.power < bestPower:
         bestValue = rightValue
         bestPower = rightSample.power
@@ -5672,7 +5807,7 @@ proc rfPriReplayRxcalRegs() =
                 (rfCalibWord(rxcalRecordBaseWord + 1) and 0x3FF'u32) or
                 (rfCalibWord(rxcalRecordBaseWord) and 0x07FF0000'u32))
 
-proc prepareRfPriRxcal() =
+proc prepareRfPriRxcal(): bool {.discardable.} =
   rfPhyTraceCheckpoint(0x30'u32)
   let rf = rfRegs()
   updateReg32(addr rf.baseCtrl1, not RfCtrlTuneEnableMask, 0'u32)
@@ -5680,7 +5815,8 @@ proc prepareRfPriRxcal() =
     registerStoreStep(0, RfRegBlock, synthCtrl2c, 0'u32),
     registerRmwStep(0, RfRegBlock, priModeCtrl30, not 0'u32, 0x00000002'u32),
     registerRmwStep(0, RfRegBlock, priModeCtrl30, 0x8FFFFEFF'u32, 0x8FFF7E00'u32)])
-  rfPriConfigChannelForCal(9)
+  if not rfPriConfigChannelForCal(9):
+    return false
 
   updateReg32(addr rf.channelFcalConfigBc, not 0x20000000'u32, 0x20000000'u32)
   updateReg32(addr rf.txcalCtrlB8, not 0'u32, 0x01000000'u32)
@@ -5741,15 +5877,19 @@ proc prepareRfPriRxcal() =
     rfRmwStep(calSingenCtrl20c, not 0x80000000'u32, 0'u32),
     rfRmwStep(calSingenCtrl20c, not 0x80000000'u32, 0x80000000'u32)])
   rfPhyTraceCheckpoint(0x31'u32)
+  true
 
-proc runRfPriRxcal() =
+proc runRfPriRxcal(): bool {.discardable.} =
   if rfCalibDataGlobal == nil:
-    return
+    return false
   let rf = rfRegs()
   inc nim_wifi_rf_pri_rxcal_count
   updateReg32(addr rf.calMode14, not RfRxcalModeMask, RfRxcalStartMode)
   let saved = saveRfPriCalState()
-  prepareRfPriRxcal()
+  if not prepareRfPriRxcal():
+    restoreRfPriCalState(saved)
+    updateReg32(addr rf.calMode14, not RfRxcalModeMask, 0'u32)
+    return false
 
   let rxcalParam2Coarse = searchRfRxcalParam(2'u32, 0x400'i32, 0x40'i32)
   writeRfRxcalParam(2'u32, rxcalParam2Coarse.value)
@@ -5766,6 +5906,11 @@ proc runRfPriRxcal() =
 
   restoreRfPriCalState(saved)
   updateReg32(addr rf.txcalDfe88, not 0x10000000'u32, 0'u32)
+  if not (rxcalParam2Coarse.ok and rxcalParam3Coarse.ok and
+          rxcalParam2Refined.ok and rxcalParam3Refined.ok):
+    # A missing ADC sample preserves the existing RX correction records.
+    updateReg32(addr rf.calMode14, not RfRxcalModeMask, 0'u32)
+    return true
   updateReg32(addr rf.calMode14, not 0'u32, RfRxcalDoneMode)
   for rxcalReplayRecordIndex in 0 ..< 4:
     storeRfRxcalRecord(
@@ -5773,6 +5918,7 @@ proc runRfPriRxcal() =
       rxcalParam2Refined.value, rxcalParam3Refined.value, power)
 
   rfPhyTraceCheckpoint(0x32'u32)
+  true
 
 proc rfPriPublishPowerRow(index: int; packed: uint32; trim: int16; wlan: bool) {.noinline.} =
   let words = addr rfTxPowerCompTableRegs().txPowerCompWords700
@@ -6359,8 +6505,8 @@ proc prepareBl808RfColdRegisters() =
     registerRmwStep(0, RfRegBlock, measureCtrl618, 0x3FFFFFFF'u32, 0'u32),
     registerRmwStep(0, RfRegBlock, rxMode220, 0xFFFFFFEF'u32, 0'u32)])
 
-proc runRfPriFullCalibration(nativeWlan: bool) {.noinline.}
-proc runRfPriFullCalRestoreBaseline() =
+proc runRfPriFullCalibration(nativeWlan: bool; preserveTxcal = false): bool {.noinline.}
+proc runRfPriFullCalRestoreBaseline(): bool {.discardable.} =
   runRfPriFullCalibration(false)
 
 when defined(bl808WifiNativeWlanCalibration):
@@ -6373,9 +6519,10 @@ proc stopRfCalibrationDfe() =
   updateReg32(addr rf.rxMode220, 0xFFFFE67D'u32, 0'u32)
   updateReg32(addr rf.rxMode220, 0xFFFFFF9E'u32, 0'u32)
 
-proc runRfPriFullCalibration(nativeWlan: bool) {.noinline.} =
+proc runRfPriFullCalibration(nativeWlan: bool; preserveTxcal = false): bool {.noinline.} =
   stopRfCalibrationDfe()
-  runRfPriLoFcal()
+  if not runRfPriLoFcal():
+    return false
   if nativeWlan: rfPriSnapshotStage(0xF310'u32)
   runRfPriLoAcal()
   if nativeWlan: rfPriSnapshotStage(0xF311'u32)
@@ -6386,19 +6533,20 @@ proc runRfPriFullCalibration(nativeWlan: bool) {.noinline.} =
         rfPriSnapshotStage(0xF312'u32)
         runBl808Rccal()
         rfPriSnapshotStage(0xF313'u32)
-        runBl808Txcal()
+        if not runBl808Txcal(preserveTxcal):
+          return false
         break stages
     runRfPriRoscal()
     runRfPriRccal()
-    runRfPriTxcal()
-    runRfPriBzTxcal()
-    runRfPriRxcal()
+    if not runRfPriTxcal() or not runRfPriBzTxcal() or not runRfPriRxcal():
+      return false
   stopRfCalibrationDfe()
   rfPriSnapshotStage(0xF300'u32)
+  true
 
 proc rf_pri_lo_fcal() {.exportc, cdecl.} =
   ## Public ABI wrapper for librf_bl808.a:rf_pri.c.o rf_pri_lo_fcal.
-  runRfPriLoFcal()
+  discard runRfPriLoFcal()
 
 proc rf_pri_lo_acal() {.exportc, cdecl.} =
   ## Public ABI wrapper for librf_bl808.a:rf_pri.c.o rf_pri_lo_acal.
@@ -6408,7 +6556,7 @@ proc rf_pri_txcal() {.exportc, cdecl.} =
   ## Public ABI wrapper for librf_bl808.a:rf_pri.c.o rf_pri_txcal.
   when defined(bl808WifiNativeWlanCalibration):
     if rfBankHasBl808WlanCal():
-      runBl808Txcal()
+      runBl808Txcal(preserveRows = true)
       return
   runRfPriTxcal()
 
@@ -6426,23 +6574,28 @@ proc rf_pri_rxcal() {.exportc, cdecl.} =
       return
   runRfPriRxcal()
 
+proc programRfcVcoTable()
+
 proc rf_pri_full_cal() {.exportc, cdecl.} =
   ## Public ABI wrapper for librf_bl808.a:rf_pri.c.o rf_pri_full_cal.
   when defined(bl808WifiNativeWlanCalibration):
     if rfBankHasBl808WlanCal():
-      runBl808WlanFullCal()
+      # Standalone calibration bypasses the modem initializer's VCO replay.
+      if runBl808WlanFullCal(preserveCalibration = true):
+        programRfcVcoTable()
       return
-  runRfPriFullCalRestoreBaseline()
+  discard runRfPriFullCalRestoreBaseline()
 
 proc rf_pri_restore_cal_reg() {.exportc, cdecl.} =
   ## Public ABI wrapper for librf_bl808.a:rf_pri.c.o rf_pri_restore_cal_reg.
   when defined(bl808WifiNativeWlanCalibration):
     if rfBankHasBl808WlanCal():
-      initializeBl808WlanRf()
+      if initializeBl808WlanRf():
+        programRfcVcoTable()
       return
   replayRfPriCalRegisters()
 
-proc rf_pri_init(coldInit, mode: uint32) {.exportc, cdecl.} =
+proc initializeRfPri(coldInit, mode: uint32): bool {.discardable.} =
   ## Local replacement boundary for rf_pri.c.o rf_pri_init.
   ## Recovered: fixed RF defaults, wifipll programming, full-cal order, and
   ## the WLAN/BZ power-row follow-up without additional static/gain writes.
@@ -6472,8 +6625,7 @@ proc rf_pri_init(coldInit, mode: uint32) {.exportc, cdecl.} =
     let nativeXtal40 = bl808RfPriXtal40mFlag != 0 and
       rfConfig != nil and rfConfig.xtalfreqHz == WlXtal40M
     if selectBl808WlanCalibration(needsFullCal, bl808RfMode, nativeXtal40):
-      initializeBl808WlanRf()
-      return
+      return initializeBl808WlanRf()
     legacyFullCal = legacyFullCal or rfBankHasBl808WlanCal()
     if legacyFullCal and isManagedRfCalibrationBank():
       beginManagedRfCalibration(rfCalLegacyFull)
@@ -6501,7 +6653,8 @@ proc rf_pri_init(coldInit, mode: uint32) {.exportc, cdecl.} =
     updateReg32(addr rf.rxMode220, 0xFFFFE67D'u32, 0'u32)
     updateReg32(addr rf.rxMode220, 0xFFFFFF9E'u32, 0'u32)
   if legacyFullCal:
-    runRfPriFullCalRestoreBaseline()
+    if not runRfPriFullCalRestoreBaseline():
+      return false
     when defined(bl808WifiNativeWlanCalibration):
       if isManagedRfCalibrationBank():
         managedRfCalibration = rfCalLegacyFull
@@ -6522,11 +6675,14 @@ proc rf_pri_init(coldInit, mode: uint32) {.exportc, cdecl.} =
   rfPriSnapshotStage(0xF40A'u32)
   rfPriSnapshotStage(0xF40B'u32)
   rfPhyTraceCheckpoint(0x22'u32)
+  true
 
-proc lp_rf_pri_init(coldInit, chipVersion: uint32) {.exportc, cdecl.} =
+proc rf_pri_init(coldInit, mode: uint32) {.exportc, cdecl.} =
+  discard initializeRfPri(coldInit, mode)
+
+proc initializeLpRfPri(coldInit: uint32): bool =
   ## librf_bl808.a:rf_pri.c.o lp_rf_pri_init+0x0..0xc2. Unlike normal RF
   ## init, this does not bind rf_calib_data; the second argument is unused.
-  discard chipVersion
   var needsFullCal = coldInit != 0'u32
   when defined(bl808WifiNativeWlanCalibration):
     needsFullCal = needsFullCal or rfBankHasBl808WlanCal()
@@ -6541,7 +6697,8 @@ proc lp_rf_pri_init(coldInit, chipVersion: uint32) {.exportc, cdecl.} =
   updateReg32(addr rf.rxMode220, 0xFFFFE67D'u32, 0'u32)
   updateReg32(addr rf.rxMode220, 0xFFFFFF9E'u32, 0'u32)
   if needsFullCal:
-    runRfPriFullCalRestoreBaseline()
+    if not runRfPriFullCalRestoreBaseline():
+      return false
     when defined(bl808WifiNativeWlanCalibration):
       if isManagedRfCalibrationBank():
         managedRfCalibration = rfCalLegacyFull
@@ -6553,6 +6710,11 @@ proc lp_rf_pri_init(coldInit, chipVersion: uint32) {.exportc, cdecl.} =
     rfRmwStep(synthCtrl2c, not 0'u32, 0x4021'u32),
     rfRmwStep(synthDfePathControl63c, not 0'u32, 0x8080'u32),
     rfRmwStep(rxMode220, not 0x600'u32, 0'u32)])
+  true
+
+proc lp_rf_pri_init(coldInit, chipVersion: uint32) {.exportc, cdecl.} =
+  discard chipVersion
+  discard initializeLpRfPri(coldInit)
 
 proc rf_pri_config_mode(mode: uint32) {.exportc, cdecl.} =
   ## Port of librf_bl808.a:rf_pri.c.o rf_pri_config_mode+0x0..0xd0.
@@ -7034,7 +7196,7 @@ type
 
 proc modem_init_core*(xtalfreqHz, restore: uint32) {.exportc, cdecl.}
 proc modemInitCoreMode(xtalfreqHz, restoreExistingCalibration: uint32;
-                       mode: RadioPhyMode)
+                       mode: RadioPhyMode): bool {.discardable.}
 
 proc configureWlRfConfig(cfg: ptr WlRfConfig; xtalfreqHz: uint32;
                          mode: RadioPhyMode; requestFullCalibration: uint8) =
@@ -7067,12 +7229,15 @@ proc wlInitModemAndPublish(requireNoCallbacks: bool): bool {.noinline.} =
     return false
   let restoreExistingCalibration =
     if cfg.requestFullCalibration != 0'u8: 0'u32 else: 1'u32
-  modemInitCoreMode(
+  let modemReady = modemInitCoreMode(
     cfg.xtalfreqHz,
     restoreExistingCalibration,
     radioPhyModeFromApi(cfg.apiMode))
   cfg = cast[ptr WlRfConfig](wlCfgGlobal)
   if cfg == nil:
+    return false
+  if not modemReady:
+    cfg.status = 0
     return false
   cfg.status = WlRfConfigMagic
   if wlEnvGlobal != nil:
@@ -7210,7 +7375,10 @@ proc rfc_power_meas*(clockSelect: uint32; offsetHz: int32;
   updateReg32(addr rf.measureCtrl618, 0x3FFF_FFFF'u32, clockSelectBits)
   updateReg32(addr rf.measureCtrl618, not 0x2000_0000'u32, 0x2000_0000'u32)
 
-  discard waitRfMeasurementReady(nim_wifi_rf_measure_wait_timeout_count)
+  if not waitRfMeasurementReady(nim_wifi_rf_measure_wait_timeout_count):
+    updateReg32(addr rf.measureCtrl618, not 0x2000_0000'u32, 0'u32)
+    updateReg32(addr rf.measureCtrl618, not 0x0010_0000'u32, 0'u32)
+    return 0'u32
 
   let iSample = signedRfAverageMeasurement(volatileLoad(addr rf.measureI620))
   let qSample = signedRfAverageMeasurement(volatileLoad(addr rf.measureQ624))
@@ -7282,7 +7450,7 @@ proc rfc_rf_fsm_force*(mode: uint32) {.exportc, cdecl.} =
 proc waitRfRfcUs(us: uint32) {.inline.} =
   when defined(bl808WifiNativeWlanCalibration):
     if rfBankHasBl808WlanCal():
-      waitBl808RfcUs(us)
+      waitBl808RfCalUs(us)
       return
   waitRfUs(us)
 
@@ -7345,6 +7513,11 @@ proc rf_set_channel*(unusedBand: uint32, channelMhz: uint32)
   ## argument and tail-calls rfc_config_channel with the second.
   discard unusedBand
   rfc_config_channel(channelMhz)
+  # This entry does not publish a Wi-Fi channel descriptor. A subsequent
+  # request for the cached Wi-Fi channel must retune after a raw RF move.
+  let env = phyEnvViewPtr()
+  if volatileLoad(addr env.centerFreq1).uint32 != channelMhz:
+    invalidatePhyChannelTune()
 
 proc rfc_wlan_mode_force*(mode: uint32) {.exportc, cdecl.} =
   ## Port of librf_bl808.a:rfc_helper.c.o rfc_wlan_mode_force+0x0..0x56.
@@ -7447,11 +7620,14 @@ when defined(bl808WifiNativeWlanCalibration):
   include rf_bl808_rfc_tail
 
 proc modemInitCoreMode(xtalfreqHz, restoreExistingCalibration: uint32;
-                       mode: RadioPhyMode) =
+                       mode: RadioPhyMode): bool =
   ## BL808 demo rfc.o:rfc_init stages a crystal only on cold entry.
   ## Its default selector is 40 MHz, but the RFC fields use the original Hz.
   ## This is the caller handoff: the demo's inner init rebinds row 4 before
   ## calibration; the HAL keeps its populated alternative RF banks.
+  # Reinitialization can reprogram the synthesizer while RF264 retains
+  # the last channel number. Require a fresh PHY tune after the handoff.
+  invalidatePhyChannelTune()
   let rf = rfRegs()
   let nominal = RfcXtalConfigTable[xtalIndex(xtalfreqHz)]
   updateReg32(addr rf.rxMode220, 0xFBFFFFFF'u32, 0'u32)
@@ -7461,9 +7637,10 @@ proc modemInitCoreMode(xtalfreqHz, restoreExistingCalibration: uint32;
   rfPriLoadConfiguredDeviceInfo()
   let apiMode = apiFromRadioPhyMode(mode)
   nimFwDbgRfApiMode = apiMode.uint32
-  rf_pri_init(
+  if not initializeRfPri(
     if restoreExistingCalibration == 0'u32: 1'u32 else: 0'u32,
-    apiMode.uint32)
+    apiMode.uint32):
+    return false
   let xtalCfg = rfcModemXtalConfig(xtalfreqHz, nominal)
   updateReg32(addr rf.xtalControlCode1c0, 0xFFFFF000'u32,
               xtalCfg.xtalControlCode and 0x00000FFF'u32)
@@ -7477,13 +7654,14 @@ proc modemInitCoreMode(xtalfreqHz, restoreExistingCalibration: uint32;
   when defined(bl808WifiNativeWlanCalibration):
     if rfBankHasBl808WlanCal():
       programBl808RfcModemLateInit()
-      return
+      return true
   programRfcModemLateInit()
   updateReg32(addr rf.modemPathEnable504, 0xFFFFFFFF'u32, 0x10'u32)
   updateReg32(addr rf.modemPathEnable514, 0xFFFFFFFF'u32, 0x10'u32)
+  true
 
 proc modem_init_core*(xtalfreqHz, restore: uint32) {.exportc, cdecl.} =
-  modemInitCoreMode(xtalfreqHz, restore, wifiOnly)
+  discard modemInitCoreMode(xtalfreqHz, restore, wifiOnly)
 
 proc modem_init*(xtalfreqHz: uint32) {.exportc, cdecl.} =
   modem_init_core(xtalfreqHz, 0'u32)
@@ -7492,11 +7670,8 @@ proc modem_restore*(xtalfreqHz: uint32) {.exportc, cdecl.} =
   modem_init_core(xtalfreqHz, 1'u32)
 
 proc rf_init*(xtalfreqHz: uint32) {.exportc, cdecl.} =
-  if wifiBl808RfInited == 0'u32:
-    modem_init_core(xtalfreqHz, 0'u32)
-    wifiBl808RfInited = 1'u32
-  else:
-    modem_init_core(xtalfreqHz, 1'u32)
+  let restore = wifiBl808RfInited
+  wifiBl808RfInited = uint32(modemInitCoreMode(xtalfreqHz, restore, wifiOnly))
 
 proc rfc_init*(xtalfreqHz: uint32, fullInit: uint32 = 1'u32) {.exportc, cdecl.} =
   let cfg = wl_cfg_get(addr wifiBl808WlRmem)

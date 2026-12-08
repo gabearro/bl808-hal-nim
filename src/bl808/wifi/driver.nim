@@ -6,6 +6,8 @@
 include size_options
 
 when defined(bl808m0) and defined(bl808WifiNimFw):
+  import ../kernel/cps
+  from main import bl_main_rtthread_start
   include driver/sdk_includes
   include driver/layout
   include driver/c_types

@@ -11,9 +11,10 @@
 #
 #   tdDeauthWait  sm_handle_connection or sm_handle_supplicant_result queued a
 #                 deauthentication frame that carries the current stamp as its
-#                 confirmation argument. The frame's callback, with any status
-#                 (sent, not acknowledged, flushed by a TX reset or aged out),
-#                 ends the wait. So does a guard timer, in case the frame is
+#                 confirmation argument. The frame's callback normally ends
+#                 the wait. A protected disconnect can retry
+#                 after a MAC no-ACK while it still owns the keys and VIF.
+#                 A guard timer ends the wait in case the frame is
 #                 postponed on a channel that never comes back: after 3 s,
 #                 or while the VIF is still away from its channel after 9 s.
 #   tdCleanup     station_cleanup.nim releases the link through ME and MM, one
@@ -79,6 +80,7 @@ type
     vif: uint8        ## state 10: the VIF whose link the teardown ends
     deauthCallback: pointer  ## the waited frame's callback, run by the guard
     deauthSince: uint32      ## MAC time the deauthentication wait started
+    deauthRetries: uint8     ## remaining protected disconnect transmissions
     guard: MmTimerView  ## state 10's timer: the deauth guard, the cleanup's retry
 
 const
@@ -188,6 +190,9 @@ proc smDeauthConfirmed(env: pointer): bool =
 proc smDeauthVif(): pointer =
   cast[pointer](vifChannelForIdx(smOwn.vif))
 
+when defined(bl808WifiNimFw):
+  proc bl808SaeClear() {.importc: "bl_wpa3_free_sae_data", cdecl.}
+
 proc smAbandon() =
   ## End the attempt, and a teardown in progress, here and unreported: free
   ## the messages SM holds and go idle. For sm_init, for the removal of the
@@ -195,6 +200,8 @@ proc smAbandon() =
   ## VIF to clean up.
   let sm = smEnvView()
   let connection = sm.connectInfo
+  when defined(bl808WifiNimFw):
+    if connection != nil: bl808SaeClear()
   let indication = sm.connectIndMsg
   sm.connectInfo = nil
   sm.connectIndMsg = nil
@@ -243,6 +250,16 @@ proc smDeauthGuardExpired(env: pointer) {.cdecl.} =
   cast[proc(env: pointer; status: uint32) {.cdecl.}](smOwn.deauthCallback)(
     env, 0x40000000'u32)
 
+proc smArmDeauthGuard(stamp: uint32) =
+  let now = macTimeNow()
+  let elapsed = now - smOwn.deauthSince
+  let delay = if elapsed < SmDeauthGuardLimitUs:
+    min(SmDeauthGuardUs, SmDeauthGuardLimitUs - elapsed)
+  else: 1'u32
+  smOwn.guard.callback = cast[pointer](smDeauthGuardExpired)
+  smOwn.guard.env = stamp
+  mm_timer_set(addr smOwn.guard, now + delay)
+
 proc smDeauthWait(vifIdx: uint8; callback: pointer): uint32 =
   ## Enter state 10 to wait for the deauthentication frame the caller pushes
   ## next, with `callback` and the returned stamp as its confirmation argument.
@@ -251,11 +268,10 @@ proc smDeauthWait(vifIdx: uint8; callback: pointer): uint32 =
   smSaQueryEnd()
   smOwn.vif = vifIdx
   smOwn.deauthCallback = callback
+  smOwn.deauthRetries = 0
   result = smGo(SmDisconnectingState, tdDeauthWait)
-  smOwn.guard.callback = cast[pointer](smDeauthGuardExpired)
-  smOwn.guard.env = result
   smOwn.deauthSince = macTimeNow()
-  mm_timer_set(addr smOwn.guard, smOwn.deauthSince + SmDeauthGuardUs)
+  smArmDeauthGuard(result)
 
 proc smStaVifRetired(vifIdx: uint8) =
   ## vif_mgmt_unregister has retired STA VIF `vifIdx`. The attempt on it, or

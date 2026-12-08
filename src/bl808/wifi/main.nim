@@ -5,6 +5,8 @@
 
 when defined(bl808m0) and defined(bl808WifiNimFw):
   import sdk_headers
+  import ../kernel/cps
+  import msg_tx
   import host_table_layout
   when defined(bl808WifiApHttpSmoke):
     from ../memmap import ClicMtimeBase
@@ -33,10 +35,8 @@ _Static_assert(offsetof(struct bl_hw, ht_cap) == $7, "BL808 host ht_cap offset")
 
   include main/host_interfaces
 
-  proc bl_cfg80211_connect*(blHw: ptr BlHw; sme: ptr Cfg80211ConnectParams): cint
-      {.exportc, cdecl.}
-
   include main/accessors
 
+  include main/startup_parts/station_control
   include main/host_ops
   include main/startup

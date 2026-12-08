@@ -36,4 +36,3 @@ proc bl_os_printf(fmt: cstring)
 proc utils_tlv_bl_pack_auto(buf: ptr uint32; bufSz: cint; typ: uint16;
                             arg1: pointer): cint
   {.importc, header: "utils_tlv_bl.h", cdecl.}
-proc bl808_wifi_backend_poll(iterations: cuint) {.importc, cdecl.}

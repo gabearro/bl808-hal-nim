@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from test_wifi_disconnect_tx import FW, ROOT, procedure
+from test_wifi_response_timeout import TX_TRACKING_STUB
 
 
 PLATFORM = r"""
@@ -166,7 +167,7 @@ for state in 0'u16 .. 10'u16:
       var expectedResult = KeMsgConsumed
       case subtype
       of 0xB0:
-        if state == 6: expected = "auth"
+        if state in [6'u16, 7, 8, 9]: expected = "auth"
       of 0x10, 0x30:
         if state == 8: expected = "assoc"
       of 0xC0, 0xA0:
@@ -401,4 +402,5 @@ def test_sm_wait_states_and_timeouts(tmp_path: Path) -> None:
     task = (FW / "task_handlers.nim").read_text()
     # Full builder publication is exercised in test_wifi_station_tx_build.py.
     run_nim(tmp_path, platform()
+            + TX_TRACKING_STUB
             + procedure(task, "sm_rsp_timeout_ind_handler") + STATE_CHECKS)

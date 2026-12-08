@@ -8,6 +8,7 @@ import bl808/core
 import bl808/irq
 import bl808/glb, bl808/gpio, bl808/uart
 import bl808/ble, bl808/wifi
+from bl808/wifi/support import wifi_mgmr_sta_enable
 import bl808/panicoverride
 import bl808/kernel/alloc
 import bl808/kernel/cps

@@ -155,69 +155,6 @@ proc checkRegisters(initial: uint32) =
 '''
 
 
-def source() -> str:
-    text = (FW / "task_init_main.nim").read_text()
-    code = PLATFORM
-    if "proc wifiMainLog(" in text:
-        code += procedure(text, "wifiMainLog")
-    code += procedure(text, "wifi_main")
-    return code + r'''
-proc runStartup() =
-  var stopped = false
-  try: wifi_main(nil)
-  except StopService: stopped = true
-  doAssert stopped
-'''
-
-
-@pytest.mark.parametrize("mode", ["checked", "release", "asan"])
-def test_startup_log_abi_and_order(tmp_path: Path, mode: str) -> None:
-    run_program(tmp_path, mode, source() + r'''
-for irq in [false, true]:
-  for initial in [0xA5A50121'u32, 0xA5A50131'u32]:
-    setup(irq, true, initial)
-    runStartup()
-    doAssert messages == expectedMessages
-    doAssert steps == expectedSteps
-    doAssert logLookups == 7
-    checkRegisters(initial)
-''')
-
-
-@pytest.mark.parametrize("mode", ["checked", "release", "asan"])
-def test_startup_without_logger(tmp_path: Path, mode: str) -> None:
-    run_program(tmp_path, mode, source() + r'''
-for irq in [false, true]:
-  setup(irq, false, 0xA5A50121'u32)
-  runStartup()
-  var expected: seq[string]
-  for step in expectedSteps:
-    if not step.startsWith("log:"): expected.add(step)
-  doAssert steps == expected and messages.len == 0
-  doAssert logLookups == 7
-  checkRegisters(0xA5A50121'u32)
-''')
-
-
-@pytest.mark.parametrize("mode", ["checked", "release", "asan"])
-def test_startup_reloads_logger_between_stages(tmp_path: Path, mode: str) -> None:
-    run_program(tmp_path, mode, source() + r'''
-for irq in [false, true]:
-  setup(irq, true, 0xA5A50121'u32)
-  onInit = proc(name: string) =
-    if name == "intc-init": loggerEnabled = false
-    elif name == "ipc": loggerEnabled = true
-  runStartup()
-  var expected: seq[string]
-  for step in expectedSteps:
-    if step != "log:295": expected.add(step)
-  doAssert steps == expected
-  doAssert messages == expectedMessages[0 .. 1] & expectedMessages[3 .. ^1]
-  doAssert logLookups == 7
-  checkRegisters(0xA5A50121'u32)
-''')
-
-
 def backend_source() -> str:
     path = FW.parent / "support/backend_startup.nim"
     code = PLATFORM + r'''

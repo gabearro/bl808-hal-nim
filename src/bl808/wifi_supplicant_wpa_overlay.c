@@ -199,6 +199,25 @@ int wpa_set_bss(u8 vif_idx, u8 sta_idx, char *macddr, char *bssid,
     res = wpa_gen_wpa_ie(sm, sm->assoc_wpa_ie, sm->assoc_wpa_ie_len);
     if (res < 0)
         return -1;
+#ifdef BL808_MBEDTLS_SAE
+    extern bool bl808_sae_uses_h2e(void);
+    if (sm->key_mgmt == WPA_KEY_MGMT_SAE && bl808_sae_uses_h2e()) {
+        static const u8 rsnxe[] = { 244, 1, 0x20 };
+        /* BIP-CMAC-128 is the default RSNE group management cipher. */
+        if (sizeof(sm->assoc_wpa_ie) - (size_t)res < sizeof(rsnxe)) {
+            static const u8 bip_cmac[] = { 0x00, 0x0f, 0xac, 0x06 };
+            if (res < 6 || sm->assoc_wpa_ie[0] != 48 ||
+                sm->assoc_wpa_ie[1] + 2 != res ||
+                os_memcmp(sm->assoc_wpa_ie + res - sizeof(bip_cmac),
+                          bip_cmac, sizeof(bip_cmac)))
+                return -1;
+            res -= sizeof(bip_cmac);
+            sm->assoc_wpa_ie[1] -= sizeof(bip_cmac);
+        }
+        os_memcpy(sm->assoc_wpa_ie + res, rsnxe, sizeof(rsnxe));
+        res += sizeof(rsnxe);
+    }
+#endif
     sm->assoc_wpa_ie_len = res;
     wpa_config_assoc_ie(sm->vif_idx, sm->proto, sm->assoc_wpa_ie,
                         sm->assoc_wpa_ie_len);

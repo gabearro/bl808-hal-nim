@@ -13,7 +13,7 @@ when defined(radioDiag):
   proc bl808_wifi_backend_phase_timing_reset*() {.exportc, cdecl.} =
     wifiPollPhaseMaxUs = default(array[WifiPollTimingSlots, uint32])
 
-proc vendorPollOnce() =
+proc wifiBackendServiceStep*() =
   when defined(radioDiag):
     let pollStart = readMtimeUs()
   if fwStarted:
@@ -22,31 +22,22 @@ proc vendorPollOnce() =
     bl808WifiBackendPollEmbEvents()
     when defined(radioDiag):
       wifiPollRecordPhase(0, embStart)
-    # MAC interrupt servicing stands in for the trap, so it also runs from
-    # a poll made inside a firmware step.
     when defined(radioDiag):
       let macStart = readMtimeUs()
     bl808WifiBackendPollMacIrq()
     when defined(radioDiag):
       wifiPollRecordPhase(1, macStart)
-    # Inside a firmware step (a host callback waiting or sleeping), the
-    # firmware is not reentered: wifi_main_poll_once refuses and the host
-    # queue work below waits for the next poll.
     when defined(radioDiag):
       let mainStart = readMtimeUs()
-    wifi_main_poll_once()
+    wifiFirmwareServiceStep()
     when defined(radioDiag):
       wifiPollRecordPhase(2, mainStart)
-    if not wifi_nimfw_step_active():
+    if not wifi_nimfw_step_active() and not wifi_pm_wake_pending():
       when defined(radioDiag):
         let scheduledStart = readMtimeUs()
-      vendorDrainScheduledWork()
+      vendorScheduledWorkStep()
       when defined(radioDiag):
         wifiPollRecordPhase(3, scheduledStart)
-        let mgmrStart = readMtimeUs()
-      discard mgmrPmProcessOne()
-      when defined(radioDiag):
-        wifiPollRecordPhase(4, mgmrStart)
   elif hostPollEnabled and loadPtr(wifiHwRaw(), 48) != nil:
     when defined(radioDiag):
       let hostStart = readMtimeUs()
@@ -67,19 +58,6 @@ proc vendorPollOnce() =
   when defined(radioDiag):
     wifiPollRecordPhase(8, delayedStart)
     wifiPollRecordPhase(10, pollStart)
-
-proc vendorPollFor(iterations: uint32) =
-  var pollsRemaining = iterations
-  while pollsRemaining != 0:
-    dec pollsRemaining
-    vendorPollOnce()
-    delayMtimeUs(100)
-
-proc bl808_wifi_backend_poll*(iterations: cuint) {.exportc, cdecl.} =
-  when defined(radioDiag):
-    if wifiSchedulerWorkHook != nil:
-      inc wifiCpsLegacyPollCalls
-  vendorPollFor(if iterations == 0: 1'u32 else: iterations.uint32)
 
 proc bl808_wifi_backend_next_delay_us*(): uint64 {.exportc, cdecl.} =
   ## Relative mtime deadline for the host-side timers. Firmware MAC timers
@@ -107,26 +85,3 @@ proc vendorWorkPending(): bool =
 
 proc bl808_wifi_backend_work_pending*(): bool {.exportc, cdecl.} =
   vendorWorkPending()
-
-proc bl808_wifi_backend_service*(maxRounds: uint32): uint32
-    {.exportc, cdecl.} =
-  ## CPS owns the service cadence: one backend pass per scheduler turn. The
-  ## bounded loop remains only for callers without an installed CPS hook.
-  if wifiSchedulerWorkHook != nil:
-    vendorPollOnce()
-    when defined(radioDiag):
-      let pendingStart = readMtimeUs()
-      discard vendorWorkPending()
-      wifiPollRecordPhase(9, pendingStart)
-    return 1'u32
-  let budget = min(max(maxRounds, 1'u32), 32'u32)
-  while result < budget:
-    vendorPollOnce()
-    inc result
-    when defined(radioDiag):
-      let pendingStart = readMtimeUs()
-    let pending = vendorWorkPending()
-    when defined(radioDiag):
-      wifiPollRecordPhase(9, pendingStart)
-    if not pending:
-      break

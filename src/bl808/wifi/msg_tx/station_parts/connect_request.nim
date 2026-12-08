@@ -1,7 +1,7 @@
-proc bl_send_sm_connect_req*(blHw: ptr BlHw; sme: ptr Cfg80211ConnectParams;
-                             cfm: ptr SmConnectCfmObj): cint {.exportc, cdecl.} =
+proc bl_send_sm_connect_req*(blHw: pointer; sme: pointer;
+                             cfm: pointer): CpsFuture[cint] =
   let req = blMsgZalloc(SM_CONNECT_REQ, TASK_SM, DRV_TASK_ID, SizeSmConnectReq)
-  if req == nil: return -Enomem
+  if req == nil: return completedLocalFuture(-Enomem.cint)
   let smeRaw = cast[pointer](sme)
   let crypto = ptrAt(smeRaw, ConnCryptoOff)
   var flags = loadU32(smeRaw, ConnFlagsOff)
@@ -65,4 +65,4 @@ proc bl_send_sm_connect_req*(blHw: ptr BlHw; sme: ptr Cfg80211ConnectParams;
   if pmkLen != 0 and pmk != nil:
     copyMem(ptrAt(req, SmPhrasePmkOff), pmk, min(pmkLen.uint, 64'u))
 
-  blSendMsg(blHw, req, 1, SM_CONNECT_CFM, cfm)
+  blSendMsgAsync(blHw, req, 1, SM_CONNECT_CFM, cfm)

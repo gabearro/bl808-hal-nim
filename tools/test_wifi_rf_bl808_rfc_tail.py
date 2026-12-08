@@ -34,8 +34,8 @@ proc volatileStore(p: ptr uint32; v: uint32) =
   doAssert consume('w', cast[uint](p)) == v, "wrong store: " & $cursor
 proc waitRfUs(us: uint32) =
   doAssert false, "native RFC called the platform timer"
-proc waitBl808RfcUs(us: uint32) =
-  doAssert consume('d', 0) == us * 16, "wrong delay count: " & $cursor
+proc waitBl808RfCalUs(us: uint32) =
+  doAssert consume('d', 0) == us, "wrong delay in microseconds: " & $cursor
 proc rfBankHasBl808WlanCal(): bool = true
 '''
     code += procedure((RF.parents[3] / "radio_phy.nim").read_text(), "updateReg32")
@@ -82,9 +82,9 @@ for seed in [0'u32, high(uint32), 0xA5A55A5A'u32]:
   rmw(rx, 1 shl 27, 0)
   rmw(ctrl, 0xC, 0)
   rmw(gate, 1 shl 6, 0)
-  delay(16)
+  delay(1)
   rmw(ctrl, 0xC, 4)
-  delay(16)
+  delay(1)
   rmw(gate, 0, 1 shl 6)
   rmw(rx, 1 shl 4, 0)
   rmw(synth, 0, 4)
@@ -97,14 +97,14 @@ for seed in [0'u32, high(uint32), 0xA5A55A5A'u32]:
   rmw(0x20001618, 3'u32 shl 30, 2'u32 shl 30)
   # +0x8d8 -> rfc_helper.o:.text.rfc_rc_fsm_force+0x0c..+0x44.
   rmw(ctrl, 7 shl 8, 7 shl 8)
-  delay(320)
+  delay(20)
   rmw(ctrl, 0, 1 shl 11)
   rmw(rx, 0, 2)
   rmw(rx, 0, 1)
-  delay(16)
+  delay(1)
   # +0x904 -> same helper, release branch +0x4a..+0x72.
   rmw(ctrl, 7 shl 8, 0)
-  delay(320)
+  delay(20)
   rmw(ctrl, 1 shl 11, 0)
   rmw(rx, 2, 0)
   rmw(rx, 1, 0)

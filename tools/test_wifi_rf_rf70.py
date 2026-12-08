@@ -190,17 +190,18 @@ proc rfPriSearchRf70ReplayWindow(window: int): tuple[ok: bool, nibble: uint32] =
 '''
     # Replace the shared fixture's channel stub with one that checks publication timing.
     code = code.replace(
-        "proc rfPriConfigChannelForCal(channel: int) = events.add((1'u, channel.uint32))",
-        "proc rfPriConfigChannelForCal(channel: int) =\n"
+        "proc rfPriConfigChannelForCal(channel: int): bool =\n  events.add((1'u, channel.uint32))\n  calChannelReady",
+        "proc rfPriConfigChannelForCal(channel: int): bool =\n"
         "  events.add((1'u, channel.uint32))\n"
         "  case channel\n"
         "  of 2: doAssert ((rfCalibWord(3) shr 24) and 15) == selected[0]\n"
         "  of 17: doAssert ((rfCalibWord(4) shr 8) and 15) == selected[1]\n"
         "  of 9: doAssert ((rfCalibWord(4) shr 4) and 15) == selected[2]\n"
-        "  else: doAssert false",
+        "  else: doAssert false\n"
+        "  true",
     )
     code = code.replace("var windows: seq[int]\nvar selected: array[3, uint32]\n", "")
-    marker = "proc rfPriConfigChannelForCal(channel: int) ="
+    marker = "proc rfPriConfigChannelForCal(channel: int): bool ="
     code = code.replace(marker, "var windows: seq[int]\nvar selected: array[3, uint32]\n" + marker, 1)
     for name in ("rfPriPopulateWb03TxcalRf70ReplayFieldsFromSearch", "rfPriPopulateWb03TxcalRf70ReplayFields",
                  "rfPriPopulateTxcalRf70ReplayFields"):
@@ -283,10 +284,11 @@ var replayCount, restoreCount, rows: int
 var expectedScope: RfPriPowerTableScope
 var saved74, saved600, savedMode: uint32
 proc saveRfPriCalState(): uint32 = 0
-proc prepareRfPriTxcal() =
+proc prepareRfPriTxcal(): bool =
   rf70.calCtrl1c = rf70.calCtrl1c or 0x3000
-proc prepareRfPriBzTxcal() = prepareRfPriTxcal()
-proc rfPriPopulateTxcalRf70ReplayFields() = discard
+  true
+proc prepareRfPriBzTxcal(): bool = prepareRfPriTxcal()
+proc rfPriPopulateTxcalRf70ReplayFields(): bool = true
 proc rfPriPopulateWb03TxcalRf70ReplayFields() = discard
 proc rfPriApplyTxcalLowBandRf70ReplayNibble() = discard
 proc prepareRfTxcalSearchStage() = discard
@@ -392,13 +394,21 @@ def test_full_calibration_runs_bz_everywhere_without_extra_replay(tmp_path: Path
     code = setup_source(()) + r'''
 var stages: seq[int]
 var unexpected: int
-proc runRfPriLoFcal() = stages.add(1)
+proc runRfPriLoFcal(): bool =
+  stages.add(1)
+  true
 proc runRfPriLoAcal() = stages.add(2)
 proc runRfPriRoscal() = stages.add(3)
 proc runRfPriRccal() = stages.add(4)
-proc runRfPriTxcal() = stages.add(5)
-proc runRfPriBzTxcal() = stages.add(6)
-proc runRfPriRxcal() = stages.add(7)
+proc runRfPriTxcal(): bool =
+  stages.add(5)
+  true
+proc runRfPriBzTxcal(): bool =
+  stages.add(6)
+  true
+proc runRfPriRxcal(): bool =
+  stages.add(7)
+  true
 proc rfPriSeedBzTxcalFallbackRecords() = inc unexpected
 proc replayRfPriCalRegisters() = inc unexpected
 proc rfPriReplayWb03Rf70FromTxcalCalWords() = inc unexpected

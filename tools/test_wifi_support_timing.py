@@ -24,11 +24,10 @@ def source(timing: str | None = None, events: str | None = None,
 type clong = int32
 const MtimeBase = 0x100'u
 var
-  clock, advance, pollAdvance, rawLoops: uint64
-  clockMode, rawMode, reads, rawCalls, polls, saves, restores: int
+  clock, advance, rawLoops: uint64
+  clockMode, rawMode, reads, rawCalls, saves, restores: int
   maxReads = 10000000
   maxRawCalls = 1000000
-  maxPolls = 1000000
   highRead: uint32
   script: seq[uint32]
   interrupts = true
@@ -63,11 +62,7 @@ proc rawDelay(loops: uint32) =
   rawLoops += loops.uint64
   if rawMode == 1: clock = 1000 + (rawCalls and 1).uint64
   else: clock += advance
-proc vendorPollOnce() =
-  doAssert interrupts == incoming
-  inc polls
-  doAssert polls <= maxPolls, "adapter sleep did not terminate"
-  clock += pollAdvance
+
 '''
     code += (SUPPORT / "delay_parts/debug_state.nim").read_text() + timing
     for name in ["osSleepUs", "osMsleep", "osSleep"]:
@@ -140,10 +135,8 @@ doAssert nimWifiDbgDelayFallbacks == 1
 doAssert rawCalls == 262144 + int((budget + high(uint32).uint64 - 1) div high(uint32).uint64)
 ''',
     "sleep_stalled_clock": r'''
-maxPolls = 16
 advance = 0
 doAssert osMsleep(1) == 1
-doAssert polls == 10
 doAssert nimWifiDbgDelayFallbacks == 10
 ''',
     "sleep_large_and_rollover": r'''
@@ -153,18 +146,16 @@ for enabled in [false, true]:
   for start in [1000'u64, high(uint64) - 7]:
     for seconds in [1.cuint, 2147484.cuint, high(cuint)]:
       clock = start
-      advance = 100
-      pollAdvance = seconds.uint64 * 1000000'u64
-      polls = 0
-      maxPolls = 2
-      doAssert osSleep(seconds) == 1 and polls == 1
+      advance = seconds.uint64 * 1000000'u64
+      let before = rawCalls
+      doAssert osSleep(seconds) == 1 and rawCalls == before + 1
       doAssert interrupts == enabled
 ''',
     "sleep_nonpositive": r'''
 maxReads = 0
 doAssert osMsleep(0) == 1 and osMsleep(-1) == 1
 doAssert osSleep(0) == 1
-doAssert reads == 0 and polls == 0 and rawCalls == 0
+doAssert reads == 0 and rawCalls == 0
 ''',
     "tick_wrap": r'''
 for milliseconds in [0'u64, 1234, 0xFFFFFFFF'u64, 0x100000000'u64, 0x100000123'u64]:

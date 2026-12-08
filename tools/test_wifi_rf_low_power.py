@@ -100,16 +100,16 @@ var
   calls: seq[string]
   rebindAfter: int
   dropConfig: bool
-  seenChip, seenXtal, seenFrequency: uint32
+  seenXtal, seenFrequency: uint32
 proc record(name: string) =
   calls.add(name)
   if calls.len == rebindAfter:
     wlCfgGlobal = if dropConfig: nil else: addr memories[calls.len].config
 proc wlLpDefaultInit() = record("default")
-proc lp_rf_pri_init(cold, chip: uint32) =
+proc initializeLpRfPri(cold: uint32): bool =
   doAssert cold == 0
-  seenChip = chip
   record("lp-rf")
+  true
 proc lp_phy_init(xtal, frequency: uint32) =
   seenXtal = xtal
   seenFrequency = frequency
@@ -164,7 +164,6 @@ for crystal in [0'u32, 24000000, 26000000, 32000000, 38400000, 40000000, 5200000
       doAssert rfCalibDataGlobal == savedCal, "low-power init rebound the RF calibration pointer"
       doAssert wlCfgGlobal == addr memories[0].config
       doAssert wlCalGlobal == (addr memories[0].calib[0]) and wlEnvGlobal == (addr memories[0].env[0])
-      doAssert seenChip == chip.uint32 and seenFrequency == frequency
       let expected = case crystal
         of 26000000: 1'u32
         of 32000000: 2'u32
@@ -190,7 +189,6 @@ for stage in [1, 2]:
       doAssert calls == (if stage == 1: @["default"] else: @["default", "lp-rf"])
     else:
       doAssert calls == @["default", "lp-rf", "lp-phy"]
-      doAssert seenChip == (if stage == 1: 78 else: 77).uint32
       doAssert seenXtal == (if stage == 1: 1 else: 5).uint32
 ''')
 
@@ -225,8 +223,12 @@ var
   writes: seq[tuple[address, value: uint32]]
   calls: seq[string]
   mutationAt: int
+  tuneInvalidations: int
   randomState = 0x9E3779B9'u32
 template WifiAgcPrefix: untyped = agcmem
+proc invalidatePhyChannelTune() =
+  doAssert writes.len == 0
+  inc tuneInvalidations
 proc randomWord(): uint32 =
   randomState = randomState xor (randomState shl 13)
   randomState = randomState xor (randomState shr 17)
@@ -287,6 +289,7 @@ proc setup() =
   writes.setLen(0)
   calls.setLen(0)
   mutationAt = 0
+  tuneInvalidations = 0
   cfgStorage.apiMode = 1
   wlCfgGlobal = addr cfgStorage
   envStorage.lowPowerActiveLatch = 0xFF
@@ -396,6 +399,7 @@ when declared(lp_phy_init):
       cfgStorage.apiMode = apiMode.uint8
       mutationAt = mutate
       lp_phy_init(4, 2462)
+      doAssert tuneInvalidations == 1
       if apiMode in [1, 3]:
         doAssert calls == @["gain", "crm", "reset", "wait", "wait", "wait", "clock", "wait"],
           "LP PHY rechecked API mode after entering its register sequence"
@@ -422,9 +426,10 @@ proc rfPriEfuseInit() =
 proc rf_pri_xtalfreq() = record("xtal")
 proc writeRfPriFixedValueRegs() = record("fixed")
 proc rfPriWifiPllConfig() = record("pll")
-proc runRfPriFullCalRestoreBaseline() =
+proc runRfPriFullCalRestoreBaseline(): bool =
   doAssert writes.len == 3
   record("full")
+  true
 proc replayRfPriCalRegisters() =
   doAssert writes.len == 3
   record("restore")
@@ -433,6 +438,7 @@ proc rfPriWriteTxPowerTable(scope: RfPriPowerTableScope = rfPowerAll;
   doAssert scope == rfPowerAll and phases == {rfPowerFields} and writes.len == 3
   record("power")
 '''
+    code += rf_procedure(rf, "initializeLpRfPri")
     code += rf_procedure(rf, "lp_rf_pri_init")
     run_program(tmp_path, mode, code + r'''
 for cold in [0'u32, 1, 2, high(uint32)]:

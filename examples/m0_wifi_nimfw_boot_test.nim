@@ -1,13 +1,15 @@
 ## M0 WiFi NimFw boot probe (Iter 2.A.3).
 ##
 ## Probes whether wifi_fw.nim reimpl bl_init reaches its sentinel
-## without crashing. Calls only wifiInit().
+## without crashing. Calls only waitForWifi(wifiInitAsync()).
 
 import bl808/startup
 import bl808/core
 import bl808/glb, bl808/gpio, bl808/uart
 import bl808/timer
 import bl808/wifi
+import bl808/kernel/sched
+import wifi_example_scheduler
 import bl808/panicoverride
 import bl808/kernel/alloc
 
@@ -38,12 +40,13 @@ proc main() {.exportc, cdecl.} =
   systemInit()
   disableM0Wdt()
   heapInit()
+  schedulerInit()
   setupConsole()
   discard console.sendLine("")
   discard console.sendLine("=== BL808 WiFi NimFw Boot Probe ===")
   discard console.sendLine("[DBG] WDT disabled, entering wifiInit")
 
-  let rc = wifiInit()
+  let rc = waitForWifi(wifiInitAsync())
   when defined(bl808WifiNimFw):
     discard console.sendLine("[WIFI-NIMFW] bl_init done")
 

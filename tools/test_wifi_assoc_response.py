@@ -272,6 +272,7 @@ proc smActivationStart(vif, station: uint8; aid: uint16; notifyWps: bool) =
     for name in ["smAssocIesValid", "smAssocIePrefix", "smAssocDone"]:
         if "proc " + name + "(" in scan: code += procedure(scan, name)
     code += procedure((FW / "mac_config_debug.nim").read_text(), "mac_ie_find")
+    code += "proc mgmtTxPeerResponse(stamp: uint32; accepted: bool) = discard\n"
     code += procedure(scan, "sm_assoc_done") + procedure(scan, "sm_assoc_rsp_handler")
     debug = sorted(set(re.findall(r"\bnimFwDbg\w+", code)))
     return "\n".join(f"var {name}: uint32" for name in debug) + "\n" + code

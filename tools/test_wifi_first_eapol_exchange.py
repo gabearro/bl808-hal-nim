@@ -58,6 +58,7 @@ def host_module():
     # Use native-width TX headers/list pointers. Map the host byte offsets used
     # by the real station-add handler onto these same (not duplicate) tables.
     code = tx.prelude().replace("PbufLinkEncapsulationHlen = 48", "PbufLinkEncapsulationHlen = 64")
+    code += f'\nfrom "{tx.TX.parent / "host_table_layout"}" import WifiHostPeerCount\n'
     code += """
 proc bl_tx_try_flush*(param: cint; txFcField: ptr KeTxFc) = discard
 type BlSta = object
@@ -67,6 +68,7 @@ var track*: proc(p, hw: pointer; token: uint32;
     check: proc(host: pointer; station: uint8; token: uint32; retire: bool): bool {.nimcall.})
 var stationRxSerial*: uint32
 const PsModeOff = 0'u8
+const NxRemoteStaMax = WifiHostPeerCount.uint8
 proc callbackIrqSave(): uint32 = ipcHostIrqSave()
 proc callbackIrqRestore(flags: uint32) = ipcHostIrqRestore(flags)
 proc msgParam(p: pointer): pointer = cast[pointer](cast[uint](p)+8)
@@ -87,7 +89,6 @@ proc pbuf_header(p: ptr Pbuf; n: int16): uint8 =
   let v = pbufView(p)
   v.payload = cast[pointer](cast[uint](v.payload)-n.uint)
   v.totLen += n.uint16
-proc pbuf_ref(p: ptr Pbuf) = discard
 {.emit: "volatile unsigned int nimfw_dbg_bl_output_drop;".}
 """
     body = (tx.TX.parent / "rx/station_events_parts/sta_add.nim").read_text()

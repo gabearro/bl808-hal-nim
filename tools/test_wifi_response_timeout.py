@@ -219,6 +219,19 @@ proc finish() =
 '''
 
 
+TX_TRACKING_STUB = """\
+type VerifiedConfirmStub = object
+  mac: int
+  retryDeferred: bool
+const mgmtAcked = 1
+const mgmtNoAck = 2
+var nimFwSaeTxStats: tuple[exhausted, retries: uint32]
+proc saeVerifiedConfirm(stamp: uint32): ptr VerifiedConfirmStub = nil
+proc mgmtTxAttempt(stamp: uint32): ptr VerifiedConfirmStub = nil
+proc mgmtTxResponseTimeout(stamp: uint32; exhausted: bool) = discard
+"""
+
+
 def source() -> str:
     code = PLATFORM
     kernel = (FW / "kernel_mac_channel.nim").read_text()
@@ -227,6 +240,7 @@ def source() -> str:
                  "keTimerExpired", "keTimerRequeue", "ke_timer_schedule", "ke_timer_active"]:
         code += procedure(kernel, name).split("\nconst\n", 1)[0] + "\n"
     code += station_sm_source("smGo", "smArmResponse", "smResponseExpiry") + SENDERS
+    code += TX_TRACKING_STUB
     code += procedure((FW / "task_handlers.nim").read_text(), "sm_rsp_timeout_ind_handler")
     return code + HELPERS
 

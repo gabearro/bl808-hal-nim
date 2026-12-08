@@ -84,12 +84,12 @@ proc blMsgZalloc(id: uint16; dest, src: uint8; size: uint16): pointer =
   if allocationFails: return nil
   for i in 8 ..< 328: memory[i] = 0
   addr memory[8]
-proc blSendMsg(device: ptr BlHw; request: pointer; wait: cint;
-               response: uint16; output: pointer): cint =
+proc blSendMsgAsync(device, request: pointer; wait: cint;
+               response: uint16; output: pointer): CpsFuture[cint] =
   doAssert device == (addr hw) and request == (addr memory[8])
   doAssert wait == 0 and response == 0 and output == nil
   inc sends
-  77
+  completedLocalFuture(77.cint)
 proc setup() =
   para = default(ScanuPara)
   channelNumDefault = 14
@@ -107,21 +107,21 @@ proc guardsIntact() =
     code += procedure((MSG / "channel_plan_parts/state.nim").read_text(), "channelFreq")
     code += procedure((MSG / "scan_parts/channel_entry.nim").read_text(), "fillScanChan")
     code += procedure((MSG / "scan_parts/scan_request.nim").read_text(), "bl_send_scanu_req")
-    return code
+    return f'import "{ROOT / "src/bl808/kernel/runtime.nim"}"\n' + code
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 def test_scan_request_bounds(tmp_path: Path, mode: str) -> None:
     run_program(tmp_path, mode, source() + r'''
 setup()
-doAssert bl_send_scanu_req(nil, addr para) == -Einval
-doAssert bl_send_scanu_req(addr hw, nil) == -Einval
+doAssert bl_send_scanu_req(nil, addr para).read() == -Einval
+doAssert bl_send_scanu_req(addr hw, nil).read() == -Einval
 doAssert allocations == 0 and sends == 0
 
 for count in [-1'i32, 0, 11, 14, 15, 255, 256]:
   setup()
   channelNumDefault = count
-  let status = bl_send_scanu_req(addr hw, addr para)
+  let status = bl_send_scanu_req(addr hw, addr para).read()
   if count <= 0:
     doAssert status == -Einval and allocations == 0 and sends == 0
   else:
@@ -132,7 +132,7 @@ for count in [-1'i32, 0, 11, 14, 15, 255, 256]:
 for count in [15'u16, 255, 256, 65535]:
   setup()
   para.channelCount = count
-  doAssert bl_send_scanu_req(addr hw, addr para) == -Einval
+  doAssert bl_send_scanu_req(addr hw, addr para).read() == -Einval
   doAssert allocations == 0 and sends == 0
   guardsIntact()
 
@@ -141,7 +141,7 @@ for badChannel in [0'u16, 15, 255, 65535]:
   para.channelCount = 14
   para.channels = addr channels[0]
   channels[13] = badChannel
-  doAssert bl_send_scanu_req(addr hw, addr para) == -Einval
+  doAssert bl_send_scanu_req(addr hw, addr para).read() == -Einval
   doAssert allocations == 0 and sends == 0
   guardsIntact()
 
@@ -150,7 +150,7 @@ channelNumDefault = 11
 para.channelCount = 1
 para.channels = addr channels[0]
 channels[0] = 12
-doAssert bl_send_scanu_req(addr hw, addr para) == -Einval
+doAssert bl_send_scanu_req(addr hw, addr para).read() == -Einval
 doAssert allocations == 0 and sends == 0
 guardsIntact()
 
@@ -158,7 +158,7 @@ for length in [33'u8, 255]:
   setup()
   para.ssid = addr ssid[0]
   ssid[0] = length
-  doAssert bl_send_scanu_req(addr hw, addr para) == -Einval
+  doAssert bl_send_scanu_req(addr hw, addr para).read() == -Einval
   doAssert allocations == 0 and sends == 0
   guardsIntact()
 
@@ -168,7 +168,7 @@ para.channels = addr channels[0]
 para.ssid = addr ssid[0]
 ssid[0] = 32
 for i in 1 .. 32: ssid[i] = uint8(i)
-doAssert bl_send_scanu_req(addr hw, addr para) == 77
+doAssert bl_send_scanu_req(addr hw, addr para).read() == 77
 doAssert allocations == 1 and sends == 1
 doAssert memory[8 + ScanuChanCntOff.int] == 14
 doAssert memory[8 + ScanuChanOff.int + 13 * ScanChanSize.int] == 0xB4
@@ -179,7 +179,7 @@ guardsIntact()
 
 setup()
 allocationFails = true
-doAssert bl_send_scanu_req(addr hw, addr para) == -Enomem
+doAssert bl_send_scanu_req(addr hw, addr para).read() == -Enomem
 doAssert allocations == 1 and sends == 0
 guardsIntact()
 ''')
@@ -194,7 +194,7 @@ for count in [1'u16, 11]:
   setup()
   channelNumDefault = 11
   para.channelCount = count
-  doAssert bl_send_scanu_req(addr hw, addr para) == -Einval
+  doAssert bl_send_scanu_req(addr hw, addr para).read() == -Einval
   doAssert allocations == 0 and sends == 0
   guardsIntact()
 ''',
@@ -206,7 +206,7 @@ for targeted in [false, true]:
   para.channelCount = 1
   channels[0] = 9
   para.channels = addr channels[0]
-  doAssert bl_send_scanu_req(addr hw, addr para) == 77
+  doAssert bl_send_scanu_req(addr hw, addr para).read() == 77
   for i in 0 ..< target.len:
     doAssert memory[8 + ScanuBssidOff.int + i] == (if targeted: target[i] else: 0xFF'u8)
   guardsIntact()
@@ -237,7 +237,7 @@ for (profile, count) in [("US", 11), ("EU", 13), ("CN", 13), ("JP", 14)]:
   setup()
   bl_msg_update_channel_cfg(profile.cstring)
   doAssert bl_msg_get_channel_nums() == count.cint
-  doAssert bl_send_scanu_req(addr hw, addr para) == 77
+  doAssert bl_send_scanu_req(addr hw, addr para).read() == 77
   doAssert memory[8 + ScanuChanCntOff.int] == count.uint8
   for channel in 1 .. count:
     checkEntry(channel - 1, channel)
@@ -249,7 +249,7 @@ for (profile, count) in [("US", 11), ("EU", 13), ("CN", 13), ("JP", 14)]:
   para.channels = addr channels[0]
   for slot in 0 ..< count:
     channels[slot] = (count - slot).uint16
-  doAssert bl_send_scanu_req(addr hw, addr para) == 77
+  doAssert bl_send_scanu_req(addr hw, addr para).read() == 77
   doAssert memory[8 + ScanuChanCntOff.int] == count.uint8
   for slot in 0 ..< count:
     checkEntry(slot, count - slot)
@@ -263,7 +263,7 @@ for (profile, count) in [("US", 11), ("EU", 13), ("CN", 13), ("JP", 14)]:
     channels[0] = channel.uint16
     let accepted = channel <= count
     doAssert bl_get_fixed_channels_is_valid(addr channels[0], 1) == accepted.cint
-    let result = bl_send_scanu_req(addr hw, addr para)
+    let result = bl_send_scanu_req(addr hw, addr para).read()
     if accepted:
       doAssert result == 77 and allocations == 1 and sends == 1
       doAssert memory[8 + ScanuChanCntOff.int] == 1

@@ -13,13 +13,16 @@ compileWpaSource("ap/ap_config.c")
 compileWpaSource("ap/wpa_auth_ie.c")
 compileWpaSource("ap/wpa_auth_rsn_ccmp_only.c")
 compileWpaSource("bl_supplicant/bl_hostap.c")
-compileWifiLtoC(WpaSourceDir & "bl_supplicant/bl_wpa3.c", SaeBounds)
+when defined(bl808WifiNimFw):
+  compileWifiLtoC("src/bl808/wifi_sae_station.c", SaeBounds)
+else:
+  compileWifiLtoC(WpaSourceDir & "bl_supplicant/bl_wpa3.c", SaeBounds)
+  compileWifiLtoC(WpaSourceDir & "common/sae.c", SaeBounds)
 when defined(bl808WifiStationOnly):
   compileWifiLtoC("src/bl808/wifi_station_supplicant.c")
 else:
   compileWpaSource("bl_supplicant/bl_wpa_main.c")
 compileWpaSource("bl_supplicant/bl_wpas_glue.c")
-compileWifiLtoC(WpaSourceDir & "common/sae.c", SaeBounds)
 compileWpaSource("common/wpa_common.c")
 compileWpaSource("eap_peer/eap_common.c")
 compileWifiLtoC("src/bl808/wifi_supplicant_wpa_overlay.c")

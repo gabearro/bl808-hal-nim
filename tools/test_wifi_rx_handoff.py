@@ -71,11 +71,6 @@ proc storeU8(p: pointer; offset: uint; value: uint8) =
   cast[ptr uint8](ptrAt(p, offset))[] = value
 proc noteEthernetInput(p: ptr Pbuf): bool = false
 proc ke_msg_send(p: pointer) = doAssert false, "unexpected station indication"
-proc pbuf_take_at(p: ptr Pbuf; data: pointer; length, offset: uint16): int8 =
-  doAssert offset.uint32 + length.uint32 <= p.len.uint32
-  let source = if cast[uint](data) < 0x50000: resolve(data, length.uint) else: data
-  copyMem(cast[pointer](cast[uint](p.payload) + offset.uint), source, length.int)
-  0
 proc bl808_nim_netif_input_call(p: ptr Pbuf; netif: ptr Netif): int8 =
   if netif == nil or netif.input == nil: return -1
   netif.input(p, netif)

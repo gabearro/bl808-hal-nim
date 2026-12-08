@@ -13,6 +13,7 @@ proc pushCmdToFirmware(cmdMgr, cmd: pointer): cint =
     return -Eio
   discard takeCmdSource(cmd)
   osFree(source)
+  bl808_wifi_backend_signal_work()
   0
 
 proc pushNextCommand(cmdMgr: pointer) =

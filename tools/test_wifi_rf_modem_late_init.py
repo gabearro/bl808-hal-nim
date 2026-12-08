@@ -41,18 +41,22 @@ proc volatileStore(p: ptr uint32; value: uint32) =
   p[] = value
 proc updateReg32(p: ptr uint32; keep, value: uint32) =
   volatileStore(p, (volatileLoad(p) and keep) or value)
+proc invalidatePhyChannelTune() = events.add((0xF000'u32, 0'u32))
 proc rf_pri_input_xtalfreq(hz: uint32) =
   stagedHz = hz
   events.add((0xF001'u32, hz))
 proc rfPriLoadConfiguredDeviceInfo() = events.add((0xF002'u32, 0'u32))
-proc rf_pri_init(cold, mode: uint32) =
+var rfInitOk = true
+proc initializeRfPri(cold, mode: uint32): bool =
   events.add((0xF003'u32, cold or (mode shl 8)))
+  rfInitOk
 proc programRfcVcoTable() = events.add((0xF004'u32, 0'u32))
 proc programRfcModemLateInit() = events.add((0xF005'u32, 0'u32))
 '''
     code += array_constant(rf, "RfcXtalConfigTable")
     return (code + procedure(rf, "xtalIndex") + procedure(rf, "rfcModemXtalConfig") +
-            procedure(rf[rf.rindex("proc modemInitCoreMode"):], "modemInitCoreMode"))
+            procedure(rf[rf.rindex("proc modemInitCoreMode"):], "modemInitCoreMode").replace("mode: RadioPhyMode): bool =",
+                "mode: RadioPhyMode): bool {.discardable.} ="))
 
 
 def modem_late_source() -> str:
@@ -193,6 +197,7 @@ for row in vectors:
         let first220 = seed and 0xFBFFFFFF'u32
         let second220 = (first220 and 0xF7FFFFFF'u32) or 0x08000000'u32
         var expected = @[
+          (0xF000'u32, 0'u32),
           (0x220'u32, first220),
           (0x220'u32, second220),
         ]
@@ -226,6 +231,12 @@ events.setLen(0)
 modemInitCoreMode(WlXtal26M, 1, wifiOnly)
 for event in events: doAssert event.kind != 0xF001
 doAssert stagedHz == WlXtal40M
+
+events.setLen(0)
+rfInitOk = false
+doAssert not modemInitCoreMode(WlXtal40M, 0, wifiOnly)
+doAssert events[0].kind == 0xF000
+doAssert events[^1].kind == 0xF003
 doAssert rfRegs().xtalDividerConfig1c4 == 0x1F627627'u32
 
 # These divisions round to an exact half in binary64. Integer rounding

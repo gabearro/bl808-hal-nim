@@ -38,7 +38,7 @@ proc cmdMgrMsgind(cmdMgr, msg, cbPtr: pointer): cint {.cdecl.} =
       storeU16(cmd, CmdFlagsOff, afterCallback)
       if (afterCallback and RwnxCmdFlagDone) != 0:
         found = true
-        if (afterCallback and RwnxCmdFlagNonblock) != 0 and not cmdIsQueued(cmdMgr, cmd):
+        if not cmdIsQueued(cmdMgr, cmd):
           osFree(cmd)
         break
       if handled:

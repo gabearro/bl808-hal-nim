@@ -1,9 +1,9 @@
-proc bl_send_cfg_task_req*(blHw: ptr BlHw; ops, task, element, typ: uint32;
-                           arg1, arg2: pointer): cint {.exportc, cdecl.} =
+proc bl_send_cfg_task_req*(blHw: pointer; ops, task, element, typ: uint32;
+                           arg1, arg2: pointer): CpsFuture[cint] =
   if ops == 0'u32 and (arg1 == nil or typ notin [1'u32, 7'u32]):
-    return -2
+    return completedLocalFuture(-2.cint)
   let req = blMsgZalloc(CFG_START_REQ, TASK_CFG, DRV_TASK_ID, SizeCfgStartReq)
-  if req == nil: return -Enomem
+  if req == nil: return completedLocalFuture(-Enomem.cint)
   storeU32(req, CfgOpsOff, ops)
   case ops
   of 0'u32:
@@ -18,4 +18,4 @@ proc bl_send_cfg_task_req*(blHw: ptr BlHw; ops, task, element, typ: uint32;
     storeU32(req, CfgSetLengthOff, 0)
   else:
     discard
-  blSendMsg(blHw, req, 1, CFG_START_CFM, nil)
+  blSendMsgAsync(blHw, req, 1, CFG_START_CFM, nil)

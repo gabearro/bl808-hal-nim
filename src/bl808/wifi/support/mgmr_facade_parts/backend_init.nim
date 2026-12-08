@@ -1,4 +1,5 @@
-proc bl808_wifi_backend_init*(conf: ptr WifiConf): cint {.exportc, cdecl.} =
+proc wifiBackendBeginInit*(configuration: pointer): CpsFuture[cint] {.cps.} =
+  let conf = cast[ptr WifiConf](configuration)
   var local: array[8, uint8]
   if wifiStarted: return 0
   bl808WifiBackendTrace("backend_init setup_bl_ops")
@@ -20,19 +21,22 @@ proc bl808_wifi_backend_init*(conf: ptr WifiConf): cint {.exportc, cdecl.} =
     return -1
   bl808WifiBackendTrace("backend_init bl606a0_wifi_init")
   hostPollEnabled = true
-  result = bl606a0_wifi_init(cast[ptr WifiConf](addr local[0]))
-  if result == 0:
+  let startup = await bl606a0_wifi_init(addr local[0])
+  var status = startup
+  if status == 0:
     bl808WifiBackendTrace("backend_init phy_up")
-    let phy = bl_main_phy_up()
-    if phy != 0: result = phy
-    vendorPollFor(2000)
+    status = await bl_main_phy_up()
+  if status != 0: hostPollEnabled = false
+  return status
+
+proc wifiBackendFinishInit*(): bool =
   bl808WifiBackendTrace("backend_init mgmr_finalize")
-  if result == 0 and (wifi_mgmr_pm_ops_register() != 0 or
-      wifi_mgmr_fw_affair_ops() != 0):
+  if wifi_mgmr_pm_ops_register() != 0 or wifi_mgmr_fw_affair_ops() != 0:
     hostPollEnabled = false
-    return -1
-  wifiStarted = result == 0
+    return false
+  wifiStarted = true
   discard bl_rx_sm_connect_ind_cb_register(nil, connectCb)
   discard bl_rx_sm_disconnect_ind_cb_register(nil, disconnectCb)
   discard bl_rx_beacon_ind_cb_register(nil, beaconCb)
   discard bl_rx_event_register(nil, eventCb)
+  true

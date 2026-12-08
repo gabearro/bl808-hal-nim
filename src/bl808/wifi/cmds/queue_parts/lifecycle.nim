@@ -57,14 +57,19 @@ proc finishCommand(cmdMgr, cmd: pointer; error: int32) =
   storeU16(cmd, CmdFlagsOff, flags)
   if error != 0: storePtr(cmd, CmdE2aMsgOff, nil)
   let source = takeCmdSource(cmd)
-  let event = loadPtr(cmd, CmdCompleteOff)
-  let nonblock = (flags and RwnxCmdFlagNonblock) != 0
-  # Keep a published command alive until its ACK, and a callback's command
-  # alive until that callback returns. Neither retains the caller's buffer.
-  if not pending and nonblock and (flags and RwnxCmdFlagCallback) == 0:
+  let wait = cast[ptr CmdWait](loadPtr(cmd, CmdCompleteOff))
+  if wait != nil:
+    storePtr(cmd, CmdCompleteOff, nil)
+    let future = move wait.future
+    let status = -loadI32(cmd, CmdResultOff)
+    cancelTimer(wait.timeout)
+    # ACK/confirmation callbacks run with the command lock held. Resume the
+    # waiter from a scheduler turn after dispatch and mailbox retirement.
+    if not future.finished:
+      post(proc() =
+        if not future.finished: complete(future, status))
+  if not pending and (flags and RwnxCmdFlagCallback) == 0:
     osFree(cmd)
-  elif not nonblock and event != nil:
-    osEventSend(event, 1)
   if source != nil: osFree(source)
 
 proc cmdMgrAbort(cmdMgr, primary: pointer; error: int32) =

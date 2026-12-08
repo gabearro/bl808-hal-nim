@@ -222,6 +222,10 @@ proc scanuAddIeView(): ptr ScanuAddIe = addr scanuAdd
 proc macIeAt(p: uint): ptr MacIeView = cast[ptr MacIeView](p)
 proc totalLen(ie: ptr MacIeView): uint = 2 + ie.len.uint
 proc meEnvView(): ptr MeEnvView = addr me
+proc smEnvView(): tuple[connectInfo: pointer] = (connectInfo: nil)
+proc connectInfoView(p: pointer): pointer = p
+proc connectInfoHasChannelHint(p: pointer): bool = false
+proc scanu_prune_scanresult_raw_frames() = discard
 proc meHtCapsPtr(p: ptr MeEnvView): pointer = addr p.caps[0]
 proc cacheScanuFilterSsid(req: ptr ScanuStartReqPayload) = discard
 proc scanu_cached_scanresult_clear() = inc cacheClears
@@ -644,12 +648,14 @@ def test_scan_answers_and_probes(tmp_path: Path) -> None:
     run_program(tmp_path, "checked", harness() + r'''
 scan_init()
 scanu_init()
+scanuDiscoveryNeedsRefresh = true
 let upper = newUpper(SCANU_START_REQ, HostTask, 3)
 var dwells = 0
 var lower: pointer
 while true:
   if states[TASK_SCAN] == ScanChannelRunningState and timer.armed and queue.len == 0 and
       scanSlot.slot == 3 and slotOn:
+    doAssert not scanuDiscoveryNeedsRefresh
     inc dwells
     let before = probes
     discard stale(SCAN_PROBE_TIMER, timer.stamp)

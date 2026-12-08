@@ -61,11 +61,14 @@ type
     macAddr, bssid, currentBssid: array[6, uint8]
     basicRates: array[13, uint8]
     channelFreqPair: uint32
+    chanCtxt: pointer
     rsnIePtr: pointer
     rsnIeLen: uint8
   Sta = object
     macAddr: array[6, uint8]
     valid, instNbr: uint8
+  ChanCtxt = object
+    channel: ChanCtxtDefView
   Indication = SmConnectIndPayload
   Mm = object
     rxFilterExtra, rxFilterBase: uint32
@@ -88,6 +91,7 @@ var
   sm: SmEnv
   conn, replacementConn: Conn
   vifs: array[2, Vif]
+  operationalCtxt: ChanCtxt
   stas: array[7, Sta]
   indication, replacementIndication: Indication
   mm: Mm
@@ -125,7 +129,7 @@ var
   txActiveFrameCallback: ptr TxFrameCallbackScope
   interruptsEnabled = true
   nimFwBleWifiRoleWindowEnabled: uint32
-  channelOperational, channelTxAllowed: bool
+  channelOperational, channelTxAllowed, radioMatches: bool
   channelPrepares: int
 const WifiAuthForceFreq = 0
 proc observe(point: int)
@@ -134,6 +138,8 @@ proc connectInfoView(p: pointer): ptr Conn = cast[ptr Conn](p)
 proc connectInfoAuthRetry(p: pointer): ptr uint8 = addr connectInfoView(p).retry
 proc wpaCallbacks(): ptr WpaCallbacks = cast[ptr WpaCallbacks](wpa_cbs)
 proc vifChannelForIdx(i: uint8): ptr Vif = addr vifs[i]
+proc vifChannelAt(vif: pointer): ptr Vif = cast[ptr Vif](vif)
+proc chanCtxtAt(ctxt: pointer): ptr ChanCtxt = cast[ptr ChanCtxt](ctxt)
 proc staInfoForIdx(i: uint8): ptr Sta = addr stas[i]
 proc mmEnvView(): ptr Mm = addr mm
 proc vifSecurity(p: ptr Vif): ptr Vif = p
@@ -282,8 +288,12 @@ proc chan_is_on_operational_channel(vif: pointer): bool =
 proc chan_is_tx_allowed(vif: pointer): bool =
   doAssert vif == addr vifs[1]
   channelTxAllowed
+proc phyChannelTuneMatches(channel: ptr ChanCtxtDefView): bool =
+  doAssert channel == addr operationalCtxt.channel
+  radioMatches
 proc wifi_nimfw_prepare_sta_tx_channel() =
   inc channelPrepares
+  radioMatches = true
   observe(5)
 proc mm_rx_filter_set() = observe(5)
 proc rfPriApplyWb03AuthTxLatches() = observe(5)
@@ -309,6 +319,7 @@ proc txl_frame_push(p: pointer; ac: uint8): uint8 {.discardable.} =
     txl_frame_release(p, false)
     return 0
   1
+proc txlFrameCallbackCurrent(): bool = true
 proc txl_frame_push_force(p: pointer; ac: uint8) = discard txl_frame_push(p, ac)
 proc txl_frame_try_push_force(p: pointer; ac: uint8): uint8 = txl_frame_push(p, ac)
 '''
@@ -355,6 +366,10 @@ proc observe(point: int) =
 proc setup(kind: int) =
   smOwn = default(typeof(smOwn))
   smAuthExpected = default(typeof(smAuthExpected))
+  saeTxAttempts = default(typeof(saeTxAttempts))
+  nimFwSaeTxStats = default(typeof(nimFwSaeTxStats))
+  assocTxAttempt = default(typeof(assocTxAttempt))
+  nimFwAssocTxStats = default(typeof(nimFwAssocTxStats))
   doAssert expiryMessage == nil
   sm = SmEnv(connectInfo: addr conn, connectIndMsg: addr indication, authRetryLimit: 2)
   conn = Conn(vifIdx: 1, authType: 0)
@@ -388,6 +403,8 @@ proc setup(kind: int) =
   nimFwBleWifiRoleWindowEnabled = 0
   channelOperational = true
   channelTxAllowed = true
+  radioMatches = true
+  vifs[1].chanCtxt = addr operationalCtxt
   channelPrepares = 0
   encodedLength = 10
   encodedIeId = IE_ID_RSN
@@ -413,16 +430,22 @@ proc runTimerClockAt(target: uint32) =
 
 CASES = {
     "auth_channel_reclaim_gate": r'''
-for coex in [0'u32, 1'u32]:
-  for operational in [false, true]:
-    for txAllowed in [false, true]:
-      setup(0)
-      nimFwBleWifiRoleWindowEnabled = coex
-      channelOperational = operational
-      channelTxAllowed = txAllowed
-      perform(0)
-      doAssert pushes == 1
-      doAssert channelPrepares == (coex != 0 and operational and txAllowed).int
+for kind in 0..1:
+  for coex in [0'u32, 1'u32]:
+    for operational in [false, true]:
+      for txAllowed in [false, true]:
+        for matching in [false, true]:
+          setup(kind)
+          if kind == 0: conn.authType = 3
+          nimFwBleWifiRoleWindowEnabled = coex
+          channelOperational = operational
+          channelTxAllowed = txAllowed
+          radioMatches = matching
+          let restore = coex == 0 and not matching and operational and txAllowed
+          onHandoff = proc() =
+            doAssert radioMatches == (matching or restore)
+          perform(kind)
+          doAssert pushes == 1 and channelPrepares == restore.int
 ''',
     "handoff_replacement": r'''
 for kind in 0..1:
@@ -442,10 +465,11 @@ for kind in 0..1:
     setup(kind)
     pushFailure = rejected
     let expected = if kind == 0: SmAuthenticatingState else: SmAssocRspState
+    let expectedDelay = if kind == 1 and rejected: MgmtTxRetryBackoffUs else: 0x7D000'u32
     perform(kind)
     for retry in 0..2:
       doAssert pushes == retry + 1 and failures == 0 and currentState == expected
-      doAssert conn.retry == retry.uint8 and timerDelay == 0x7D000
+      doAssert conn.retry == retry.uint8 and timerDelay == expectedDelay
       if not rejected: txl_frame_release(activeFrame, false) # Completion with no response.
       doAssert not leased[0] and not leased[1]
       runTimerClockAt(timerEntry.time - 1)
@@ -500,8 +524,230 @@ for algorithm in [0'u8, 1, 3]:
   conn.authType = algorithm
   pushFailure = true
   sm_auth_send(1, nil)
-  doAssert pushes == 1 and failures == 0 and timerDelay == 0x7D000
-  doAssert smAuthExpected.txSequence == 0
+  let expected = if algorithm == 3: MgmtTxRetryBackoffUs else: 0x7D000'u32
+  doAssert pushes == 1 and failures == 0 and timerDelay == expected
+  doAssert smAuthExpected.txSequence == (if algorithm == 3: 1'u16 else: 0'u16)
+''',
+    "sae_completions_belong_to_their_transaction": r'''
+setup(0)
+conn.authType = 3
+sm_auth_send(1, nil)
+let commit = activeFrame
+let originalDeadline = timerEntry.time
+let commitStamp = opEnvStamp(commit.callbackArg)
+doAssert commit.callback == cast[pointer](mgmtTxComplete)
+doAssert mgmtTxAttempt(commitStamp).admission == mgmtQueued
+doAssert mgmtTxAttempt(commitStamp).peer == mgmtPeerPending
+# The peer can move the state on before the old TX completion is delivered.
+doAssert smAuthConsumeResponse(3, 1)
+mgmtTxPeerResponse(commitStamp, true)
+sm_auth_send(2, nil)
+let confirmStamp = opEnvStamp(activeFrame.callbackArg)
+mgmtTxComplete(commit.callbackArg, 0x80010700'u32)
+doAssert mgmtTxAttempt(commitStamp).mac == mgmtNoAck
+doAssert mgmtTxAttempt(commitStamp).peer == mgmtPeerAccepted
+doAssert mgmtTxAttempt(confirmStamp).mac == mgmtMacPending
+doAssert timerEntry.time == originalDeadline and nimFwSaeTxStats.fastRecovery == 0
+mgmtTxComplete(activeFrame.callbackArg, 0x80800000'u32)
+mgmtTxComplete(activeFrame.callbackArg, 0x80010700'u32)
+doAssert mgmtTxAttempt(confirmStamp).mac == mgmtAcked
+doAssert nimFwSaeTxStats.acked == 1 and nimFwSaeTxStats.noAck == 1
+doAssert mgmtTxAttempt(confirmStamp).peer == mgmtPeerPending and timerEntry.time == originalDeadline
+mgmtTxPeerResponse(confirmStamp, true)
+doAssert currentState == SmAuthenticatingState and timerDelay == 1
+''',
+    "sae_no_ack_recovery_is_bounded": r'''
+setup(0)
+conn.authType = 3
+# A fast completion can arrive before submission returns.
+onHandoff = proc() =
+  mgmtTxComplete(activeFrame.callbackArg, 0x80010700'u32)
+  txl_frame_release(activeFrame, false)
+sm_auth_send(1, nil)
+doAssert timerDelay == MgmtTxNoAckGraceUs
+for retry in 0 .. 2:
+  let expiry = timerEntry.time
+  runTimerClockAt(expiry - 1)
+  doAssert conn.retry == retry.uint8 and pushes == retry + 1
+  runTimerClockAt(expiry)
+doAssert failures == 1 and pushes == 3 and timerDelay == 0
+doAssert nimFwSaeTxStats.commits == 3 and nimFwSaeTxStats.admitted == 3
+doAssert nimFwSaeTxStats.noAck == 3 and nimFwSaeTxStats.peerTimeout == 3
+doAssert nimFwSaeTxStats.fastRecovery == 3
+doAssert nimFwSaeTxStats.retries == 2 and nimFwSaeTxStats.exhausted == 1
+''',
+    "association_recovery_distinguishes_admission_ack_and_peer_timeout": r'''
+setup(1)
+pushFailure = true
+sm_assoc_req_send()
+doAssert timerDelay == MgmtTxRetryBackoffUs
+doAssert nimFwAssocTxStats.rejected == 1 and nimFwAssocTxStats.noAck == 0
+
+pushFailure = false
+let firstExpiry = timerEntry.time
+runTimerClockAt(firstExpiry - 1)
+doAssert pushes == 1
+runTimerClockAt(firstExpiry)
+let noAckCookie = activeFrame.callbackArg
+mgmtTxComplete(noAckCookie, 0x80010700'u32)
+txl_frame_release(activeFrame, false)
+doAssert timerDelay == MgmtTxNoAckGraceUs
+doAssert nimFwAssocTxStats.admitted == 1 and nimFwAssocTxStats.noAck == 1
+doAssert nimFwAssocTxStats.peerTimeout == 0
+
+runTimerClockAt(timerEntry.time)
+let deadline = timerEntry.time
+let ackCookie = activeFrame.callbackArg
+mgmtTxComplete(noAckCookie, 0x80800000'u32)
+mgmtTxComplete(ackCookie, 0x80800000'u32)
+txl_frame_release(activeFrame, false)
+doAssert nimFwAssocTxStats.acked == 1 and timerEntry.time == deadline
+runTimerClockAt(deadline)
+doAssert pushes == 3 and failures == 1 and timerDelay == 0
+doAssert nimFwAssocTxStats.submitted == 3 and nimFwAssocTxStats.admitted == 2
+doAssert nimFwAssocTxStats.peerTimeout == 2 and nimFwAssocTxStats.fastRecovery == 2
+doAssert nimFwAssocTxStats.retries == 2 and nimFwAssocTxStats.exhausted == 1
+''',
+    "sae_temporary_refusal_defers_only_the_active_commit_once": r'''
+setup(0)
+conn.authType = 3
+sm_auth_send(1, nil)
+let cookie = activeFrame.callbackArg
+let stamp = opEnvStamp(cookie)
+saeDeferTemporaryRefusal(stamp)
+let due = timerEntry.time
+doAssert timerDelay == SaeTemporaryRefusalBackoffUs
+mgmtTxComplete(cookie, 0x80010700'u32)
+txl_frame_release(activeFrame, false)
+now += 10
+saeDeferTemporaryRefusal(stamp)
+doAssert timerEntry.time == due
+runTimerClockAt(due - 1)
+doAssert pushes == 1
+runTimerClockAt(due)
+doAssert pushes == 2 and conn.retry == 1
+saeDeferTemporaryRefusal(smOwn.op.serial)
+doAssert timerDelay == 0x7D000'u32
+''',
+    "sae_final_commit_temporary_refusal_gets_one_retry": r'''
+setup(0)
+conn.authType = 3
+conn.retry = sm.authRetryLimit.uint8
+sm_auth_send(1, nil)
+mgmtTxComplete(activeFrame.callbackArg, 0x80800000'u32)
+txl_frame_release(activeFrame, false)
+saeDeferTemporaryRefusal(smOwn.op.serial)
+doAssert timerDelay == SaeTemporaryRefusalBackoffUs
+let due = timerEntry.time
+runTimerClockAt(due - 1)
+doAssert pushes == 1 and failures == 0
+runTimerClockAt(due)
+doAssert pushes == 2 and failures == 0 and smAuthExpected.txSequence == 1
+doAssert conn.retry.uint32 == sm.authRetryLimit
+let nextDeadline = timerEntry.time
+saeDeferTemporaryRefusal(smOwn.op.serial)
+doAssert timerEntry.time == nextDeadline
+runTimerClockAt(nextDeadline)
+doAssert pushes == 2 and failures == 1
+doAssert nimFwSaeTxStats.retries == 1 and nimFwSaeTxStats.exhausted == 1
+''',
+    "association_peer_reply_is_independent_of_mac_completion": r'''
+setup(1)
+sm_assoc_req_send()
+let cookie = activeFrame.callbackArg
+let stamp = opEnvStamp(cookie)
+let deadline = timerEntry.time
+mgmtTxPeerResponse(stamp, true)
+mgmtTxComplete(cookie, 0x80010700'u32)
+doAssert mgmtTxAttempt(stamp).peer == mgmtPeerAccepted
+doAssert mgmtTxAttempt(stamp).mac == mgmtNoAck
+doAssert nimFwAssocTxStats.peerAccepted == 1 and nimFwAssocTxStats.noAck == 1
+doAssert nimFwAssocTxStats.fastRecovery == 0 and timerEntry.time == deadline
+''',
+    "sae_confirm_delivery_runs_before_association": r'''
+for peerFirst in [false, true]:
+  setup(0)
+  conn.authType = 3
+  sm_auth_send(2, nil)
+  let cookie = activeFrame.callbackArg
+  let stamp = opEnvStamp(cookie)
+  if peerFirst: mgmtTxPeerResponse(stamp, true)
+  mgmtTxComplete(cookie, 0x80010700'u32)
+  txl_frame_release(activeFrame, false)
+  if not peerFirst: mgmtTxPeerResponse(stamp, true)
+  doAssert timerDelay == SaeConfirmRetryBackoffUs and pushes == 1
+  runTimerClockAt(timerEntry.time)
+  doAssert currentState == SmAuthenticatingState and pushes == 2 and conn.retry == 1
+  doAssert saeVerifiedConfirm(opEnvStamp(activeFrame.callbackArg)) != nil
+  mgmtTxComplete(activeFrame.callbackArg, 0x80800000'u32)
+  txl_frame_release(activeFrame, false)
+  doAssert currentState == SmAuthenticatingState and timerDelay == 1
+  runTimerClockAt(timerEntry.time)
+  doAssert currentState == SmAssocRspState and pushes == 3 and conn.retry == 0
+  doAssert nimFwSaeTxStats.confirms == 2 and nimFwAssocTxStats.admitted == 1
+''',
+    "verified_sae_confirm_without_mac_ack_attempts_association_after_retries": r'''
+setup(0)
+conn.authType = 3
+onHandoff = proc() =
+  mgmtTxComplete(activeFrame.callbackArg, 0x80010700'u32)
+  txl_frame_release(activeFrame, false)
+sm_auth_send(2, nil)
+mgmtTxPeerResponse(smOwn.op.serial, true)
+for retry in 0..2:
+  doAssert pushes == retry + 1 and timerDelay == SaeConfirmRetryBackoffUs
+  runTimerClockAt(timerEntry.time)
+doAssert failures == 0 and currentState == SmAssocRspState and conn.retry == 0
+doAssert nimFwAssocTxStats.submitted == 1 and nimFwAssocTxStats.admitted == 1
+doAssert nimFwSaeTxStats.noAck == 3 and nimFwSaeTxStats.acked == 0
+doAssert nimFwSaeTxStats.peerAccepted == 1 and nimFwSaeTxStats.peerTimeout == 0
+doAssert nimFwSaeTxStats.retries == 2 and nimFwSaeTxStats.exhausted == 0
+''',
+    "verified_sae_confirm_still_fails_if_last_send_was_rejected": r'''
+setup(0)
+conn.authType = 3
+pushFailure = true
+sm_auth_send(2, nil)
+mgmtTxPeerResponse(smOwn.op.serial, true)
+for retry in 0..2:
+  doAssert pushes == retry + 1 and timerDelay == SaeConfirmRetryBackoffUs
+  runTimerClockAt(timerEntry.time)
+doAssert failures == 1 and nimFwAssocTxStats.submitted == 0
+doAssert nimFwSaeTxStats.rejected == 3 and nimFwSaeTxStats.noAck == 0
+''',
+    "sae_confirm_timeout_retries_confirm_without_clearing": r'''
+setup(0)
+conn.authType = 3
+onHandoff = proc() =
+  mgmtTxComplete(activeFrame.callbackArg, 0x80010700'u32)
+  txl_frame_release(activeFrame, false)
+sm_auth_send(2, nil)
+for retry in 0..2:
+  doAssert smAuthExpected.txSequence == 2 and pushes == retry + 1
+  runTimerClockAt(timerEntry.time)
+doAssert failures == 1 and nimFwSaeTxStats.confirms == 3 and nimFwSaeTxStats.commits == 0
+doAssert nimFwSaeTxStats.retries == 2 and nimFwSaeTxStats.exhausted == 1
+''',
+    "sae_queue_rejection_and_missing_mac_completion": r'''
+setup(0)
+conn.authType = 3
+pushFailure = true
+sm_auth_send(1, nil)
+let rejectedStamp = smOwn.op.serial
+doAssert mgmtTxAttempt(rejectedStamp).admission == mgmtQueueRejected
+doAssert nimFwSaeTxStats.noAck == 0 and timerDelay == MgmtTxRetryBackoffUs
+pushFailure = false
+runTimerClockAt(timerEntry.time)
+doAssert nimFwSaeTxStats.peerTimeout == 0 and nimFwSaeTxStats.retries == 1
+let cookie = activeFrame.callbackArg
+let stamp = opEnvStamp(cookie)
+let expiry = timerEntry.time
+# Lost or late completions never extend the original bound.
+now = expiry - 1
+runTimerClockAt(expiry)
+doAssert nimFwSaeTxStats.completionTimeout == 1
+mgmtTxComplete(cookie, 0x80800000'u32)
+doAssert nimFwSaeTxStats.acked == 0 and mgmtTxAttempt(stamp) == nil
 ''',
     "join_peer_snapshot": r'''
 for kind in 0..1:
@@ -607,8 +853,9 @@ for kind in 0..1:
       action = change
       perform(kind)
       let waiting = if kind == 0: SmAuthenticatingState else: SmAssocRspState
+      let expectedDelay = if kind == 0: 0x7D000'u32 else: MgmtTxRetryBackoffUs
       doAssert hookFired and pushes == 1 and failures == 0 and releases == 1
-      doAssert currentState == waiting and timerDelay == 0x7D000,
+      doAssert currentState == waiting and timerDelay == expectedDelay,
         "a frame the TX layer refused left SM without its response deadline"
       runTimerClockAt(timerEntry.time)
       doAssert pushes == 2 and failures == 0 and conn.retry == 1
@@ -738,10 +985,10 @@ for stage in [1, 3, 4, 5]:
 def program_source() -> str:
     sm = (FW / "scan_station_ap_me.nim").read_text()
     functions = "".join(procedure(sm, name) for name in ("copyTxMacHeaderAddresses",
-        "smReportFrameBuildFailure", "sm_auth_send", "sm_assoc_req_send"))
+        "smReportFrameBuildFailure", "smPrepareMgmtRfChannel", "sm_auth_send", "sm_assoc_req_send"))
     timeout = procedure((FW / "task_handlers.nim").read_text(), "sm_rsp_timeout_ind_handler")
     code = layouts("AuthFixedBodyView", "AuthBodyTraceView", "AssocReqFixedBodyView", "MacIeView", "MacAddrView",
-                   "SmConnectIndPayload")
+                   "SmConnectIndPayload", "ChanCtxtDefView")
     code += PLATFORM
     code += procedure(sm, "macPtrIsSpecific")
     code += procedure(sm, "macPtrEquals")
@@ -752,6 +999,7 @@ def program_source() -> str:
         f"  {name}: array[{arrays[name]}, uint8]\n" if name in arrays else f"  {name}: uint32\n"
         for name in debug)
     code += station_sm_source("smGo", "smArmResponse", "smResponseExpiry")
+    code += (FW / "station_mgmt_tx.nim").read_text()
     code += (FW / "station_tx_build.nim").read_text()
     code += r'''
 proc meBuildSaeAuthenticate(buf: pointer; algo, sequence, status: uint16; vif: uint32;
@@ -785,7 +1033,7 @@ def run_case(tmp_path: Path, case: str, mode: str) -> None:
              "asan": ["--cc:clang", "--passC:-fsanitize=address", "--passL:-fsanitize=address"],
              "forced_trace": ["-d:bl808WifiForceAuthAssocPush", "-d:bl808WifiConnectTrace"]}[mode]
     result = subprocess.run([nim, "c", "-r", "--skipParentCfg:on", "--skipProjCfg:on",
-        "--skipUserCfg:on", "--checks:on", f"--path:{ROOT / 'src'}", *flags,
+        "--skipUserCfg:on", "--checks:on", "-d:bl808WifiNimFw", f"--path:{ROOT / 'src'}", *flags,
         f"--nimcache:{tmp_path / 'cache'}", f"-o:{tmp_path / 'check'}", str(path)],
         cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
     assert result.returncode == 0, result.stdout

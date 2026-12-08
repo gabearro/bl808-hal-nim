@@ -28,7 +28,7 @@ proc wl_rf_cfg_init() =
   if configAction != nil: configAction()
 proc seedWlCfgTxPowerDefaults(cfg: ptr WlRfConfig) = discard
 proc wlLpDefaultInit() = doAssert false
-proc lp_rf_pri_init(cold, chip: uint32) = doAssert false
+proc initializeLpRfPri(cold: uint32): bool = doAssert false
 proc lp_phy_init(crystal, frequency: uint32) = doAssert false
 proc wlLpXtalIndex(frequency: uint32): uint32 = 0
 proc paramCallback(frequency: ptr uint32): int8 {.cdecl.} =
@@ -40,11 +40,12 @@ proc getCallback(a, b: ptr uint8) {.cdecl.} = inc callbackCalls
     for name in ["wl_cfg_get", "wl_env_get", "wl_lp_init", "rf_pri_init_calib_mem", "configureWlRfConfig"]:
         code += rf_procedure(rf, name)
     code += r'''
-proc modemInitCoreMode(frequency, restore: uint32; mode: RadioPhyMode) =
+proc modemInitCoreMode(frequency, restore: uint32; mode: RadioPhyMode): bool =
   inc modemCalls
   doAssert rfCalibDataGlobal == initialRf, "a WL lookup prematurely rebound RF calibration"
   rf_pri_init_calib_mem()
   doAssert rfCalibDataGlobal == wlCalGlobal
+  true
 '''
     code += rf_procedure(rf, "wlInitModemAndPublish")
     code += rf_procedure(rf, "wl_init")

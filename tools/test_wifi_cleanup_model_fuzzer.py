@@ -71,7 +71,7 @@ proc exercise(trace: string; wrap: bool): string =
           due = elapsed + RetryUs
         else:
           phase = done
-      wifiServicePump(16)
+      schedulerWifiTurn(16)
     else: doAssert false
     retryNow = start + elapsed.uint32
     let failure = observe()
@@ -124,8 +124,8 @@ def test_cleanup_model_detects_original_failures(tmp_path: Path, mutation: str,
     before, after = {
         "ignore-backoff": ("mmStaDelRetryPending(staIdx) or not mmStaDelTry",
                            "not mmStaDelTry"),
-        "stop-at-link-down": ("not hasPending and sm_state != SmDisconnectingState and",
-                              "not hasPending and"),
+        "stop-at-link-down": ("hasPending or sm_state == SmDisconnectingState",
+                              "hasPending"),
     }[mutation]
     assert code.count(before) == 1
     code = code.replace(before, after, 1)

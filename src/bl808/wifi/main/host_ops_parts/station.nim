@@ -1,6 +1,6 @@
 proc bl_main_connect*(ssid: ptr uint8; ssidLen: cint; psk: ptr uint8; pskLen: cint;
                       pmk: ptr uint8; pmkLen: cint; mac: ptr uint8; band: uint8;
-                      freq: uint16; flags: uint32): cint {.exportc, cdecl.} =
+                      freq: uint16; flags: uint32): CpsFuture[cint] =
   var sme: array[SizeCfg80211Connect, uint8]
   zero(addr sme[0], sme.len)
   storePtr(addr sme[0], ConnSsidOff, cast[pointer](ssid))
@@ -34,10 +34,11 @@ proc bl_main_connect*(ssid: ptr uint8; ssidLen: cint; psk: ptr uint8; pskLen: ci
 proc bl_main_disconnect*(): cint {.exportc, cdecl.} =
   bl_send_sm_disconnect_req(hwPtr())
 
-proc bl_main_powersaving*(mode: cint): cint {.exportc, cdecl.} =
-  result = bl_send_mm_powersaving_req(hwPtr(), mode)
-  if result == 0:
+proc bl_main_powersaving*(mode: cint): CpsFuture[cint] {.cps.} =
+  let status = await bl_send_mm_powersaving_req(hwPtr(), mode)
+  if status == 0:
     storeU8(vifAt(BlVifSta), BlVifStaPsOff, mode.uint8)
+  return status
 
 proc bl_main_powersaving_get*(): cint {.exportc, cdecl.} =
   loadU8(vifAt(BlVifSta), BlVifStaPsOff).cint

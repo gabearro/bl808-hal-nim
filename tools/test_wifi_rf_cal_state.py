@@ -31,7 +31,13 @@ var
     for name in ("saveLegacyRfCalibration", "saveRfPriCalState", "restoreRfPriCalState",
                  "rf_pri_save_state_before_cal", "rf_pri_restore_state_after_cal"):
         code += procedure(rf[rf.rindex("\nproc " + name + "(") + 1:], name)
-    code += "\nvar useNativeLo: bool\nproc rfBankUsesBl808LoCal(): bool = useNativeLo\n"
+    code += r'''
+var
+  useNativeLo: bool
+  tuneInvalidations: int
+proc rfBankUsesBl808LoCal(): bool = useNativeLo
+proc invalidatePhyChannelTune() = inc tuneInvalidations
+'''
     start = rf.index("  type RfLoCalState = object")
     end = rf.index("\nproc ", start)
     code += dedent(rf[start:end])
@@ -46,6 +52,7 @@ const Bl808RfOffsets = [0x04, 0x2C, 0x1C, 0x30, 0xB8, 0xC0, 0xC4,
                         0x64, 0x58, 0x220, 0x70, 0xA4]
 proc snapshotSetup() =
   setup()
+  tuneInvalidations = 0
   for word in registerStorage.mitems: word = randomWord()
   let words = cast[ptr UncheckedArray[uint32]](addr dfe)
   for i in 0 ..< sizeof(dfe) div 4: words[i] = randomWord()
@@ -78,6 +85,7 @@ for vector in 0 ..< 1000:
     useNativeLo = not Native
   elif Native: local = saveBl808CalibrationState()
   else: local = saveRfPriCalState()
+  doAssert tuneInvalidations == (LoSnapshot and Native).int
   doAssert mmioReads == registerAddresses(Offsets)
   doAssert mmioWrites.len == 0
   when Native: doAssert nimFwDbgRfCalSaveCount == saves

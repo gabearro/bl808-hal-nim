@@ -17,6 +17,9 @@ import bl808/startup, bl808/core
 import bl808/glb, bl808/gpio, bl808/uart, bl808/mmio, bl808/memmap
 import bl808/tzc, bl808/sec
 import bl808/wifi
+from bl808/wifi/support import wifi_mgmr_sta_enable, wifi_mgmr_scan
+import bl808/kernel/sched
+import wifi_example_scheduler
 import bl808/panicoverride
 import bl808/kernel/alloc
 
@@ -114,6 +117,7 @@ proc printResult() =
 proc main() {.exportc, cdecl.} =
   systemInit()
   heapInit()
+  schedulerInit()
   enableAllPeriphClocks()
   enablePeriphClock(periphUart0)
   setMcuXclkSource(mcuXclkXtal)
@@ -146,23 +150,23 @@ proc main() {.exportc, cdecl.} =
 
   # 3. Bring up WiFi UNDER the locked partition and associate.
   check("wifi credentials supplied", WifiSsid.len > 0 and WifiPassword.len > 0)
-  check("wifi init under locked partition", wifiInit() == wifiOk)
+  check("wifi init under locked partition", waitForWifi(wifiInitAsync()) == wifiOk)
   var iface = wifi_mgmr_sta_enable()
   check("wifi sta enable", iface != nil)
-  check("wifi scan", wifi_mgmr_scan(addr iface, nil) == 0)
+  check("wifi scan", waitForWifi(wifi_mgmr_scan(addr iface, nil)) == 0)
   for _ in 0 ..< 30_000:
-    bl808_wifi_backend_poll(8)
+    pollScheduler()
     if bl808_wifi_backend_scan_done_count() > 0'u32: break
     delayUs(1000)
   for _ in 0 ..< 500:
-    bl808_wifi_backend_poll(8)
+    pollScheduler()
     delayUs(1000)
   check("wifi scan results under locked partition",
         bl808_wifi_backend_scan_count() > 0'u32)
 
   discard console.sendString("[WIFI] connecting ssid=")
   discard console.sendLine(WifiSsid)
-  let connectRes = wifiConnect(WifiSsid, WifiPassword, WifiChannel.uint8)
+  let connectRes = waitForWifi(wifiConnectAsync(WifiSsid, WifiPassword, WifiChannel.uint8))
   discard console.sendString("[WIFI] connect status=")
   console.sendHex32(bl808_wifi_backend_last_status().uint32)
   discard console.sendString(" reason=")
@@ -181,6 +185,6 @@ proc main() {.exportc, cdecl.} =
   check("enclave SHA still works with WiFi active",
         nonZero(postWifi) and eq(postWifi, refDigest))
 
-  discard wifiDisconnect()
+  discard waitForWifi(wifiDisconnectAsync())
   printResult()
   while true: wfi()

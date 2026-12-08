@@ -1,26 +1,25 @@
-proc bl_send_scanu_req*(blHw: ptr BlHw; scanuPara: ptr ScanuPara): cint
-    {.exportc, cdecl.} =
-  if blHw == nil or scanuPara == nil: return -Einval
+proc bl_send_scanu_req*(blHw: pointer; scanuPara: pointer): CpsFuture[cint] =
+  if blHw == nil or scanuPara == nil: return completedLocalFuture(-Einval.cint)
   let scanParams = cast[pointer](scanuPara)
   let fixedChannelCount = loadU16(scanParams, ScanParaChannelNumOff)
   let availableChannels = min(channelNumDefault, SCAN_CHANNEL_2G4)
   if availableChannels <= 0 or fixedChannelCount > availableChannels.uint16:
-    return -Einval
+    return completedLocalFuture(-Einval.cint)
   let scanChannelCount =
     if fixedChannelCount == 0'u16: availableChannels.uint8
     else: fixedChannelCount.uint8
   let ssid = loadPtr(scanParams, ScanParaSsidOff)
   if ssid != nil and loadU8(ssid, MacSsidLengthOff) > 32'u8:
-    return -Einval
+    return completedLocalFuture(-Einval.cint)
   let channels = loadPtr(scanParams, ScanParaChannelsOff)
   if fixedChannelCount != 0'u16:
-    if channels == nil: return -Einval
+    if channels == nil: return completedLocalFuture(-Einval.cint)
     for scanChannelSlot in 0 ..< scanChannelCount.int:
       let channel = cast[ptr UncheckedArray[uint16]](channels)[scanChannelSlot]
       if channel == 0'u16 or channel > availableChannels.uint16:
-        return -Einval
+        return completedLocalFuture(-Einval.cint)
   let scanStartRequest = blMsgZalloc(SCANU_START_REQ, TASK_SCANU, DRV_TASK_ID, SizeScanuStartReq)
-  if scanStartRequest == nil: return -Enomem
+  if scanStartRequest == nil: return completedLocalFuture(-Enomem.cint)
   storeU8(scanStartRequest, ScanuVifIdxOff, 0)
   storeU8(scanStartRequest, ScanuChanCntOff, scanChannelCount)
   storeU8(scanStartRequest, ScanuSsidCntOff, 1)
@@ -54,4 +53,4 @@ proc bl_send_scanu_req*(blHw: ptr BlHw; scanuPara: ptr ScanuPara): cint
     fillScanChan(
       scanStartRequest, ScanuChanOff + scanChannelSlot.uint * ScanChanSize, channelIndex, scanChannelFlags, 0)
   storeU32(scanStartRequest, ScanuDurationOff, loadU32(scanParams, ScanParaDurationOff))
-  blSendMsg(blHw, scanStartRequest, 0, 0, nil)
+  blSendMsgAsync(blHw, scanStartRequest, 0, 0, nil)

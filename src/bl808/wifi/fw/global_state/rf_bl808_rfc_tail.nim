@@ -11,9 +11,9 @@ proc programBl808RfcModemLateInit() =
   updateReg32(addr rf.rxMode220, not 0x08000000'u32, 0'u32)
   updateReg32(addr rf.baseCtrl1, not 0xC'u32, 0'u32)
   updateReg32(ctrl41c, not 0x40'u32, 0'u32)
-  waitBl808RfcUs(1)
+  waitBl808RfCalUs(1)
   updateReg32(addr rf.baseCtrl1, not 0xC'u32, 0x4'u32)
-  waitBl808RfcUs(1)
+  waitBl808RfCalUs(1)
   updateReg32(ctrl41c, not 0'u32, 0x40'u32)
   applyRfRegisterProgram([
     rfRmwStep(rxMode220, not 0x10'u32, 0'u32),
@@ -34,7 +34,7 @@ proc programBl808RfcModemLateInit() =
   applyRfRegisterProgram([
     rfRmwStep(rxMode220, not 0'u32, 0x2'u32),
     rfRmwStep(rxMode220, not 0'u32, 0x1'u32)])
-  waitBl808RfcUs(1)
+  waitBl808RfCalUs(1)
   rfc_rc_fsm_force(15)
   applyRfRegisterProgram([
     rfRmwStep(rxMode220, not 0x2'u32, 0'u32),

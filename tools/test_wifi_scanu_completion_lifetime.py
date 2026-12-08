@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import textwrap
 
 import pytest
 
@@ -41,6 +40,7 @@ type
     paramLen: uint32
   Request = object
     flags: uint32
+    bssid: array[6, uint8]
   StatusCfmPayload = object
     status: uint8
   CacheEntry = object
@@ -75,8 +75,18 @@ var
   failMask: int
   hook: proc(point: string)
   isCachedJoin: bool
-  cachedEntry: CacheEntry
   cachedSidecar: CacheSidecar
+  connectionHasChannelHint = true
+  joinScans: int
+
+template cachedEntry: untyped = scanu_env.entries[0]
+
+proc smEnvView(): tuple[connectInfo: pointer] = (connectInfo: addr connectionHasChannelHint)
+proc connectInfoView(p: pointer): ptr bool = cast[ptr bool](p)
+proc connectInfoHasChannelHint(p: ptr bool): bool = p[]
+proc scanu_search_by_bssid(bssid: pointer): pointer = addr cachedEntry
+proc scanuResultAt(p: pointer): ptr CacheEntry = cast[ptr CacheEntry](p)
+proc scanu_start() = inc joinScans
 
 proc scanuCachedSsidFor(entry: ptr CacheEntry): ptr CacheSidecar =
   doAssert entry == addr cachedEntry
@@ -275,43 +285,65 @@ doAssert scanu_env.scanBand == 1
 for irq in [false, true]:
   setup(irq, "join")
   isCachedJoin = true
+  requestHeader.srcId = TASK_SM
   cachedEntry.cachedRxuMgtInd = addr oldFrames[0]
-  doAssert cachedJoin() == 1
+  doAssert cachedJoin() == KeMsgNoFree
   doAssert cachedEntry.cachedRxuMgtInd == nil and request.flags == 0
   doAssert replaySends == 1 and scanu_env.pendingJoinRxuMgtInd == addr replayToken
 
 setup(true, "join")
 isCachedJoin = true
+requestHeader.srcId = TASK_SM
 cachedEntry.cachedRxuMgtInd = addr oldFrames[0]
 failMask = 1
-doAssert cachedJoin() == 0, "a join without its replay notice did not fall back to scanning"
+joinScans = 0
+doAssert cachedJoin() == KeMsgNoFree and joinScans == 1,
+  "a join without its replay notice did not fall back to scanning"
 doAssert replaySends == 0 and replayFrees == 0
 doAssert cachedEntry.cachedRxuMgtInd == addr oldFrames[0]
 doAssert scanu_env.pendingJoinRxuMgtInd == nil and request.flags == 0x12345678'u32
+
+setup(true, "join")
+isCachedJoin = true
+connectionHasChannelHint = false
+for i in 0 ..< scanu_env.entries.len:
+  scanu_env.entries[i] = CacheEntry(cachedRxuMgtInd: addr oldFrames[i],
+    valid: 1, rssi: -33, ssid: i.uint32 + 1, channel: 2437)
+joinScans = 0
+requestHeader.srcId = TASK_SM
+doAssert cachedJoin() == KeMsgNoFree and joinScans == 1
+doAssert allocations == 0 and replaySends == 0
+for i, entry in scanu_env.entries:
+  doAssert freedFrames[i] == 1 and entry.cachedRxuMgtInd == nil
+  doAssert entry.valid == 1 and entry.ssid == i.uint32 + 1 and entry.channel == 2437
+doAssert scanu_env.pendingJoinRxuMgtInd == nil and request.flags == 0x12345678'u32
+
 """
 
 
 @pytest.mark.parametrize("mode", ["checked", "release", "asan"])
 @pytest.mark.parametrize("mutation", [None, "request_detach", "complete_state", "cache_detach",
-                                      "partial_cache", "nil_completion", "cached_send"])
+                                      "partial_cache", "nil_completion", "cached_send",
+                                      "automatic_replay"])
 def test_scanu_completion(tmp_path: Path, mode: str, mutation: str | None) -> None:
     nim = shutil.which("nim")
     if nim is None:
         pytest.skip("Nim is required")
     scan = (FW / "scan_station_ap_me.nim").read_text()
     tasks = (FW / "task_handlers.nim").read_text()
-    machine = scan_machine_source("scanuGo", "scanuAwaits", "scanuTakeLower",
+    machine = scan_machine_source("scanuGo", "scanuRequestCurrent", "scanuAwaits", "scanuTakeLower",
                                   "scanuAnswer", "scanuReply", "scanuPublishCompletion",
                                   "scanuComplete", "scanu_confirm", record=False)
     detach = procedure(scan, "scanuDetachCachedScanResults")
     clear = procedure(scan, "scanu_cached_scanresult_clear")
+    prune = (procedure(scan, "scanuDetachRawScanFrames").replace("ScanuResultEntry", "CacheEntry")
+             + procedure(scan, "scanu_prune_scanresult_raw_frames"))
     done = procedure(tasks, "scan_done_ind_handler")
     join = procedure(tasks, "scanu_join_req_handler")
-    join = join.split("  if existing != nil:\n", 1)[1].split("  # Start scan", 1)[0]
-    cached = ("proc cachedJoin(): cint =\n  let existingEntry = addr cachedEntry\n"
-              "  let req = addr request\n" + textwrap.indent(textwrap.dedent(
-                  join.replace("    let existingEntry = scanuResultAt(existing)\n", "")), "  ")
-              + "  return 0\n")
+    join = join[join.index("  let connection ="):]
+    cached = ("proc cachedJoin(): cint =\n  let param = cast[pointer](addr request)\n"
+              "  let req = addr request\n"
+              "  let reqHdr = addr requestHeader\n" + join)
     if mutation == "request_detach":
         assert "  scanu_env.paramPtr = nil\n" in machine
         machine = machine.replace("  scanu_env.paramPtr = nil\n", "", 1)
@@ -337,11 +369,15 @@ proc scanu_cached_scanresult_clear*() {.exportc, cdecl.} =
         assert "  if request == nil: return\n" in machine
         machine = machine.replace("  if request == nil: return\n", "", 1)
     elif mutation == "cached_send":
-        old = "      existingEntry.cachedRxuMgtInd = nil\n      req.flags = 0\n"
+        old = "        existingEntry.cachedRxuMgtInd = nil\n        req.flags = 0\n"
         assert old in cached
         cached = cached.replace(old, "")
-        cached = cached.replace("      ke_msg_send(cachedRxuMgtInd)\n",
-            "      ke_msg_send(cachedRxuMgtInd)\n" + old)
+        cached = cached.replace("        ke_msg_send(cachedRxuMgtInd)\n",
+            "        ke_msg_send(cachedRxuMgtInd)\n" + old)
+    elif mutation == "automatic_replay":
+        old = "let automaticJoin = connection != nil and\n    not connectInfoHasChannelHint(connectInfoView(connection))"
+        assert old in cached
+        cached = cached.replace(old, "let automaticJoin = false")
     program = tmp_path / "completion.nim"
     layout = (FW / "layout_types.nim").read_text()
     cache_count = int(re.search(r"(?m)^const SCANU_MAX_RESULT_ENTRIES\* = (\d+)$", layout).group(1))
@@ -350,7 +386,7 @@ proc scanu_cached_scanresult_clear*() {.exportc, cdecl.} =
     record = (FW / "op.nim").read_text() + scan_machine_source()
     program.write_text("import std/strutils\n" + platform + record + forward
                        + "proc scanu_cached_scanresult_clear*() {.exportc, cdecl.}\n"
-                       + machine + detach + clear + done + cached + CHECKS)
+                       + machine + detach + clear + prune + done + cached + CHECKS)
     flags = {"checked": [], "release": ["-d:release", "--assertions:on"],
              "asan": ["--cc:clang", "--passC:-fsanitize=address", "--passL:-fsanitize=address"]}
     result = subprocess.run([nim, "c", "-r", "--skipParentCfg:on", "--skipProjCfg:on", "--skipUserCfg:on",

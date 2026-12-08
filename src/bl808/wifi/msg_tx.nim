@@ -4,6 +4,8 @@ include size_options
 
 when defined(bl808m0) and defined(bl808WifiNimFw):
   import sdk_headers
+  import ../kernel/cps
+  from cmds import cmdMgrQueueAsync
   from host_table_layout import WifiHostModParamsOffset, WifiHostHtCapOffset
 
   include msg_tx/layout
