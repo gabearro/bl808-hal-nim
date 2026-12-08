@@ -151,7 +151,7 @@ proc feed(kind: Kind; amp = 64; count = 1): int =
     doAssert stream.write(frame) == FrameBytes
     inc result
 
-proc setup(aac: DecoderOps = DecoderOps()) =
+proc setup(aac: DecoderOps = DecoderOps(); pcmChunkFrames: Positive = high(int)) =
   setFakeTimeUs(1_000_000)
   diagInit()
   statusInit()
@@ -171,7 +171,7 @@ proc setup(aac: DecoderOps = DecoderOps()) =
              DecoderOps(ctx: addr decodeCalls, decode: fakeDecode, takeSpectrum: fakeSpectrum),
              OutputOps(readPos: dacReadPos, commit: dacCommit,
                        setSampleRate: dacSetRate, actualRate: dacActualRate),
-             aac, MaxAacFrameBytes, looksLikeAac, MaxAacSamplesPerFrame)
+             aac, MaxAacFrameBytes, looksLikeAac, MaxAacSamplesPerFrame, pcmChunkFrames)
   doAssert dac.commits == 1
   for v in dac.mem: doAssert v == 0
 
@@ -665,6 +665,15 @@ block: # a decode request preserves input and a station change retires it
   beginGeneration()
   doAssert pl.step() == srIdle
   doAssert pl.windowLen == 0 and decodeCalls == decoded + 1
+
+block: # the next decode waits until all PCM chunks have been committed
+  setup(pcmChunkFrames = 512)
+  startPlaying()
+  doAssert decodeCalls == 1 and pl.ring.queuedFrames == 128 + 512
+  doAssert tick() == srYield and decodeCalls == 1
+  doAssert pl.ring.queuedFrames == 128 + 1024
+  doAssert tick() == srYield and decodeCalls == 1
+  doAssert pl.ring.queuedFrames == 128 + 1152 and st.sampleRate == 44101
 
 block: # diagnostics
   setup()

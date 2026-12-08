@@ -101,13 +101,14 @@ Wi-Fi RX DMA ring and a 10 KiB lwIP TCP receive window. FreeNetRadio
 requires separate TX pools and defaults to 16 host slots, 16 MAC DMA
 records, and 24 packet buffers.
 
-### Optional D0 MP3 decoder
+### Optional D0 audio decoder
 
 The default build decodes on M0. On a board where FreeNetRadio owns D0,
-build the [D0 worker](d0_mp3_worker.nim) and pass its image through
-`--nim-define radioD0Mp3Image=...` when building or flashing. D0 uses fused
-floating-point operations, so PCM can differ from M0. If the worker stops
-responding, M0 resumes decoding locally.
+the [D0 worker](d0_mp3_worker.nim) can decode MP3, AAC-LC, HE-AAC, and
+AAC-ELD while M0 runs the radio tasks. Build the worker with
+`-d:radioD0AudioWorker` and pass its image with
+`--nim-define radioD0AudioImage=...`. M0 resumes decoding locally if the
+worker stops responding.
 [Build the D0 variant](../../docs/freenetradio.md#enable-the-d0-decoder).
 
 ### Other build options
@@ -241,7 +242,7 @@ curl -s "$RADIO_URL/screen" | \
 - **Storage**: 512 KB of flash at `0x680000` (the HAL's application-data partition). Records are upstream's 256-byte pages byte for byte, but each preset has a 4 KB sector of its own (the erase unit here) and the settings are appended to two 32-slot rings, so most saves are a 1 ms page program rather than an erase.
 - **`/stats`**: the same lines in the same format. "rx ring overflows" is always 0 (there is no Ethernet receive ring), "last error" is the raw Mbed TLS error code, "tls decoded" and "pending" are Mbed TLS's nearest equivalents (plaintext of the current record not yet read, and bytes of the record being received), and one line is added at the end: "wifi reconnects". The stack line is measured as upstream, from the end of `.bss` to the top of on-chip RAM.
 - **Web server details**: a path of `/presets/play` answers "No such preset" (upstream panics on it); `/screen/stream` refuses a second recording while one is running and always releases the display when its connection ends.
-- **Playback buffers** hold 12,288 stereo frames in the DAC ring (279 ms at 44.1 kHz) and 64 KiB of stream data. When the DAC has less than 3,456 frames queued, the audio task can decode up to three frames before yielding.
+- **Playback buffers** hold 12,288 stereo frames in the DAC ring (279 ms at 44.1 kHz) and 64 KiB of stream data. The audio task decodes at most one frame and mixes up to 512 stereo frames per turn.
 - **OLED rendering and transfer** use precomputed glyph rows and packed 4-bit framebuffer writes. The HAL sends the 8 KiB framebuffer through SPI0 DMA and reports completion after the bus goes idle. A frame that misses its 100 ms deadline is dropped.
 - **Preset saves at the same moment** (two browser tabs, a double click, a save straight after "reset to defaults") run one after the other in the order they arrived, each answering for itself. Upstream runs them interleaved, where two first saves can overwrite each other's slot.
 - **TCP receive window**: 10 KB for the stream, as upstream's plain-http connection (upstream's https one has 7 KB). It is lwIP's `TCP_WND`, set in `freenetradio.nims`, so the web server's two connections have the same window and a 10 KB receive buffer each.

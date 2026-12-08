@@ -2,8 +2,7 @@
 ## MPEG-4 Parametric Stereo syntax and QMF processing. Adapted from
 ## rusty_aac 2.3.0 (Mata Network).
 
-import std/math
-import ./[transport, qmf, ps_tables]
+import ./[math32, transport, qmf, ps_tables]
 
 const
   MaxEnvelopes = 5
@@ -402,7 +401,7 @@ proc phaseVector(history: var uint8; current: int): Complex =
   let re = 0.25'f32 * Cosine[older] + 0.5'f32 * Cosine[last] + Cosine[current]
   let im = 0.25'f32 * Sine[older] + 0.5'f32 * Sine[last] + Sine[current]
   history = uint8(last * 8 + current)
-  let gain = 1'f32 / sqrt(re * re + im * im)
+  let gain = 1'f32 / root32(re * re + im * im)
   (re * gain, im * gain)
 
 proc prepareMix(s: var PsState; e: int; stepSize: float32; is34: static bool) =

@@ -2,8 +2,7 @@
 ## Spectral band replication for AAC-LC. The frequency patches, covariance
 ## filter and envelope adjustment follow rusty_aac 2.3.0 (Mata Network).
 
-import std/math
-import ./[qmf, ps, sbr_payload, sbr_tables, transport]
+import ./[math32, qmf, ps, sbr_payload, sbr_tables, transport]
 
 const
   Lookahead = 6
@@ -147,12 +146,12 @@ proc adjust(hi: var QmfFrame; h: var SbrHistory; s: var SbrPayload; ch: int) =
         orig[m] = d.env[e + 1][i]
         let q = d.noise[nEnv + 1][nBand]
         let signal = orig[m] / (1 + q)
-        noise[m] = sqrt(signal * q)
-        sine[m] = if harmonic[m]: sqrt(signal) else: 0'f32
+        noise[m] = root32(signal * q)
+        sine[m] = if harmonic[m]: root32(signal) else: 0'f32
         gain[m] = if not hasHarmonic:
-                    sqrt(orig[m] / ((1 + curr[m]) * (if transient: 1'f32 else: 1 + q)))
+                    root32(orig[m] / ((1 + curr[m]) * (if transient: 1'f32 else: 1 + q)))
                   else:
-                    sqrt(signal * q / (1 + curr[m]))
+                    root32(signal * q / (1 + curr[m]))
         gain[m] += MinPositive
     for band in 0 ..< f.nLim:
       let lo = f.fLim[band] - f.kx
@@ -163,7 +162,7 @@ proc adjust(hi: var QmfFrame; h: var SbrHistory; s: var SbrPayload; ch: int) =
         wanted += orig[m]
         measured += curr[m]
       let maxGain = min(100000'f32, Limiter[s.header.limiterGains] *
-                        sqrt((Epsilon + wanted) / (Epsilon + measured)))
+                        root32((Epsilon + wanted) / (Epsilon + measured)))
       var actual = 0'f32
       for m in lo ..< hiBand:
         noise[m] = min(noise[m], noise[m] * maxGain / gain[m])
@@ -171,7 +170,7 @@ proc adjust(hi: var QmfFrame; h: var SbrHistory; s: var SbrPayload; ch: int) =
         actual += curr[m] * gain[m] * gain[m] + sine[m] * sine[m]
         if not transient and sine[m] == 0:
           actual += noise[m] * noise[m]
-      let boost = min(1.5848932'f32, sqrt((Epsilon + wanted) / (Epsilon + actual)))
+      let boost = min(1.5848932'f32, root32((Epsilon + wanted) / (Epsilon + actual)))
       for m in lo ..< hiBand:
         gain[m] *= boost
         noise[m] *= boost

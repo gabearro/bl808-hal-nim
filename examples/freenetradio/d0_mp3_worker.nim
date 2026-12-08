@@ -1,13 +1,18 @@
-## FreeNetRadio's D0 MP3 worker. M0 installs the RAM-linked image at boot.
+## FreeNetRadio's D0 decoder. Build with -d:radioD0AudioWorker for AAC and MP3.
+## M0 installs the RAM-linked image at boot.
 
 import bl808/[core, ipc, irq, startup]
 import bl808/kernel/cps
 import ./mp3dec, ./mp3_d0_job
+when FullAudioWorker:
+  import ./aacdec
 
 var
   decoder: Mp3Decoder
   generation: uint32
   haveGeneration: bool
+when FullAudioWorker:
+  var aac: AacDecoder
 
 proc decodeFrame() =
   let job = mp3Job()
@@ -16,18 +21,34 @@ proc decodeFrame() =
   dcacheInvalidateRange(cast[uint](request), 64)
   core.fence()
   let token = request.token
-  if token == 0 or request.inputBytes notin 1'u32 .. Mp3JobWindow.uint32:
+  if token == 0 or request.inputBytes notin 1'u32 .. DecodeInputMax.uint32:
     return
+  when FullAudioWorker:
+    if request.codec > dcAac.ord.uint32 or
+        (request.codec == dcMp3.ord.uint32 and request.inputBytes > Mp3JobWindow.uint32):
+      return
   dcacheInvalidateRange(cast[uint](addr request.input[0]), request.inputBytes.uint)
   core.fence()
   if not haveGeneration or request.generation != generation:
     initDecoder(decoder)
+    when FullAudioWorker:
+      aac.reset()
     generation = request.generation
     haveGeneration = true
   var info: FrameInfo
   let started = readTick()
-  let decoded = decoder.decode(request.input.toOpenArray(0, request.inputBytes.int - 1),
-                               reply.pcm, info)
+  template input: untyped = request.input.toOpenArray(0, request.inputBytes.int - 1)
+  var decoded: tuple[consumed: int, status: DecodeStatus]
+  when FullAudioWorker:
+    if request.codec == dcAac.ord.uint32:
+      decoded = aac.decode(input, reply.pcm, info)
+      reply.spectrumCount = aac.takeSpectrum(reply.spectrum)
+    else:
+      decoded = decoder.decode(input, reply.pcm, info)
+      reply.spectrumCount = decoder.takeSpectrum(reply.spectrum)
+  else:
+    decoded = decoder.decode(input, reply.pcm, info)
+    reply.spectrumCount = decoder.takeSpectrum(reply.spectrum)
   reply.decodeUs = ticksToUs(readTick() - started).uint32
   reply.consumed = decoded.consumed.uint32
   reply.status = decoded.status.ord.uint32
@@ -36,7 +57,6 @@ proc decodeFrame() =
   reply.rate = info.sampleRate.uint32
   reply.bitrate = info.bitrateKbps.uint32
   reply.layer = info.layer.uint32
-  reply.spectrumCount = decoder.takeSpectrum(reply.spectrum)
   # Publish the payload before the header that identifies the completed job.
   let samples = info.samplesProduced * info.channels
   dcacheCleanRange(cast[uint](addr reply.spectrum[0]),
@@ -45,11 +65,11 @@ proc decodeFrame() =
   reply.token = token
   dcacheCleanRange(cast[uint](reply), 64)
   fenceIo()
-  ipcSendSignal(ipcM0, Mp3Signal)
+  ipcSendSignal(ipcM0, DecodeSignal)
 
 proc requestIrq() {.cdecl.} =
-  if (ipcReadSignals(ipcM0) and (1'u32 shl Mp3Signal.uint32)) != 0:
-    ipcClearSignal(ipcM0, Mp3Signal)
+  if (ipcReadSignals(ipcM0) and (1'u32 shl DecodeSignal.uint32)) != 0:
+    ipcClearSignal(ipcM0, DecodeSignal)
     postFromIsr(decodeFrame)
 
 proc main() {.exportc, cdecl.} =

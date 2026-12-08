@@ -16,18 +16,21 @@ type
     decoder: Mp3Decoder                          # ~22 KB
     aac: ptr AacDecoder
     window: array[MaxAacFrameBytes, byte]
-    pcm: array[MaxAacSamplesPerFrame, int16]
+    when not (FullAudioWorker and D0DecoderEnabled):
+      pcm: array[MaxAacSamplesPerFrame, int16]
 
 var audio: ptr Audio
+
+const PcmChunkFrames = 512
 
 proc decodeFrame(ctx: pointer; mp3: openArray[byte]; pcm: var openArray[int16];
                  info: var FrameInfo): tuple[consumed: int, status: DecodeStatus] {.nimcall.} =
   when defined(bl808m0) and defined(radioProfiler):
     let span = beginProfileSpan()
   var decodedRemotely = false
-  when radioD0Mp3Image.len != 0:
+  when D0DecoderEnabled:
     if workerEnabled:
-      result = decodeOnD0(mp3, pcm, info)
+      result = decodeOnD0(mp3, pcm, info, dcMp3)
       decodedRemotely = workerEnabled
   if not decodedRemotely:
     result = cast[ptr Mp3Decoder](ctx)[].decode(mp3, pcm, info)
@@ -35,7 +38,7 @@ proc decodeFrame(ctx: pointer; mp3: openArray[byte]; pcm: var openArray[int16];
     endProfileSpan(span, prDecode, work = (result.status == dsDecoded).uint32)
 
 proc spectrumOf(ctx: pointer; energy: var array[SpectrumBands, float32]): uint32 {.nimcall.} =
-  when radioD0Mp3Image.len != 0:
+  when D0DecoderEnabled:
     if workerEnabled:
       return workerSpectrum(energy)
   cast[ptr Mp3Decoder](ctx)[].takeSpectrum(energy)
@@ -43,15 +46,24 @@ proc spectrumOf(ctx: pointer; energy: var array[SpectrumBands, float32]): uint32
 proc decodeAac(ctx: pointer; input: openArray[byte]; pcm: var openArray[int16];
                info: var FrameInfo): tuple[consumed: int, status: DecodeStatus] {.nimcall.} =
   let a = cast[ptr Audio](ctx)
-  if a.aac == nil:
-    a.aac = createShared(AacDecoder)
   when defined(bl808m0) and defined(radioProfiler):
     let span = beginProfileSpan()
-  result = a.aac[].decode(input, pcm, info)
+  var decodedRemotely = false
+  when FullAudioWorker and D0DecoderEnabled:
+    if workerEnabled:
+      result = decodeOnD0(input, pcm, info, dcAac)
+      decodedRemotely = workerEnabled
+  if not decodedRemotely:
+    if a.aac == nil:
+      a.aac = createShared(AacDecoder)
+    result = a.aac[].decode(input, pcm, info)
   when defined(bl808m0) and defined(radioProfiler):
     endProfileSpan(span, prDecode, work = (result.status == dsDecoded).uint32)
 
 proc aacSpectrum(ctx: pointer; energy: var array[SpectrumBands, float32]): uint32 {.nimcall.} =
+  when FullAudioWorker and D0DecoderEnabled:
+    if workerEnabled:
+      return workerSpectrum(energy)
   cast[ptr Audio](ctx).aac[].takeSpectrum(energy)
 
 proc resetAac(ctx: pointer) {.nimcall.} =
@@ -64,22 +76,11 @@ proc dacCommit(ring: var I2sRing) {.nimcall.} = i2s_out.commit(ring)
 proc dacSetSampleRate(ring: var I2sRing; rate: uint32) {.nimcall.} = i2s_out.setSampleRate(ring, rate)
 proc dacActualRate(rate: uint32): uint32 {.nimcall.} = i2s_out.actualRate(rate)
 
-const
-  UrgentFrames = 3 * 1152
-    ## With less than this queued for the DAC (78 ms at 44.1 kHz), decoding
-    ## comes before the other tasks: every task shares one processor, and a
-    ## turn of the scheduler can take longer than a frame lasts.
-  UrgentBurst = 3
-    ## At most this many frames in a row (about 15 ms) before the others run.
-
 proc audioStep(): StepResult =
+  # Yield between frames even when refilling the DAC. A three-frame burst
+  # can hold the controls and network for several frame times.
   pollErrors()
-  result = audio.player.step()
-  var burst = 1
-  while result == srYield and burst < UrgentBurst and
-        audio.player.queuedFrames < UrgentFrames:
-    result = audio.player.step()
-    inc burst
+  audio.player.step()
 
 when DiagEnabled:
   proc recordAudioSleepOvershoot(startUs, budgetUs: uint64) =
@@ -108,7 +109,7 @@ proc audioTask(): CpsVoidFuture {.cps.} =
   while true:
     var next: StepResult
     timed(slAudio): next = audioStep()
-    when radioD0Mp3Image.len != 0:
+    when D0DecoderEnabled:
       if next == srDecodePending:
         await decodeReady
         continue
@@ -140,16 +141,20 @@ proc audioStart*() =
   audio = createShared(Audio)
   initDecoder(audio.decoder)
   var dec = DecoderOps(ctx: addr audio.decoder, decode: decodeFrame, takeSpectrum: spectrumOf)
-  when radioD0Mp3Image.len != 0:
-    startMp3Worker()
+  when D0DecoderEnabled:
+    startDecodeWorker()
     dec.decodeUs = workerDecodeUs
+  var aac = DecoderOps(ctx: audio, decode: decodeAac, takeSpectrum: aacSpectrum, reset: resetAac)
+  when FullAudioWorker and D0DecoderEnabled:
+    aac.decodeUs = workerDecodeUs
+    let pcm = workerPcm()
+  else:
+    let pcm = cast[ptr UncheckedArray[int16]](addr audio.pcm[0])
   i2sOutInit(InitialSampleRate)
-  initPlayer(audio.player, ringBuffer(),
-             cast[ptr UncheckedArray[byte]](addr audio.window[0]),
-             cast[ptr UncheckedArray[int16]](addr audio.pcm[0]),
+  initPlayer(audio.player, ringBuffer(), cast[ptr UncheckedArray[byte]](addr audio.window[0]), pcm,
              dec,
              OutputOps(readPos: dacReadPos, commit: dacCommit,
                        setSampleRate: dacSetSampleRate, actualRate: dacActualRate),
-             DecoderOps(ctx: audio, decode: decodeAac, takeSpectrum: aacSpectrum, reset: resetAac),
-             MaxAacFrameBytes, looksLikeAac, MaxAacSamplesPerFrame)
+             aac,
+             MaxAacFrameBytes, looksLikeAac, MaxAacSamplesPerFrame, PcmChunkFrames)
   discard audioTask()

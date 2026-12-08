@@ -41,7 +41,7 @@ type
   StepResult* = enum
     srIdle    ## nothing to play or still buffering: come back in 20 ms
     srWait    ## the ring is full or the data ran out: come back in 10 ms
-    srYield   ## a frame was decoded: let the other tasks run, then continue
+    srYield   ## more work is ready: let the other tasks run, then continue
     srDecodePending ## wait for an outstanding asynchronous decode
 
   DecodeFn* = proc(ctx: pointer; input: openArray[byte]; pcm: var openArray[int16];
@@ -78,6 +78,7 @@ type
     ring*: I2sRing
     mp3, aac: DecoderOps
     aacWindow, aacPcmSamples: int
+    pcmChunkFrames: int
     sniff: proc(input: openArray[byte]): bool {.nimcall.}
     codec: StreamCodec
     waitingForInput: bool
@@ -133,14 +134,15 @@ proc initPlayer*(p: var Player; ringBuf: ptr UncheckedArray[int16];
                  dec: DecoderOps; output: OutputOps; aac: DecoderOps = DecoderOps();
                  aacWindow = Window;
                  sniff: proc(input: openArray[byte]): bool {.nimcall.} = nil;
-                 aacPcmSamples = MaxSamplesPerFrame) =
+                 aacPcmSamples = MaxSamplesPerFrame; pcmChunkFrames: Positive = high(int)) =
   ## `ringBuf` holds `RingLen` samples, `window` `Window` bytes and `pcm`
   ## `max(MaxSamplesPerFrame, aacPcmSamples)` samples. Supply `aacWindow`
-  ## compressed bytes when using AAC.
+  ## compressed bytes when using AAC. `pcmChunkFrames` bounds mixing per turn.
   ## The output is already running (silence)
   ## at `InitialSampleRate`, reading from sample 0.
   p = Player(mp3: dec, aac: aac, aacWindow: aacWindow,
-             aacPcmSamples: aacPcmSamples, sniff: sniff, output: output, window: window, pcm: pcm,
+             aacPcmSamples: aacPcmSamples, pcmChunkFrames: pcmChunkFrames,
+             sniff: sniff, output: output, window: window, pcm: pcm,
              eq: initEq(), sampleRate: InitialSampleRate,
              generation: high(uint32), lastPassUs: nowUs())
   initRing(p.ring, ringBuf)
@@ -215,28 +217,31 @@ proc beginPass(p: var Player): bool =
   p.gain = volumeGain(volume)
   true
 
-proc emitPcm(p: var Player; dec: DecoderOps): bool =
-  ## Queue as much of the decoded frame as fits. Keep the PCM tail in
-  ## the decoder output buffer until the DMA frees space for it.
+proc emitPcm(p: var Player; dec: DecoderOps): StepResult =
+  ## Queue one chunk. Keep the remaining samples in the decoder output
+  ## buffer until the next turn or until the DMA frees space.
   template pending: untyped = p.pendingPcm
   template info: untyped = pending.info
   let rate = info.sampleRate.uint32
   let stereo = info.channels == 2
-  let stop = min(info.samplesProduced, pending.nextFrame + p.ring.freeFrames)
-  for f in pending.nextFrame ..< stop:
+  let start = pending.nextFrame
+  let free = p.ring.freeFrames
+  let stop = min(info.samplesProduced, start + min(free, p.pcmChunkFrames))
+  for f in start ..< stop:
     let l = if stereo: p.pcm[2 * f] else: p.pcm[f]
     let r = if stereo: p.pcm[2 * f + 1] else: p.pcm[f]
     var g = p.gain
     if p.fadeInLeft > 0:
       dec p.fadeInLeft
-      g = int32(int64(p.gain) * int64(FadeFrames - p.fadeInLeft) div FadeFrames)
+      g = p.gain * int32(FadeFrames - p.fadeInLeft) div FadeFrames.int32
     # Meter the music itself (before volume), so it moves even at low volume.
     pending.peakL = max(pending.peakL, abs(l.int32))
     pending.peakR = max(pending.peakR, abs(r.int32))
     let (el, er) = p.eq.process(l, r)
     p.ring.push(int16(ashr(el.int32 * g, 15)), int16(ashr(er.int32 * g, 15)))
   pending.nextFrame = stop
-  if stop < info.samplesProduced: return false
+  if stop < info.samplesProduced:
+    return (if stop - start < free: srYield else: srWait)
   var energy: array[SpectrumBands, float32]
   let n = dec.takeSpectrum(dec.ctx, energy)
   spectrum.publish(energy, n)
@@ -251,9 +256,9 @@ proc emitPcm(p: var Player; dec: DecoderOps): bool =
   if p.decodeCount >= 1000:
     p.decodeTotalUs = p.decodeTotalUs div 2
     p.decodeCount = p.decodeCount div 2
-  true
+  srYield
 
-proc emitFrame(p: var Player; dec: DecoderOps; info: FrameInfo; us: uint32): bool =
+proc emitFrame(p: var Player; dec: DecoderOps; info: FrameInfo; us: uint32): StepResult =
   p.decodeTotalUs += us
   p.decodeCount += 1
   let rate = info.sampleRate.uint32
@@ -270,7 +275,7 @@ proc decodeOne(p: var Player): StepResult =
   p.waitingForInput = false
   if p.pendingPcm.nextFrame < p.pendingPcm.info.samplesProduced:
     let dec = if p.codec == scAac: p.aac else: p.mp3
-    return (if p.emitPcm(dec): srYield else: srWait)
+    return p.emitPcm(dec)
   # Decode ahead while leaving queued audio on smaller rings.
   if p.ring.freeFrames <= MaxSamplesPerFrame div 2 + 64:
     return srWait
@@ -304,7 +309,8 @@ proc decodeOne(p: var Player): StepResult =
 
   case status
   of dsDecoded:
-    if not p.emitFrame(dec, info, us): return srWait
+    let next = p.emitFrame(dec, info, us)
+    if next == srWait or used != 0: return next
   of dsNoFrame: stats.decodeErrors[0] += 1
   of dsReservoirUnavailable: stats.decodeErrors[1] += 1
   of dsCorrupt: stats.decodeErrors[2] += 1
